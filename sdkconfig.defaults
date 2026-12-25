@@ -25,7 +25,9 @@ CONFIG_ESP_IRIS_SERVICE_CONTEXT_PSRAM=y
 CONFIG_ESP_IRIS_SERVICE_STATE_PSRAM=y
 CONFIG_ESP_IRIS_RPC_RESPONSE_PSRAM=y
 CONFIG_ESP_IRIS_WIRE_BUFFERS_PSRAM=y
-CONFIG_ESP_IRIS_LOG_RING_BYTES=4096
+# Holds the log until USB is connected. 12 KiB of PSRAM more than the template's 4096, and
+# as much more in a core dump, so that the first lines of a start are not overwritten.
+CONFIG_ESP_IRIS_LOG_RING_BYTES=16384
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 # Mirror chunks are copied into ESP-Iris's wire frame before USB DMA.
 CONFIG_ESP_IRIS_MEDIA_BUFFER_PSRAM=y

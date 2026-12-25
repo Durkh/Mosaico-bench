@@ -24,8 +24,18 @@ positions on the `Wiring` view were derived from documents, not from a board.
 ```sh
 export IDF_PATH=~/esp/esp-idf-7b9cc1a
 P=projects/bench_companion
-mkdir -p $P/.codex-runs/acceptance
+A=$P/.codex-runs/acceptance
+mkdir -p $A
+# Error and warning lines of ESP-IDF, with or without a colour code in front.
+ERRORS=$'^(\033\\[[0-9;]*m)*E \\('
+WARNINGS=$'^(\033\\[[0-9;]*m)*W \\('
 ```
+
+These lines need bash or zsh. A `grep` that finds nothing prints nothing. The saved logs
+come from the PC's history and can hold **earlier starts and Vibe Mode** as well. The number
+in brackets is the time since the start in milliseconds: where it falls back, a new start
+begins, and only the last one counts. The history returns the last 3000 records, so a long
+run can push older lines out.
 
 | Record here | Value |
 | --- | --- |
@@ -35,7 +45,7 @@ mkdir -p $P/.codex-runs/acceptance
 | Application commit | |
 | Target board or USB serial adapter | |
 
-Needed: a multimeter, a 10 kΩ resistor, three jumper wires, a USB-C data cable, a phone, a
+Needed: a multimeter, resistors of 10 kΩ and 1 kΩ, three jumper wires, a USB-C data cable, a phone, a
 self-powered target with a 3.3 V console, and for section 5 a USB serial adapter with
 3.3 V signals.
 
@@ -134,14 +144,25 @@ python3 mosaico.py recover --project $P
 
 ```sh
 python3 mosaico.py iris system-update --project $P
-python3 mosaico.py iris device-status --json --project $P | tee $P/.codex-runs/acceptance/status.json
-python3 mosaico.py iris logs --snapshot --project $P > $P/.codex-runs/acceptance/first-start.log
-grep -E "bench_companion|app_|Hardware version| E " $P/.codex-runs/acceptance/first-start.log
+python3 mosaico.py iris device-status --json --project $P | tee $A/status.json
+python3 mosaico.py iris logs --snapshot --project $P > $A/first-start.log
+wc -l $A/first-start.log
+grep -anE "$ERRORS" $A/first-start.log
+grep -anE "$WARNINGS" $A/first-start.log
+grep -aniE "hardware version" $A/first-start.log
+grep -anE "bench_companion:|app_[a-z]+:|panel_ports:" $A/first-start.log
 ```
 
 - **Expected:** the same Device ID as before with a new Boot ID, the application healthy.
-  The log has `recording into 4096 KiB`, `Hardware version`, `started; free memory` and no
-  `failed`. It holds no PIN and no password.
+  The log is not empty. For this start it has `recording into 4096 KiB`,
+  `Hardware version: v1.x`, `started; free memory` and **no error line**. Explain each warning
+  in the note. The log holds no PIN and no password.
+- **If an early line is missing:** that alone is inconclusive. The device keeps 16 KiB of log
+  until USB is connected and then drops the oldest. Run
+  `python3 mosaico.py iris restart --project $P` with USB connected and save the log again. If
+  it is still missing, confirm otherwise: the page or the screen shows received data only if
+  the record exists, a picture on the screen means that the hardware version was accepted, and
+  more than 4 MiB of free PSRAM in `iris memory` means that the 4 MiB recording had room.
 - **Note:** if the display reports `Unsupported hardware version`, the screen stays dark
   while recording and the page should still work.
 - **Result:** not run
@@ -182,7 +203,8 @@ No wire in the header.
   been tried on a chip.
 - **Do:** open `Connect` after a start without a saved network, and after one with it.
 - **Expected:** the own network or the saved one appears within 20 s, not `No network`.
-- **If not:** look for `failed` lines of `app_net` in the log. First suspect:
+- **If not:** save the log as in 1.3 and run
+  `grep -anE "app_net:|wifi:|wifi_init:" $A/first-start.log`. First suspect:
   `esp_wifi_stop()` on a driver that was never started, in `components/app_net/app_net.c`.
 - **Result:** not run
 
@@ -285,9 +307,11 @@ GPIO11 (pin 6)** with one wire, and switch it on.
 
 - **Do:** from the screen and from the page, set 9600 8N1, 115200 7E1, 921600 8N2,
   1500000 8N1 and one custom rate, typing a line at each. Press several rates quickly.
-  Restart.
+  Then change the baud rate on the screen and, within 3 s, the parity on the page and the stop
+  bits on the screen; repeat beginning on the page. Restart.
 - **Expected:** the line appears each time, screen and page always agree, the last press wins,
-  and the last settings survive the restart.
+  changes from one side do not undo those from the other, and the last settings survive the
+  restart.
 - **Result:** not run
 
 ### 3.4 Typing delay
@@ -303,11 +327,17 @@ Remove the wire with the Mosaico switched off.
 
 ## 4. A real target
 
-A self-powered board with a 3.3 V console. Both off: connect GND to pin 20, target RX to
-pin 8 (GPIO10), target TX to pin 6 (GPIO11). Nothing else.
+A self-powered board with a 3.3 V console. With both off, connect GND to pin 20 and target TX
+to pin 6 (GPIO11). **Leave the wire to target RX off for now.**
+
+The Mosaico's TX (GPIO10, pin 8) rests at 3.3 V while it runs. Connected to a target without
+power it pushes current into it and can keep it partly powered. Connect that wire only
+when a check needs it, preferably through about 1 kΩ, keep the time with an unpowered target
+short, and take it off when the target stays off.
 
 ### 4.1 Whole boot log with no browser
 
+- **Setup:** only GND and target TX connected.
 - **Do:** start the Mosaico, set the target's baud rate, close every page, then power the
   target. Open the page only when it has finished booting.
 - **Expected:** the page and `Download text` begin with the very first line of the target's
@@ -316,6 +346,7 @@ pin 8 (GPIO10), target TX to pin 6 (GPIO11). Nothing else.
 
 ### 4.2 Opening the page types nothing
 
+- **Setup:** from here to 4.4, target RX also connected to pin 8 (GPIO10), with the target on.
 - **Purpose:** terminals answer certain queries from a program; replayed ones must not be
   answered.
 - **Do:** run `printf '\033[6n\033[c'` on the target, then reload the page several times.
@@ -338,6 +369,8 @@ pin 8 (GPIO10), target TX to pin 6 (GPIO11). Nothing else.
 
 ### 4.5 Target switched off and on
 
+- **Setup:** **first take off the wire between GPIO10 and target RX**, or the Mosaico feeds the
+  unpowered target through it.
 - **Do:** switch the target off for a minute, then on, with the Mosaico running.
 - **Expected:** at most one `break received` or error report a second while it is off, and the
   next boot log is complete.
@@ -364,10 +397,16 @@ seq -w 1 99999999 > /dev/ttyUSB0
 Set the Mosaico to 921600 8N1. Keep the output view open on its screen. For the tool, run
 `python3 $P/tools/fetch_web_deps.py` once. `IP` and `PIN` are on the `Connect` view.
 
+With a target board, only GND and its TX are needed here, except to type the command.
+
+At 921600 8N1 the line carries at most 92,160 bytes/s. `--min-rate 80000` demands 87% of that:
+enough to prove real load, with room for short pauses of the sender. If only the rate is too
+low, the sender is too slow: use the USB serial adapter rather than a lower limit.
+
 ### 5.1 Ten minutes at 921600 baud
 
 ```sh
-node $P/tools/soak.mjs --url http://IP --pin PIN --minutes 10
+node $P/tools/soak.mjs --url http://IP --pin PIN --minutes 10 --min-rate 80000
 echo "exit $?"
 ```
 
@@ -381,19 +420,26 @@ echo "exit $?"
   chip's two cores can confirm that.
 
 ```sh
-node $P/tools/soak.mjs --url http://IP --pin PIN --minutes 10 --stall
-python3 mosaico.py iris logs --snapshot --project $P | grep -c "viewer gone or too slow"
+python3 mosaico.py iris logs --snapshot --project $P > $A/before-stall.log
+python3 mosaico.py iris logs --timeout 660 --project $P > $A/stall.log &
+node $P/tools/soak.mjs --url http://IP --pin PIN --minutes 10 --min-rate 80000 --stall
+echo "exit $?"
+wait
+grep -ac "viewer gone or too slow" $A/before-stall.log
+grep -ac "viewer gone or too slow" $A/stall.log
+grep -anE "$ERRORS" $A/stall.log
 ```
 
 - **Expected:** `PASS`, exit 0. The tool connects a new stalled viewer every 10 s, and the
-  device closes each about 5 to 6 s after it stops reading, so the log has many such
-  lines. If the count of stalled viewers is much lower than 60, note it.
+  device closes each about 5 to 6 s after it stops reading. The second count minus the first is
+  therefore about 60, like the number of stalled viewers that the tool prints. The error
+  search shows nothing new.
 - **Result:** not run
 
 ### 5.3 Reloads and connections under load (required)
 
 - **Purpose:** as in 5.2.
-- **Do:** run 5.1 again. Meanwhile reload a second page at least 50 times, some of them
+- **Do:** run the command of 5.1 again. Meanwhile reload a second page at least 50 times, some of them
   before it has finished loading; open and close pages up to the limit of 4 viewers; run a
   download; switch a phone's Wi-Fi off with the page open.
 - **Expected:** the tool still ends with `PASS`. Every reload brings back the history, a page
@@ -410,27 +456,48 @@ python3 mosaico.py iris logs --snapshot --project $P | grep -c "viewer gone or t
 ### 5.5 Overflow
 
 - **Purpose:** a loss must be reported, and the last bytes must still arrive.
-- **Do:** a build with a deliberate stall is needed. In `receive_task()` of
-  `components/app_uart/app_uart.c`, as the first line of the loop, add temporarily:
+- **Setup:** this needs a build with a deliberate stall. The application is a repository of its
+  own, so `git` must be pointed at it. Start only from a clean state:
+
+  ```sh
+  git -C $P status --short
+  git -C $P diff --exit-code HEAD && echo CLEAN
+  ```
+
+  In `receive_task()` of `$P/components/app_uart/app_uart.c`, as the first line of the loop, add
 
   ```c
   vTaskDelay(pdMS_TO_TICKS(1000)); /* TEMPORARY: acceptance check 5.5 */
   ```
 
-  Install with `python3 mosaico.py iris app-update --project $P`. At 921600 baud send
-  `seq -w 1 100000; echo LAST`.
+  and install it: `python3 mosaico.py iris app-update --project $P`.
+- **Do:** at 921600 baud send `seq -w 1 100000; echo LAST`.
 - **Expected:** `data lost: receiver overrun` appears, the count of losses on the screen and
   page rises, `LAST` is the last thing received, and nothing restarts.
-- **Afterwards:** undo the change (`git diff` shows nothing), install again and repeat 5.1 for
-  one minute.
 - **Result:** not run
+
+#### 5.5a Remove the stall (required, also if 5.5 failed)
+
+1. Delete the added line. Both commands must confirm it:
+
+   ```sh
+   git -C $P diff --exit-code HEAD && echo CLEAN
+   grep -c "TEMPORARY" $P/components/app_uart/app_uart.c
+   ```
+
+   Expected: `CLEAN`, and `0`. **Result:** not run
+2. Install the clean build: `python3 mosaico.py iris app-update --project $P`.
+   Expected: success, and `iris device-status` shows a new Boot ID and a healthy application.
+   **Result:** not run
+3. Run the command of 5.1 with `--minutes 1`. Expected: `PASS`, which a build with the stall
+   cannot reach. **Result:** not run
 
 ### 5.6 Stacks and memory
 
 - **Do:** right after 5.3, without a restart in between and not during a soak run:
 
 ```sh
-python3 mosaico.py iris memory --project $P | tee $P/.codex-runs/acceptance/memory.txt
+python3 mosaico.py iris memory --project $P | tee $A/memory.txt
 python3 mosaico.py iris crash --project $P
 ```
 

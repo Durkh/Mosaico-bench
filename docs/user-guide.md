@@ -13,7 +13,7 @@ target from a laptop or a phone, with nothing to install.
 
 - An ESP-Mosaico with this firmware, powered over USB-C.
 - A target board with a **3.3 V** serial console and **its own power supply**.
-- Three jumper wires.
+- Three jumper wires, and if possible a resistor of about 1 kΩ.
 
 **3.3 V only.** Signals of 5 V can damage the Mosaico, and a 1.8 V target can be damaged
 by it. Use a level shifter for either, and never connect an RS-232 port directly.
@@ -35,12 +35,30 @@ Mosaico does not power the target, and the target must not power the Mosaico.
 The hole positions on the screen were derived from documents. Section 0 of the checklist
 confirms them with a meter. A V1.0 board has its own Espressif guide, to be compared first.
 
+### An unpowered target
+
+GPIO10 rests at 3.3 V whenever the Mosaico runs. Connected to a target without power, it
+pushes current into the target's RX pin. That can keep the target partly powered, so that it
+does not start cleanly, and can damage it over time. Therefore:
+
+- **Leave the wire from GPIO10 off for the first connection.** Reading a boot log needs only
+  GND and the target's TX. Add it, with the target on, when you want to type.
+- With that wire in place, keep the time between starting the Mosaico and powering the target
+  short.
+- Take it off whenever the target stays without power while the Mosaico runs.
+- About 1 kΩ in series with that wire limits the current and does not disturb common baud
+  rates. It does not replace the other points.
+
 ## Start order
 
-1. With both boards off, connect GND, then the two signals.
+1. With both boards off, connect GND, then the target's TX to GPIO11.
 2. Start the Mosaico and wait for the output view.
 3. Set the baud rate if it is not 115200 8N1. The settings are kept.
 4. Power the target.
+5. To type, connect GPIO10 to the target's RX.
+
+If the GPIO10 wire is already in place, for example to stop a bootloader, set the baud rate
+first and power the target right after starting the Mosaico.
 
 Recording starts before the screen and Wi-Fi do, and needs no browser. Whatever the target
 sent before the Mosaico was running is not recorded.

@@ -23,15 +23,15 @@ TIMEOUT_S = 60
 
 XTERM = (
     f"{REGISTRY}/@xterm/xterm/-/xterm-6.0.0.tgz",
-    "sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg==",
+    "sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg==",  # pragma: allowlist secret
 )
 ADDON_FIT = (
     f"{REGISTRY}/@xterm/addon-fit/-/addon-fit-0.11.0.tgz",
-    "sha512-jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19VwQei89QCiZZP86DCPF7g==",
+    "sha512-jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19VwQei89QCiZZP86DCPF7g==",  # pragma: allowlist secret
 )
 WS = (
     f"{REGISTRY}/ws/-/ws-8.23.4.tgz",
-    "sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==",
+    "sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==",  # pragma: allowlist secret
 )
 
 # Unchanged copies of the ES modules; .js so that they are served with the right type.

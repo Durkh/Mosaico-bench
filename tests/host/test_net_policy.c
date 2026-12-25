@@ -236,7 +236,7 @@ static void test_only_exact_passwords_from_the_alphabet_are_valid(void)
     CHECK(!app_net_password_valid("abcdefghjkm"));
     const char *bad = "ilo01A- .";
     for (size_t i = 0; bad[i]; i++) {
-        char password[] = "abcdefghjk";
+        char password[] = "abcdefghjk"; /* pragma: allowlist secret */
         password[4] = bad[i];
         CHECK(!app_net_password_valid(password));
     }

@@ -73,7 +73,7 @@ static void test_wrap(void)
     CHECK_FEED("0123456789AB", "0123456789", "AB", "");
     CHECK_FEED("0123456789\r\nx", "0123456789", "x", "");
     CHECK_FEED("0123456789\r\n\r\nx", "0123456789", "", "x");
-    CHECK_FEED("0123456789\rAB", "AB23456789", "", "");
+    CHECK_FEED("0123456789\rAB", "AB23456789", "", ""); /* pragma: allowlist secret */
 }
 
 static void test_cursor_controls(void)

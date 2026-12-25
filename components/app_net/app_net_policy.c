@@ -4,7 +4,7 @@
 #include <string.h>
 
 /* No i, l, o, 0 or 1. */
-static const char PASSWORD_ALPHABET[] = "abcdefghjkmnpqrstuvwxyz23456789";
+static const char PASSWORD_ALPHABET[] = "abcdefghjkmnpqrstuvwxyz23456789"; /* pragma: allowlist secret */
 #define ALPHABET_SIZE       (sizeof(PASSWORD_ALPHABET) - 1)
 /* Bytes from here up would favour the first characters, so they are redrawn. */
 #define BYTE_DRAW_LIMIT     (256 - 256 % ALPHABET_SIZE)

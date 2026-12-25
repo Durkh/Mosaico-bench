@@ -18,6 +18,7 @@
 #define ALERT_TICKS      (2000 / TICK_MS)
 /* A settings change usually takes 2.5 s at most, and may wait for one before it. */
 #define REQUEST_TICKS    (5000 / TICK_MS)
+#define NET_GUARD_TICKS  (1000 / TICK_MS) /* Longer than between the taps of a double tap. */
 #define ENTRIES_PER_TICK 128 /* 921600 baud brings 72, of 64 bytes each. */
 #define FLUSH_TIMEOUT_MS 1000
 
@@ -119,6 +120,7 @@ typedef enum {
     MARK_RX_LIVE,
     MARK_RX_ACTIVE,
     MARK_NET_RETRY,
+    MARK_NET_USE_OWN,
     MARK_NET_MESSAGE,
     MARK_NET_DETAILS,
     MARK_NET_STEP,
@@ -144,6 +146,7 @@ static const uint16_t MARK_BINDS[MARK_BAUD_FIRST] = {
     [MARK_RX_LIVE] = GSP_PANEL_BIND_RX_LIVE,
     [MARK_RX_ACTIVE] = GSP_PANEL_BIND_RX_ACTIVE,
     [MARK_NET_RETRY] = GSP_PANEL_BIND_NET_RETRY,
+    [MARK_NET_USE_OWN] = GSP_PANEL_BIND_NET_USE_OWN,
     [MARK_NET_MESSAGE] = GSP_PANEL_BIND_NET_MESSAGE,
     [MARK_NET_DETAILS] = GSP_PANEL_BIND_NET_DETAILS,
     [MARK_NET_STEP] = GSP_PANEL_BIND_NET_STEP,
@@ -214,6 +217,7 @@ struct app_panel {
     uint8_t request_ticks;          /* Until they are given up. */
 
     app_net_state_t net_state;
+    uint8_t net_guard_ticks;        /* Until a network button works again. */
     bool page_step;                 /* Own network: showing step 2. */
     char qr_wanted[QR_TEXT_SIZE];   /* May hold a password; empty while no code is wanted. */
     char qr_text[QR_TEXT_SIZE];     /* What qr_state is about; empty for the blank image. */
@@ -517,7 +521,8 @@ static void want_net_details(struct app_panel *panel)
     const bool long_address = strlen(net->ip) > 13; /* At the larger size. */
 
     want_text(panel, TEXT_NET_TITLE, own ? "Own network" : "Saved network");
-    want_text(panel, TEXT_NET_NOTE, join ? "No saved Wi-Fi reached" : "");
+    want_text(panel, TEXT_NET_NOTE, !join ? "" : net->own_chosen
+              ? "Chosen instead of saved Wi-Fi" : "No saved Wi-Fi reached");
     want_text(panel, TEXT_NET_NAME, join ? "" : net->ssid);
     want_text(panel, TEXT_NET_HEADING, join ? "1. Scan to join the network"
               : own ? "2. Scan to open the page" : "Scan to open the page");
@@ -552,12 +557,14 @@ static void want_net(struct app_panel *panel)
     const app_net_state_t state = panel->status.net.state;
     if (state != panel->net_state) {
         panel->net_state = state;
+        panel->net_guard_ticks = NET_GUARD_TICKS;
         panel->page_step = false;
     }
     const bool usable = net_usable(&panel->status.net);
     panel->wanted[MARK_NET_DETAILS] = usable;
     panel->wanted[MARK_NET_MESSAGE] = !usable;
     panel->wanted[MARK_NET_STEP] = state == APP_NET_OWN;
+    panel->wanted[MARK_NET_USE_OWN] = state == APP_NET_JOINED;
     panel->wanted[MARK_NET_RETRY] = state == APP_NET_OWN || state == APP_NET_FAILED;
     if (!usable) {
         want_net_message(panel);
@@ -733,6 +740,9 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
     if (panel->request_ticks > 0 && --panel->request_ticks == 0) {
         panel->pending = 0;
     }
+    if (panel->net_guard_ticks > 0) {
+        panel->net_guard_ticks--;
+    }
     if (panel->status_ticks > 0) {
         panel->status_ticks--;
     }
@@ -797,6 +807,16 @@ static void show_view(struct app_panel *panel, view_t view)
     refresh_status(panel); /* The connection details are fetched and forgotten here. */
 }
 
+/* The two buttons share a place. The second tap on one must not press the other, which
+ * undoes the first, so neither works just after the network has changed. */
+static void press_net_button(struct app_panel *panel, void (*request)(void *ctx))
+{
+    if (panel->net_guard_ticks == 0) {
+        request(panel->ports.ctx);
+    }
+    refresh_status(panel);
+}
+
 static void handle_event(esp_gsp_handle_t ui, const esp_gsp_event_t *event, void *ctx)
 {
     (void)ui;
@@ -839,8 +859,10 @@ static void handle_event(esp_gsp_handle_t ui, const esp_gsp_event_t *event, void
         refresh_status(panel);
         break;
     case GSP_PANEL_ACTION_RETRY:
-        panel->ports.retry_wifi(panel->ports.ctx);
-        refresh_status(panel);
+        press_net_button(panel, panel->ports.retry_wifi);
+        break;
+    case GSP_PANEL_ACTION_USE_OWN:
+        press_net_button(panel, panel->ports.use_own_network);
         break;
     }
     update_ui(panel);
@@ -861,7 +883,7 @@ esp_gsp_err_t app_panel_create(esp_gsp_handle_t ui, const app_panel_ports_t *por
     }
     *out = NULL;
     if (!ui || !ports || !ports->record || !ports->status || !ports->send || !ports->apply ||
-            !ports->retry_wifi || !ports->qr) {
+            !ports->retry_wifi || !ports->use_own_network || !ports->qr) {
         return ESP_GSP_ERR_INVALID_ARG;
     }
     struct app_panel *panel = calloc(1, sizeof(*panel));

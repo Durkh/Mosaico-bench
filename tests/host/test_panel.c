@@ -14,6 +14,7 @@
 #define TICK_MS       50
 #define STATUS_TICKS  10 /* Between two status calls. */
 #define ALERT_TICKS   40
+#define NET_GUARD_TICKS 20 /* A changed network button does not work for so long. */
 #define REQUEST_TICKS 100 /* How long a requested setting is the base of the next one. */
 #define BIND_LIMIT    128
 #define TEXT_LIMIT    64
@@ -166,7 +167,7 @@ static struct {
     esp_err_t send_result, apply_result, qr_result;
     app_uart_settings_t asked;
     bool apply_later; /* Accepted settings do not reach the status by themselves. */
-    int retries, qr_calls;
+    int retries, own_requests, qr_calls;
 } device;
 
 static uint8_t ring[1 << 20];
@@ -202,6 +203,12 @@ static void port_retry_wifi(void *ctx)
     device.retries++;
 }
 
+static void port_use_own_network(void *ctx)
+{
+    CHECK(ctx == &device);
+    device.own_requests++;
+}
+
 static esp_err_t port_qr(void *ctx, const char *text, uint8_t *modules, size_t cap, int *size)
 {
     CHECK(ctx == &device && text[0] != '\0' && cap >= QR_SIZE * QR_SIZE);
@@ -221,7 +228,8 @@ static void start(size_t record_size)
     CHECK(app_record_create(&config, &record) == ESP_OK);
     const app_panel_ports_t ports = {
         .ctx = &device, .record = record, .status = port_status, .send = port_send,
-        .apply = port_apply, .retry_wifi = port_retry_wifi, .qr = port_qr,
+        .apply = port_apply, .retry_wifi = port_retry_wifi, .use_own_network = port_use_own_network,
+        .qr = port_qr,
     };
     CHECK(app_panel_create(UI, &ports, &panel) == ESP_GSP_OK);
 }
@@ -718,6 +726,7 @@ static void test_credentials_go_with_their_network(void)
     start(sizeof(ring));
     ticks(1);
     show_own_network();
+    ticks(NET_GUARD_TICKS);
     set_net(APP_NET_JOINING, "Caf\xc3\xa9", "", "");
     PRESS(RETRY);
     CHECK(device.retries == 1);
@@ -741,6 +750,56 @@ static void test_credentials_go_with_their_network(void)
     ticks(STATUS_TICKS);
     finish_image(GSP_OK);
     check_forgotten();
+    stop();
+}
+
+static void test_own_network_can_be_chosen(void)
+{
+    start(sizeof(ring));
+    ticks(1);
+    PRESS(SHOW_CONNECT);
+    set_net(APP_NET_JOINING, "Guests", "", "");
+    ticks(STATUS_TICKS);
+    CHECK(!VISIBLE(NET_USE_OWN) && !VISIBLE(NET_RETRY));
+    set_net(APP_NET_JOINED, "Guests", "", "192.168.1.7");
+    ticks(STATUS_TICKS);
+    CHECK(VISIBLE(NET_USE_OWN) && !VISIBLE(NET_RETRY));
+    CHECK_TEXT(TEXT(NET_NAME), "Guests");
+    finish_image(GSP_OK);
+    ticks(NET_GUARD_TICKS);
+    PRESS(USE_OWN);
+    CHECK(device.own_requests == 1);
+
+    set_net(APP_NET_OWN, "Mosaico-AB12", PASSWORD, "192.168.4.1");
+    device.status.net.own_chosen = true;
+    ticks(STATUS_TICKS);
+    CHECK(!VISIBLE(NET_USE_OWN) && VISIBLE(NET_RETRY));
+    CHECK_TEXT(TEXT(NET_NOTE), "Chosen instead of saved Wi-Fi");
+    CHECK(device.retries == 0);
+    stop();
+}
+
+/* Retry takes the place of the button just pressed: a second tap must not undo it. */
+static void test_second_tap_does_not_undo_the_first(void)
+{
+    start(sizeof(ring));
+    ticks(1);
+    set_net(APP_NET_JOINED, "Guests", "", "192.168.1.7");
+    PRESS(SHOW_CONNECT);
+    finish_image(GSP_OK);
+    ticks(NET_GUARD_TICKS);
+    PRESS(USE_OWN);
+    set_net(APP_NET_OWN, "Mosaico-AB12", PASSWORD, "192.168.4.1");
+    device.status.net.own_chosen = true;
+    PRESS(USE_OWN); /* Shows the change. */
+    CHECK(VISIBLE(NET_RETRY));
+    PRESS(RETRY);
+    ticks(NET_GUARD_TICKS - 1);
+    PRESS(RETRY);
+    CHECK(device.retries == 0);
+    ticks(1);
+    PRESS(RETRY);
+    CHECK(device.retries == 1);
     stop();
 }
 
@@ -916,6 +975,8 @@ int main(void)
     RUN_TEST(test_code_is_drawn_once);
     RUN_TEST(test_code_changes_while_decoding);
     RUN_TEST(test_credentials_go_with_their_network);
+    RUN_TEST(test_own_network_can_be_chosen);
+    RUN_TEST(test_second_tap_does_not_undo_the_first);
     RUN_TEST(test_credentials_go_when_leaving_view);
     RUN_TEST(test_leaving_while_decoding);
     RUN_TEST(test_blank_image_is_repeated);

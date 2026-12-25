@@ -31,6 +31,7 @@ typedef struct {
     esp_err_t (*send)(void *ctx, const uint8_t *data, size_t len);
     esp_err_t (*apply)(void *ctx, const app_uart_settings_t *settings);
     void (*retry_wifi)(void *ctx);
+    void (*use_own_network)(void *ctx);
     /* Writes size * size modules, row by row, one byte each, nonzero = black. */
     esp_err_t (*qr)(void *ctx, const char *text, uint8_t *modules, size_t cap, int *size);
 } app_panel_ports_t;

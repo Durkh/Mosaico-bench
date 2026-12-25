@@ -55,7 +55,7 @@ static struct {
     size_t boot_line;
     uint64_t rx_bytes, flood_bytes;
     uint32_t overruns;
-    bool flood, busy, net_pinned, net_known;
+    bool flood, busy, net_pinned, net_known, net_chosen;
     app_net_state_t net;
     app_uart_settings_t uart;
     uint8_t chunk[UART_CHUNK + 1];
@@ -145,6 +145,7 @@ static void port_status(void *ctx, app_panel_status_t *out)
     const bool saved = device.net == APP_NET_JOINING || device.net == APP_NET_JOINED ||
                        device.net == APP_NET_RETRYING;
     out->net.state = device.net;
+    out->net.own_chosen = device.net_chosen;
     snprintf(out->net.ssid, sizeof(out->net.ssid), "%s",
              own ? "Mosaico-AB12" : saved ? "Workshop Wi-Fi 2.4 GHz" : "");
     snprintf(out->net.password, sizeof(out->net.password), "%s", own ? "fakepass23" : "");
@@ -191,7 +192,19 @@ static void port_retry_wifi(void *ctx)
     if (device.net == APP_NET_OWN || device.net == APP_NET_FAILED) {
         device.net_pinned = false;
         device.net_known = true;
+        device.net_chosen = false;
         enter_net(APP_NET_JOINING);
+    }
+}
+
+static void port_use_own_network(void *ctx)
+{
+    (void)ctx;
+    fprintf(stderr, "panel_backend: use own network\n");
+    if (device.net == APP_NET_JOINED || device.net == APP_NET_RETRYING) {
+        device.net_pinned = false;
+        device.net_chosen = true;
+        enter_net(APP_NET_OWN);
     }
 }
 
@@ -257,6 +270,7 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
         .send = port_send,
         .apply = port_apply,
         .retry_wifi = port_retry_wifi,
+        .use_own_network = port_use_own_network,
         .qr = port_qr,
     };
     const esp_gsp_err_t panel_err = app_panel_create(ui, &ports, &device.panel);

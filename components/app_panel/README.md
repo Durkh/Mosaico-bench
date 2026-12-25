@@ -65,6 +65,7 @@ the settings to another task and return at once.
 | `send` | Queues all bytes or none. Any error shows `Busy: not sent`. |
 | `apply` | `ESP_OK` means accepted, not done. An error shows `Busy: not changed`. |
 | `retry_wifi` | Asks for the saved network again. |
+| `use_own_network` | Asks to leave the saved network for the device's own one. |
 | `qr` | Encodes text without a margin, one byte per module, up to 57 x 57 modules. |
 
 The highlighted settings are always those from `status`, so a change that failed is
@@ -102,8 +103,11 @@ first change back.
   it. It is 259 x 259 pixels, black on white, with a margin of at least 4 modules.
 - The fonts hold printable ASCII. Other characters, for example in network names,
   show as `?`; the QR code has the real name.
-- The status snapshot does not tell whether a Wi-Fi network is saved, so the own network
-  says `No saved Wi-Fi reached`, which is true either way.
+- `Use own network` is offered on the saved network and `Retry Wi-Fi` on the own one, in
+  the same place. Neither works for 1 s after the network has changed, so that a double tap
+  does not undo itself.
+- The own network says `Chosen instead of saved Wi-Fi` if `own_chosen` is set. Otherwise it
+  says `No saved Wi-Fi reached`, because the status does not tell whether one is saved.
 
 ## Scene and fonts
 
@@ -127,7 +131,7 @@ lost after 30 s. Environment variables select other situations:
 | `BENCH_SIM_FLOOD=1` | 90 KB/s of lines that start with their position in the stream |
 | `BENCH_SIM_BUSY=1` | Sends and settings changes are refused |
 | `BENCH_SIM_LOSSES=N` | Reports N receive losses |
-| `BENCH_SIM_NET=S` | Stays in state S until Retry Wi-Fi: `starting`, `joining`, `joined`, `retrying`, `own`, `failed` |
+| `BENCH_SIM_NET=S` | Stays in state S until `Retry Wi-Fi` or `Use own network`: `starting`, `joining`, `joined`, `retrying`, `own`, `failed` |
 | `BENCH_SIM_RING_KB=N` | Size of the record, 1024 by default |
 
 The simulator does not show device timing, touch accuracy or real legibility.

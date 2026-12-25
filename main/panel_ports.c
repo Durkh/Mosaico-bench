@@ -78,6 +78,15 @@ static void retry_wifi(void *ctx)
     }
 }
 
+static void use_own_network(void *ctx)
+{
+    (void)ctx;
+    const esp_err_t err = app_net_use_own();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "own network not accepted: %s", esp_err_to_name(err));
+    }
+}
+
 static esp_err_t copy_modules(const uint8_t *qr, uint8_t *modules, size_t cap, int *size)
 {
     const int side = qrcodegen_getSize(qr);
@@ -131,6 +140,7 @@ esp_err_t panel_ports_create(app_record_handle_t record, app_auth_handle_t auth,
         .send = send,
         .apply = apply,
         .retry_wifi = retry_wifi,
+        .use_own_network = use_own_network,
         .qr = encode_qr,
     };
     return ESP_OK;

@@ -263,15 +263,14 @@ function sendInput(bytes, echo = "") {
 /* The terminal's answer to a query of the target. Old output is replayed when the
  * page opens, and an answer to that would be typed into whatever runs now. With
  * several viewers, one answer is enough. */
-function sendAnswer(text, kind) {
-  if (kind !== "live" || connection.state !== "open") return;
+function sendAnswer(text) {
+  if (connection.replaying || feed.replaying) return;
   if (status?.viewers > 1 && !document.hasFocus()) return;
   sender.push(new TextEncoder().encode(text));
 }
 
 term.onData((data) => {
-  const kind = feed.answerKind(data) ?? (FOCUS_REPORTS.includes(data) ? "live" : null);
-  if (kind) sendAnswer(data, kind);
+  if (feed.isAnswer(data) || FOCUS_REPORTS.includes(data)) sendAnswer(data);
   else sendInput(encodeTyped(data, prefs.ending), echoText(data));
 });
 term.onBinary((data) => sendInput(Uint8Array.from(data, (char) => char.charCodeAt(0))));

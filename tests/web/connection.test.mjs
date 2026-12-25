@@ -35,7 +35,7 @@ function setUp({ session = 204, login = 204 } = {}) {
     text(message) { this.onmessage?.({ data: JSON.stringify(message) }); }
     binary(data) { this.onmessage?.({ data }); }
     drop() { this.onclose?.({}); }
-    hello(boot, resumed) { this.open(); this.text({ t: "hello", boot, resumed }); }
+    hello(boot, resumed, head = 0) { this.open(); this.text({ t: "hello", boot, resumed, head }); }
   }
   device.connection = new Connection({
     WebSocketImpl: FakeSocket,
@@ -68,7 +68,7 @@ async function connected(options) {
   const device = setUp(options);
   device.connection.start();
   await settle();
-  device.socket().hello(BOOT_A, false);
+  device.socket().hello(BOOT_A, false, options?.head);
   return device;
 }
 
@@ -136,7 +136,7 @@ test("asks for the PIN after a device restart, then starts at 0", async () => {
   await settle();
   device.socket().hello(BOOT_B, false);
   assert.equal(device.states.at(-1), "open");
-  assert.deepEqual(device.messages.at(-1), { t: "hello", boot: BOOT_B, resumed: false, restarted: true });
+  assert.deepEqual(device.messages.at(-1), { t: "hello", boot: BOOT_B, resumed: false, head: 0, restarted: true });
 
   device.socket().drop();
   await device.retry();
@@ -190,32 +190,61 @@ test("replay starts over at 0 without calling it a restart", async () => {
   await settle();
   assert.equal(old.closed, true);
   assert.deepEqual(JSON.parse(openMessage(device)), { t: "open", boot: BOOT_A, cursor: 0 });
-  device.socket().text({ t: "hello", boot: BOOT_A, resumed: true });
+  device.socket().text({ t: "hello", boot: BOOT_A, resumed: true, head: 100 });
   assert.equal(device.messages.at(-1).restarted, false);
 });
 
-test("entries are live only once the server has proven to have no older ones", async () => {
-  const device = await connected();
-  const socket = device.socket();
-  const live = () => device.entries.at(-1).live;
-  socket.binary(entry(1));
-  assert.equal(live(), false, "before any status");
-  socket.text({ t: "status" });
-  socket.binary(entry(2, "x".repeat(1024)));
-  socket.text({ t: "status" });
-  socket.binary(entry(3));
-  assert.equal(live(), false, "the first batch may have been full");
-  socket.text({ t: "status" });
-  socket.binary(entry(4));
-  assert.equal(live(), true);
-  socket.binary(entry(5, "x".repeat(1024)));
-  socket.text({ t: "status" });
-  socket.binary(entry(6));
-  assert.equal(live(), true, "stays live for this connection");
+test("entries up to the head of hello are history, later ones are live", async () => {
+  const device = await connected({ head: 200 });
+  assert.equal(device.connection.replaying, true);
+  device.socket().binary(entry(100));
+  device.socket().binary(entry(200));
+  assert.equal(device.connection.replaying, false);
+  device.socket().binary(entry(201));
+  assert.deepEqual(device.entries.map(({ live }) => live), [false, false, true]);
+});
 
-  socket.drop();
+test("without history, live starts at once", async () => {
+  const device = await connected({ head: 0 });
+  assert.equal(device.connection.replaying, false);
+  device.socket().binary(entry(30));
+  assert.equal(device.entries.at(-1).live, true);
+
+  device.socket().drop();
+  assert.equal(device.connection.replaying, true, "unknown while there is no connection");
   await device.retry();
-  device.socket().hello(BOOT_A, true);
-  device.socket().binary(entry(7));
-  assert.equal(live(), false, "what was missed is history");
+  device.socket().hello(BOOT_A, true, 30);
+  assert.equal(device.connection.replaying, false, "resumed where the record ends");
+});
+
+test("what was missed is history after resuming", async () => {
+  const device = await connected();
+  device.socket().binary(entry(100));
+  device.socket().drop();
+  await device.retry();
+  device.socket().hello(BOOT_A, true, 300);
+  device.socket().binary(entry(300));
+  device.socket().binary(entry(400));
+  assert.deepEqual(device.entries.map(({ live }) => live), [true, false, true]);
+});
+
+test("after a clear during replay the next entry is live", async () => {
+  const device = await connected({ head: 5000 });
+  device.socket().binary(entry(100));
+  device.socket().binary(entry(5035)); /* The clear moved on from 5000. */
+  assert.deepEqual(device.entries.map(({ live }) => live), [false, true]);
+  assert.equal(device.connection.replaying, false);
+});
+
+test("replay reads everything up to the new head as history", async () => {
+  const device = await connected();
+  device.socket().binary(entry(100));
+  device.connection.replay();
+  assert.equal(device.connection.replaying, true);
+  await settle();
+  device.socket().hello(BOOT_A, true, 150);
+  device.socket().binary(entry(100));
+  device.socket().binary(entry(150));
+  device.socket().binary(entry(160));
+  assert.deepEqual(device.entries.map(({ live }) => live), [true, false, false, true]);
 });

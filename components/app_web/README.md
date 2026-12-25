@@ -176,12 +176,9 @@ Plain ES modules in `web/`, with no build step besides compression.
 
 - **Answers to queries.** A target can ask the terminal for the cursor position and
   the like. The page answers only while it shows new output: an answer to a replayed
-  query would be typed into whatever runs now. It takes output as new once fewer than
-  1024 bytes of entries came between two `status` messages. A viewer that is behind
-  fills its batch after each status, so this relies on `BATCH_SIZE` and on the order
-  within a batch. Until then, usually for one or two seconds after opening, or longer
-  while the target prints without a pause, queries stay unanswered. With several
-  viewers, only the page that has the focus answers.
+  query would be typed into whatever runs now. New is what lies beyond `head` of
+  `hello`, once xterm.js has parsed all of the history. With several viewers, only
+  the page that has the focus answers.
 - **Own lines** (events, dropped output, restarts) wait for the end of an escape
   sequence, and while a full-screen program runs appear as a message instead and in
   the terminal afterwards.

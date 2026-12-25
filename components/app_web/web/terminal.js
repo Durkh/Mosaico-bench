@@ -35,7 +35,8 @@ export class TerminalFeed {
   #onHidden;
   #jobs = [];
   #busy = false;
-  #parsing = null;      /* "live" or "history" while xterm.js parses output. */
+  #current = null;      /* The job being written. */
+  #parsing = false;     /* While xterm.js parses output. */
   #sequence = TEXT;     /* State after all output written so far. */
   #waiting = false;     /* For the rest of a sequence. */
   #deferred = [];       /* Own lines to add when a full-screen program ends. */
@@ -47,11 +48,16 @@ export class TerminalFeed {
     this.#onHidden = onHidden;
   }
 
-  /* "live" or "history" if data from the terminal is not typed but its answer to a
-   * query in the target's output, such as for the cursor position; otherwise null.
-   * xterm.js answers while it parses, when no key can be handled. */
-  answerKind(data) {
-    return data.startsWith("\x1b") ? this.#parsing : null;
+  /* Whether data from the terminal is not typed but its answer to a query in the
+   * target's output, such as for the cursor position. xterm.js answers while it
+   * parses, when no key can be handled. */
+  isAnswer(data) {
+    return this.#parsing && data.startsWith("\x1b");
+  }
+
+  /* Whether output that is not live is still to be parsed. */
+  get replaying() {
+    return [this.#current, ...this.#jobs].some((job) => job?.type === "output" && !job.live);
   }
 
   output(bytes, live) {
@@ -92,6 +98,7 @@ export class TerminalFeed {
     if ((type === "note" || type === "echo") && this.#sequence !== TEXT && !this.#pullRestOfSequence()) return;
     this.#busy = true;
     const job = this.#jobs.shift();
+    this.#current = job;
     switch (job.type) {
       case "output": return this.#writeOutput(job);
       case "note": return this.#writeNote(job);
@@ -105,6 +112,7 @@ export class TerminalFeed {
   }
 
   #done() {
+    this.#current = null;
     /* In a new task, so that the browser handles input and draws in between. */
     setTimeout(() => {
       this.#busy = false;
@@ -149,9 +157,9 @@ export class TerminalFeed {
     /* The inner write is parsed in the same task as the empty one, so #parsing is
      * set for exactly as long as this output is parsed. */
     this.#term.write("", () => {
-      this.#parsing = live ? "live" : "history";
+      this.#parsing = true;
       this.#term.write(data, () => {
-        this.#parsing = null;
+        this.#parsing = false;
         this.#done();
       });
     });

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /* A Mosaico with a small Linux board attached, for the browser test and for working
  * on the page: `node tests/web/mock_device.mjs [port]`, PIN 000042. It follows the
- * contract in components/app_web/README.md, including the order within a batch. */
+ * contract in components/app_web/README.md. */
 
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -30,9 +30,7 @@ const MAX_LOGIN_BODY = 128;
 const MAX_TEXT = 1024;
 const MAX_BINARY = 512;
 const MAX_PAYLOAD = 1024;
-const BATCH_SIZE = 4096;
 const ENTRY_HEADER = 20;
-const FRAME_HEADER = 4;
 const POLL_MS = 10;
 const STATUS_MS = 1000;
 
@@ -82,6 +80,8 @@ export class MockDevice {
   shell = true;           /* Echo and answer like a shell. */
   failCommands = false;   /* Refuse settings changes and breaks. */
   breaks = 0;
+  onOpen = null;          /* Called after a viewer was opened, before it gets anything. */
+  entriesPerTurn = Infinity; /* Lower it to make a replay last. */
 
   #server;
   #sockets = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: MAX_TEXT });
@@ -176,7 +176,7 @@ export class MockDevice {
 
   #powerOn({ bootLog = true } = {}) {
     this.#entries = [];
-    this.#head = 1;
+    this.#head = 0;
     this.#clearedAt = 0;
     this.#boot = randomBytes(8).toString("hex");
     this.#sessions = new Set();
@@ -210,8 +210,7 @@ export class MockDevice {
     }
     const entry = this.#entries.find(({ at }) => at >= from);
     if (!entry) return undefined;
-    const first = Math.max(this.#clearedAt, 1);
-    if (from === 0 ? entry.at > first : entry.at > from) flags |= GAP;
+    if (from === 0 ? entry.at > this.#clearedAt : entry.at > from) flags |= GAP;
     return { ...entry, flags };
   }
 
@@ -322,8 +321,9 @@ export class MockDevice {
       if (this.#viewers.size >= MAX_VIEWERS) return refuse("full");
       const resumed = message.boot === this.#boot && message.cursor <= this.#head;
       viewer.cursor = resumed ? message.cursor : 0;
-      viewer.replies.push({ t: "hello", boot: this.#boot, resumed });
+      viewer.replies.push({ t: "hello", boot: this.#boot, resumed, head: this.#head });
       this.#viewers.add(viewer);
+      this.onOpen?.();
       return this.#stream(viewer);
     }
     if (binary) {
@@ -379,13 +379,8 @@ export class MockDevice {
     }
   }
 
-  /* One batch: replies, a due status, then as many entries as fit. */
   #stream(viewer) {
-    let size = 0;
-    const send = (data) => {
-      viewer.socket.send(data);
-      size += FRAME_HEADER + data.length;
-    };
+    const send = (data) => viewer.socket.send(data);
     for (const reply of viewer.replies.splice(0)) send(JSON.stringify(reply));
     const shown = { ...this.settings, viewers: this.#viewers.size };
     if (performance.now() - viewer.statusAt >= STATUS_MS || !same(shown, viewer.status)) {
@@ -393,16 +388,13 @@ export class MockDevice {
       viewer.statusAt = performance.now();
       send(JSON.stringify({ t: "status", ...this.settings, ...this.stats, viewers: this.#viewers.size }));
     }
-    let more = true;
-    while (more && size + FRAME_HEADER + ENTRY_HEADER + MAX_PAYLOAD <= BATCH_SIZE) {
+    for (let i = 0; i < this.entriesPerTurn; i++) {
       const entry = this.#read(viewer.cursor);
-      more = entry !== undefined;
-      if (more) {
-        send(encodeEntry(entry));
-        viewer.cursor = entry.next;
-      }
+      if (!entry) break;
+      send(encodeEntry(entry));
+      viewer.cursor = entry.next;
     }
-    viewer.timer = setTimeout(() => this.#stream(viewer), more ? 0 : POLL_MS);
+    viewer.timer = setTimeout(() => this.#stream(viewer), POLL_MS);
   }
 }
 

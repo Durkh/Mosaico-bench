@@ -10,10 +10,6 @@ const RETRY_MS = [500, 1000, 2000, 4000, 5000];
 /* The server sends a status every second. Without any message for one to two of
  * these periods the connection is dead, which the browser may not notice. */
 const SILENCE_MS = 5000;
-/* A server batch holds a due status and as many entries as fit in 4 KiB, which is
- * more than this in any case. Less than this between two status messages therefore
- * proves that the server ran out of entries: what follows is new. */
-const FULL_BATCH_MIN = 1024;
 const DEFAULT_LOCK_S = 30;
 
 export class Connection {
@@ -32,11 +28,10 @@ export class Connection {
   #heard = false;     /* Any sign of life since the last silence check. */
   #boot = "";
   #cursor = 0;
-  #live = false;
-  #sinceStatus = null; /* Entry bytes since the last status; null before the first. */
+  #head = 0;          /* Where the record ended when this connection was opened. */
 
-  /* onEntry(entry, live): live is false for output from before this connection had
-   * caught up. onMessage gets every text message; "hello" has "restarted" added. */
+  /* onEntry(entry, live): live is false for output from before this connection was
+   * opened. onMessage gets every text message; "hello" has "restarted" added. */
   constructor({ WebSocketImpl, fetchImpl, setTimeoutImpl, onEntry, onMessage, onState, url = "/ws" }) {
     this.#WebSocketImpl = WebSocketImpl;
     this.#fetch = fetchImpl;
@@ -49,6 +44,11 @@ export class Connection {
 
   get state() {
     return this.#state;
+  }
+
+  /* Whether output from before this connection was opened may still arrive. */
+  get replaying() {
+    return this.#state !== "open" || this.#cursor < this.#head;
   }
 
   start() {
@@ -148,8 +148,6 @@ export class Connection {
   }
 
   #openSocket() {
-    this.#live = false;
-    this.#sinceStatus = null;
     const socket = new this.#WebSocketImpl(this.#url);
     this.#socket = socket;
     socket.binaryType = "arraybuffer";
@@ -163,23 +161,18 @@ export class Connection {
     if (typeof data !== "string") {
       const entry = decodeEntry(data);
       this.#cursor = entry.next;
-      if (this.#sinceStatus !== null) this.#sinceStatus += data.byteLength;
-      this.#onEntry(entry, this.#live);
+      this.#onEntry(entry, entry.next > this.#head);
       return;
     }
     const message = JSON.parse(data);
-    if (message.t === "hello") {
-      this.#welcome(message);
-    } else if (message.t === "status") {
-      if (this.#sinceStatus !== null && this.#sinceStatus < FULL_BATCH_MIN) this.#live = true;
-      this.#sinceStatus = 0;
-    }
+    if (message.t === "hello") this.#welcome(message);
     this.#onMessage(message);
   }
 
   #welcome(message) {
     message.restarted = this.#boot !== "" && !message.resumed;
     this.#boot = message.boot;
+    this.#head = message.head;
     if (!message.resumed) this.#cursor = 0;
     this.#failures = 0;
     this.#setState("open");

@@ -210,18 +210,6 @@ async function openPage({ size = DESKTOP, prepare } = {}) {
     await page.text("#link") === "Connected");
 }
 
-/* After a second or two the page knows that it has caught up; see connection.js. */
-async function waitUntilLive() {
-  device.received.length = 0;
-  await until("an answer to a status query", async () => {
-    device.print("\x1b[5n");
-    await pause(100);
-    return device.receivedBytes.includes("\x1b[0n");
-  });
-  await pause(100);
-  device.received.length = 0;
-}
-
 const received = () => device.receivedBytes.toString("latin1");
 
 before(async () => {
@@ -389,33 +377,82 @@ test("reload restores the history", async () => {
   finish();
 });
 
-test("replayed queries are not answered, live ones are", async () => {
-  const query = "\x1b[6n\x1b[c\x1b[5n\x1b]11;?\x07";
+/* Cursor position, identity, state and background colour. */
+const QUERY = "\x1b[6n\x1b[c\x1b[5n\x1b]11;?\x07";
+const CURSOR_ANSWER = /^\x1b\[\d+;\d+R$/;
+
+test("replayed queries are not answered, live ones are at once", async () => {
   await openPage({
     prepare: (mock) => {
       mock.shell = false;
-      mock.print(query);
-      /* Several batches, with more queries in each. */
-      for (let i = 0; i < 300; i++) mock.print(`line ${i} ${"x".repeat(60)}${query}\r\n`);
-      mock.print("end of history");
+      mock.entriesPerTurn = 20;
+      for (let i = 0; i < 300; i++) mock.print(`line ${i} ${"x".repeat(60)}${QUERY}\r\n`);
+      mock.print(`${QUERY}end of history`);
     },
   });
-  /* Keys pressed while the history is replayed do count. */
-  await page.type("abc");
+  await page.type("abc"); /* Keys pressed during the replay do count. */
   await page.shows("end of history");
-  await pause(300);
   assert.equal(received(), "abc");
-  await waitUntilLive();
-  device.print("\r\x1b[6n");
-  await until("the cursor position", () => /^\x1b\[\d+;1R$/.test(received()));
+  device.received.length = 0;
+  const asked = performance.now();
+  device.print("\x1b[6n");
+  await until("the cursor position", () => CURSOR_ANSWER.test(received()));
+  assert.ok(performance.now() - asked < 500, "answered promptly");
 
   /* What was missed while disconnected is history too. */
   device.received.length = 0;
   device.dropConnections();
-  device.print(`${query}missed`);
+  device.print(`${QUERY}missed`);
   await page.shows("missed");
   await pause(300);
   assert.equal(received(), "");
+  device.print("\x1b[6n");
+  await until("the cursor position", () => CURSOR_ANSWER.test(received()));
+  finish();
+});
+
+test("a query at the end of the history is not answered when live output follows at once", async () => {
+  /* The live output arrives together with the history, before any of it is parsed. */
+  await openPage({
+    prepare: (mock) => {
+      mock.shell = false;
+      mock.print(`${"x".repeat(200_000)}${QUERY}`);
+      mock.onOpen = () => mock.print("live output");
+    },
+  });
+  await page.shows("live output");
+  await pause(300);
+  assert.equal(received(), "");
+  finish();
+});
+
+test("an empty record is live from the start", async () => {
+  await openPage({
+    prepare: (mock) => {
+      mock.restart();
+      mock.shell = false;
+      mock.onOpen = () => mock.print("\x1b[6n");
+    },
+  });
+  await until("the cursor position", () => CURSOR_ANSWER.test(received()));
+  finish();
+});
+
+test("clearing during a replay ends it", async () => {
+  await openPage({
+    prepare: (mock) => {
+      mock.shell = false;
+      mock.entriesPerTurn = 1;
+      for (let i = 0; i < 2000; i++) mock.print(`line ${i}${QUERY}\r\n`);
+    },
+  });
+  await page.shows("line 5");
+  device.clear();
+  await page.shows("-- record cleared --");
+  assert.doesNotMatch(await page.screen(), /line/);
+  assert.equal(received(), "");
+  device.print("\x1b[6n");
+  await until("the cursor position", () => CURSOR_ANSWER.test(received()));
   finish();
 });
 
@@ -449,7 +486,7 @@ test("events are lines of their own and leave the target's output alone", async 
 
 test("an event does not disturb a full-screen program", async () => {
   await openPage({ prepare: (mock) => { mock.shell = false; } });
-  await waitUntilLive();
+  await page.shows("Welcome to Buildroot");
   device.print("\x1b[?1049h\x1b[H\x1b[2JEDITOR");
   await page.shows("EDITOR");
   device.loseData();
@@ -550,9 +587,12 @@ test("line mode sends whole lines, with local echo if wanted", async () => {
   finish();
 });
 
-test("arrival times are added by reading the record again", async () => {
-  await openPage();
+test("arrival times are added by reading the record again, without answering old queries", async () => {
+  await openPage({ prepare: (mock) => { mock.shell = false; } });
   await page.shows("Welcome to Buildroot");
+  device.print("\x1b[6n");
+  await until("the live answer", () => CURSOR_ANSWER.test(received()));
+  device.received.length = 0;
   await page.click("#settings");
   await page.click("#timestamps");
   await page.shows("[    0.412345] U-Boot");
@@ -562,6 +602,8 @@ test("arrival times are added by reading the record again", async () => {
     const screen = await page.screen();
     return screen.includes("Welcome to Buildroot") && !screen.includes("4.513345");
   });
+  await pause(300);
+  assert.equal(received(), "");
   finish();
 });
 

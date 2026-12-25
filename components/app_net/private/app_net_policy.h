@@ -10,6 +10,7 @@
 
 #define APP_NET_JOIN_TIMEOUT_MS   15000 /* At start and on request. */
 #define APP_NET_REJOIN_TIMEOUT_MS 30000 /* After losing a joined network. */
+#define APP_NET_OWN_RETRY_MS      30000 /* After the own network failed to start. */
 #define APP_NET_PASSWORD_LEN      10
 
 typedef enum {
@@ -19,6 +20,9 @@ typedef enum {
     NET_EV_LOST,            /* Disconnected, a join failed or the address was lost. */
     NET_EV_TICK,            /* Time passed. */
     NET_EV_RETRY,           /* app_net_retry(). */
+    NET_EV_JOIN_FAILED,     /* NET_DO_JOIN could not be carried out. */
+    NET_EV_OWN_FAILED,      /* NET_DO_START_OWN could not be carried out. */
+    NET_EV_INIT_FAILED,     /* Wi-Fi could not be initialized. */
 } app_net_event_t;
 
 typedef enum {
@@ -30,8 +34,10 @@ typedef enum {
 /* Zero-initialize before the start event. Single-task use. */
 typedef struct {
     app_net_state_t state;
-    int64_t deadline_ms;    /* Of the join in progress: JOINING and RETRYING. */
+    /* End of the join (JOINING, RETRYING) or next own-network try (FAILED). */
+    int64_t deadline_ms;
     bool has_saved;
+    bool final;             /* FAILED for good: initialization failed. */
 } app_net_policy_t;
 
 app_net_action_t app_net_policy_step(app_net_policy_t *policy, app_net_event_t event,

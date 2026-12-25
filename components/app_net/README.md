@@ -3,7 +3,8 @@
 Keeps the device reachable over Wi-Fi: it joins the network saved by Vibe Mode
 when it can and otherwise starts its own. It owns the Wi-Fi driver and its two
 network interfaces. It depends on `app_config` (saved network), ESP-IDF's Wi-Fi,
-event and netif components, `esp_timer`, Mbed TLS zeroization and NVS.
+event and netif components, `bootloader_support` (random source), `esp_timer`,
+Mbed TLS zeroization and NVS.
 
 ## Usage
 
@@ -28,10 +29,22 @@ if (info.state == APP_NET_OWN) {
 | Saved network, no address in 15 s | Own network |
 | Joined network or address lost | `RETRYING`; own network after 30 s |
 | `app_net_retry()` in the own network | `JOINING` again for 15 s |
+| Station cannot be started for a join | Own network |
+| Own network cannot be started | `FAILED`; tried again every 30 s |
+| `app_net_retry()` in `FAILED` | `JOINING`, or the own network if none is saved |
 
-`app_net_retry()` does nothing in other states or without a saved network. Join
+`app_net_retry()` does nothing while joining or joined, or in the own network
+without a saved one. Join
 attempts after a failure are 1 s apart. The own network is never left by itself.
 In it the station is off, so nothing scans.
+
+An address lost while the station stays associated (a failed DHCP renewal) is
+noticed only when ESP-IDF's lost-IP timer expires, after
+`CONFIG_ESP_NETIF_IP_LOST_TIMER_INTERVAL` seconds (5 in this application);
+until then the state stays `JOINED`.
+
+Saved networks may be open, WPA, WPA2 or WPA3 personal. With a password, open
+and WEP access points are refused.
 
 The own network is WPA2-PSK on channel 6 for up to 4 stations, at
 `192.168.4.1`. Its name is `Mosaico-` and the last two bytes of the access point
@@ -52,30 +65,26 @@ and `APP_NET_STARTING` before the start. `password` is filled only in
 `APP_NET_OWN`; callers should clear their copy after use.
 
 `app_net_retry` is safe from any task and only posts a request: `ESP_OK` does not
-say what follows. `ESP_ERR_INVALID_STATE` before the start, `ESP_ERR_TIMEOUT` if
-the request queue is full. Retrying drops the clients of the own network at once,
-so a reply to one of them may not arrive.
+say what follows. `ESP_ERR_INVALID_STATE` before the start or when
+initialization has failed, `ESP_ERR_TIMEOUT` if the request queue is full.
+Retrying drops the clients of the own network at once, so a reply to one of them
+may not arrive.
 
-A Wi-Fi setup error, at start or while switching networks, leads to
-`APP_NET_FAILED` with a warning naming the step. It never aborts and lasts until
-reboot. Passwords are not logged by this component.
+Errors are logged with the step that failed and never abort. A failure to
+initialize (network stack, interfaces, Wi-Fi driver or own credentials) is final:
+`APP_NET_FAILED` until reboot. Later driver errors are recovered from as listed
+above. Passwords are not logged by this component.
 
 Saved credentials are applied with `WIFI_STORAGE_RAM` and are not copied to
-another store. Modem sleep is disabled (`WIFI_PS_NONE`).
+another store.
 
 ## Random numbers
 
-The hardware generator is truly random only while an entropy source runs; here
-that is the radio. `app_net` draws the password after `esp_wifi_start()`
-succeeded, and keeps the radio out of modem sleep.
-
-Other components may rely on `esp_fill_random()` for secrets once
-`app_net_get_info()` has reported `JOINING`, `JOINED`, `RETRYING` or `OWN`, not
-while it reports `STARTING` or `FAILED`. The radio stays on from then, except for
-a moment while switching between station and own network, when no client is
-connected. So draw at start-up after that first report, or while serving a
-network client. Do not call `bootloader_random_enable()` once `app_net` has
-started.
+The own network's password is drawn right after `bootloader_random_enable()`,
+because the radio may be powered down while the station is idle. On the ESP32-S31
+that call only enables the hardware generator, which startup code has already
+done. `app_net` never calls `bootloader_random_disable()`: on this chip it
+switches the generator off.
 
 ## QR texts
 
@@ -93,3 +102,4 @@ code needs hardware. Checks to do there:
 - Switch the access point off and on within and beyond 30 s.
 - From the own network, retry with the saved network in reach.
 - Join the own network with the shown password and open the page address.
+- Join a WPA-only access point.

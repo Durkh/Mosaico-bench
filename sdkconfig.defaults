@@ -55,3 +55,7 @@ CONFIG_APP_PROJECT_VER_FROM_CONFIG=y
 CONFIG_APP_PROJECT_VER="1.0.0"
 
 CONFIG_TINYUSB_CDC_COUNT=2
+
+# A station that keeps its association but loses its address is reported by
+# app_net after this many seconds.
+CONFIG_ESP_NETIF_IP_LOST_TIMER_INTERVAL=5

@@ -15,7 +15,7 @@ typedef enum {
     APP_NET_JOINED,     /* On the saved network, with an address. */
     APP_NET_RETRYING,   /* The saved network was lost; joining it again. */
     APP_NET_OWN,        /* The device's own network is up. */
-    APP_NET_FAILED,     /* Wi-Fi could not be used; final until reboot. */
+    APP_NET_FAILED,     /* No network is up; see the component README. */
 } app_net_state_t;
 
 typedef struct {

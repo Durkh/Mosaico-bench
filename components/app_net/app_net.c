@@ -9,6 +9,7 @@
 
 #include "app_config.h"
 #include "app_net_policy.h"
+#include "bootloader_random.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -46,13 +47,20 @@ typedef struct {
     esp_ip4_addr_t ip;          /* NET_EV_GOT_IP only. */
 } message_t;
 
+typedef enum {
+    RADIO_OFF,                  /* Stopped, or left behind by a failed switch. */
+    RADIO_STATION,
+    RADIO_OWN,
+} radio_t;
+
 /* Apart from queue, used by the network task only. */
 typedef struct {
     QueueHandle_t queue;
     app_net_policy_t policy;
     esp_netif_t *station_netif;
     esp_netif_t *own_netif;
-    bool own_up;                /* The radio runs the own network, not the station. */
+    radio_t radio;
+    bool refusal_logged;        /* A refused connect, since the state last changed. */
     bool connect_pending;
     int64_t connect_at_ms;
     char saved_ssid[33];
@@ -68,6 +76,7 @@ static app_net_t *s_net;
 /* What other tasks see. */
 static portMUX_TYPE s_info_lock = portMUX_INITIALIZER_UNLOCKED;
 static app_net_info_t s_info;
+static bool s_unavailable;      /* Initialization failed; guarded by s_info_lock. */
 
 static int64_t now_ms(void)
 {
@@ -122,15 +131,23 @@ static void on_event(void *ctx, esp_event_base_t base, int32_t id, void *data)
     post(ctx, &message);
 }
 
-/* Loads the saved network into the station interface. *found tells whether there
- * is one; false is returned only when the driver refuses it. */
-static bool configure_station(app_net_t *net, bool *found)
+static bool has_saved_network(void)
 {
     app_config_wifi_t saved;
-    const esp_err_t load_err = app_config_load_wifi(&saved);
-    bool ok = true;
-    *found = load_err == ESP_OK;
-    if (*found) {
+    const esp_err_t err = app_config_load_wifi(&saved);
+    mbedtls_platform_zeroize(&saved, sizeof(saved));
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW(TAG, "saved network unusable: %s", esp_err_to_name(err));
+    }
+    return err == ESP_OK;
+}
+
+/* Loads the saved network into the station interface. */
+static bool configure_station(app_net_t *net)
+{
+    app_config_wifi_t saved;
+    bool ok = succeeded(app_config_load_wifi(&saved), "saved network");
+    if (ok) {
         wifi_sta_config_t *sta = &net->wifi_config.sta;
         static_assert(sizeof(sta->ssid) == sizeof(saved.ssid) - 1 &&
                       sizeof(sta->password) == sizeof(saved.password) - 1,
@@ -139,12 +156,12 @@ static bool configure_station(app_net_t *net, bool *found)
         /* Full-length values carry no terminator in these fields. */
         memcpy(sta->ssid, saved.ssid, strlen(saved.ssid));
         memcpy(sta->password, saved.password, strlen(saved.password));
+        /* Left unset, a password would rule out WPA-only access points. */
+        sta->threshold.authmode = saved.password[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
         sta->sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
         strlcpy(net->saved_ssid, saved.ssid, sizeof(net->saved_ssid));
         ok = succeeded(esp_wifi_set_config(WIFI_IF_STA, &net->wifi_config), "station setup");
         mbedtls_platform_zeroize(&net->wifi_config, sizeof(net->wifi_config));
-    } else if (load_err != ESP_ERR_NVS_NOT_FOUND) {
-        ESP_LOGW(TAG, "saved network unusable: %s", esp_err_to_name(load_err));
     }
     mbedtls_platform_zeroize(&saved, sizeof(saved));
     return ok;
@@ -177,7 +194,16 @@ static esp_err_t save_password(const char *password)
     return err;
 }
 
-/* The radio must be on: it is what makes esp_fill_random() truly random. */
+static esp_err_t create_password(char password[APP_NET_PASSWORD_LEN + 1])
+{
+    /* The radio is no dependable entropy source: an idle station may power it
+     * down. On the ESP32-S31 this only enables the hardware generator, as startup
+     * code already does. ESP-IDF's general advice to disable it again must not be
+     * followed here: on this chip that switches the generator itself off. */
+    bootloader_random_enable();
+    return app_net_password_generate(esp_fill_random, password);
+}
+
 static bool prepare_own_network(app_net_t *net)
 {
     uint8_t mac[6];
@@ -188,8 +214,7 @@ static bool prepare_own_network(app_net_t *net)
     if (load_password(net->own_password)) {
         return true;
     }
-    if (!succeeded(app_net_password_generate(esp_fill_random, net->own_password),
-                   "password generation")) {
+    if (!succeeded(create_password(net->own_password), "password generation")) {
         return false;
     }
     const esp_err_t err = save_password(net->own_password);
@@ -248,14 +273,17 @@ static bool init_wifi(app_net_t *net)
                                                 on_event, net), "address loss handler");
 }
 
-static bool start_station(app_net_t *net, bool *found)
+static bool start_station(app_net_t *net)
 {
-    net->own_up = false;
-    /* No modem sleep: the radio stays on, which the random generator needs. */
-    return succeeded(esp_wifi_set_mode(WIFI_MODE_STA), "station mode") &&
-           configure_station(net, found) &&
-           succeeded(esp_wifi_start(), "station start") &&
-           succeeded(esp_wifi_set_ps(WIFI_PS_NONE), "power save setting");
+    net->radio = RADIO_OFF;
+    const bool ok = succeeded(esp_wifi_stop(), "radio stop") &&
+                    succeeded(esp_wifi_set_mode(WIFI_MODE_STA), "station mode") &&
+                    configure_station(net) &&
+                    succeeded(esp_wifi_start(), "station start");
+    if (ok) {
+        net->radio = RADIO_STATION;
+    }
+    return ok;
 }
 
 static bool start_own_network(app_net_t *net)
@@ -263,7 +291,8 @@ static bool start_own_network(app_net_t *net)
     /* End the station's attempts so that its scans do not disturb the own network.
      * It may not be associated, so the result does not matter. */
     (void)esp_wifi_disconnect();
-    if (!succeeded(esp_wifi_stop(), "station stop") ||
+    net->radio = RADIO_OFF;
+    if (!succeeded(esp_wifi_stop(), "radio stop") ||
             !succeeded(esp_wifi_set_mode(WIFI_MODE_AP), "own network mode")) {
         return false;
     }
@@ -284,58 +313,63 @@ static bool start_own_network(app_net_t *net)
         return false;
     }
     snprintf(net->own_ip, sizeof(net->own_ip), IPSTR, IP2STR(&ip_info.ip));
-    net->own_up = true;
+    net->radio = RADIO_OWN;
+    ESP_LOGI(TAG, "own network up at %s", net->own_ip);
     return true;
 }
 
-static void fail(app_net_t *net)
+static bool join(app_net_t *net, app_net_event_t cause)
 {
-    ESP_LOGW(TAG, "network unavailable until reboot");
-    net->policy.state = APP_NET_FAILED;
-    net->connect_pending = false;
-    publish(net);
+    if (net->radio != RADIO_STATION && !start_station(net)) {
+        return false;
+    }
+    /* After a loss, wait a moment; several reports of one loss share one attempt. */
+    if (!net->connect_pending) {
+        net->connect_pending = true;
+        net->connect_at_ms = now_ms() + (cause == NET_EV_LOST ? REJOIN_SPACING_MS : 0);
+    }
+    return true;
 }
 
-/* Feeds the policy and carries out what it asks for. */
+/* Feeds the policy and carries out what it asks for. An action that fails is fed
+ * back to the policy, which then asks for the next best thing or nothing. */
 static void dispatch(app_net_t *net, app_net_event_t event)
 {
     const app_net_state_t before = net->policy.state;
-    const int64_t now = now_ms();
-    bool found;
-    switch (app_net_policy_step(&net->policy, event, now)) {
-    case NET_DO_JOIN:
-        if (net->own_up &&
-                (!succeeded(esp_wifi_stop(), "own network stop") || !start_station(net, &found))) {
-            fail(net);
-            return;
+    bool done = false;
+    while (!done) {
+        switch (app_net_policy_step(&net->policy, event, now_ms())) {
+        case NET_DO_JOIN:
+            done = join(net, event);
+            event = NET_EV_JOIN_FAILED;
+            break;
+        case NET_DO_START_OWN:
+            net->connect_pending = false;
+            done = start_own_network(net);
+            event = NET_EV_OWN_FAILED;
+            break;
+        case NET_DO_NOTHING:
+            done = true;
+            break;
         }
-        /* After a loss, wait a moment; several reports of one loss share one attempt. */
-        if (!net->connect_pending) {
-            net->connect_pending = true;
-            net->connect_at_ms = event == NET_EV_LOST ? now + REJOIN_SPACING_MS : now;
-        }
-        break;
-    case NET_DO_START_OWN:
-        net->connect_pending = false;
-        if (!start_own_network(net)) {
-            fail(net);
-            return;
-        }
-        ESP_LOGI(TAG, "own network up at %s", net->own_ip);
-        break;
-    case NET_DO_NOTHING:
-        break;
     }
     if (net->policy.state != before) {
+        net->refusal_logged = false;
         publish(net);
     }
 }
 
+static void give_up(app_net_t *net)
+{
+    ESP_LOGW(TAG, "network unavailable until reboot");
+    portENTER_CRITICAL(&s_info_lock);
+    s_unavailable = true;
+    portEXIT_CRITICAL(&s_info_lock);
+    dispatch(net, NET_EV_INIT_FAILED);
+}
+
 static void handle(app_net_t *net, const message_t *message)
 {
-    if (net->policy.state == APP_NET_FAILED) {
-        return;
-    }
     if (message->address_lost) {
         /* Without an address while joining or in the own network is no news.
          * When joined, leave the network too, so that joining starts afresh. */
@@ -361,22 +395,23 @@ static void connect_when_due(app_net_t *net)
     const int64_t now = now_ms();
     if (net->connect_pending && now >= net->connect_at_ms) {
         /* A refused attempt brings no event, so try again until the deadline. */
-        net->connect_pending = !succeeded(esp_wifi_connect(), "join attempt");
+        const esp_err_t err = esp_wifi_connect();
+        net->connect_pending = err != ESP_OK;
         net->connect_at_ms = now + REJOIN_SPACING_MS;
+        if (err != ESP_OK && !net->refusal_logged) {
+            net->refusal_logged = true;
+            (void)succeeded(err, "join attempt");
+        }
     }
 }
 
 static void network_task(void *arg)
 {
     app_net_t *net = arg;
-    bool found = false;
-    /* The station starts first even without a saved network, so that the radio is
-     * on before the password is drawn. */
-    if (init_network_stack(net) && init_wifi(net) && start_station(net, &found) &&
-            prepare_own_network(net)) {
-        dispatch(net, found ? NET_EV_START_SAVED : NET_EV_START_NONE);
+    if (init_network_stack(net) && init_wifi(net) && prepare_own_network(net)) {
+        dispatch(net, has_saved_network() ? NET_EV_START_SAVED : NET_EV_START_NONE);
     } else {
-        fail(net);
+        give_up(net);
     }
     while (true) {
         message_t message;
@@ -413,7 +448,10 @@ esp_err_t app_net_start(void)
 
 esp_err_t app_net_retry(void)
 {
-    if (!s_net) {
+    portENTER_CRITICAL(&s_info_lock);
+    const bool unavailable = s_unavailable;
+    portEXIT_CRITICAL(&s_info_lock);
+    if (!s_net || unavailable) {
         return ESP_ERR_INVALID_STATE;
     }
     const message_t message = { .event = NET_EV_RETRY };

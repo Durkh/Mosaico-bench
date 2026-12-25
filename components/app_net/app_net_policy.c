@@ -29,7 +29,7 @@ app_net_action_t app_net_policy_step(app_net_policy_t *policy, app_net_event_t e
 {
     const app_net_state_t state = policy->state;
     const bool joining = state == APP_NET_JOINING || state == APP_NET_RETRYING;
-    if (state == APP_NET_FAILED) {
+    if (policy->final) {
         return NET_DO_NOTHING;
     }
     switch (event) {
@@ -53,14 +53,32 @@ app_net_action_t app_net_policy_step(app_net_policy_t *policy, app_net_event_t e
         }
         break;
     case NET_EV_TICK:
-        if (joining && now_ms >= policy->deadline_ms) {
+        if ((joining || state == APP_NET_FAILED) && now_ms >= policy->deadline_ms) {
             return start_own(policy);
         }
         break;
     case NET_EV_RETRY:
-        if (state == APP_NET_OWN && policy->has_saved) {
+        if ((state == APP_NET_OWN || state == APP_NET_FAILED) && policy->has_saved) {
             return join(policy, APP_NET_JOINING, now_ms + APP_NET_JOIN_TIMEOUT_MS);
         }
+        if (state == APP_NET_FAILED) {
+            return start_own(policy);
+        }
+        break;
+    case NET_EV_JOIN_FAILED:
+        if (joining) {
+            return start_own(policy);
+        }
+        break;
+    case NET_EV_OWN_FAILED:
+        if (state == APP_NET_OWN) {
+            policy->state = APP_NET_FAILED;
+            policy->deadline_ms = now_ms + APP_NET_OWN_RETRY_MS;
+        }
+        break;
+    case NET_EV_INIT_FAILED:
+        policy->state = APP_NET_FAILED;
+        policy->final = true;
         break;
     }
     return NET_DO_NOTHING;

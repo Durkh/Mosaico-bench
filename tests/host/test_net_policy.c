@@ -112,10 +112,67 @@ static void test_retry_while_joining_or_joined_does_nothing(void)
     CHECK(policy.state == APP_NET_JOINED);
 }
 
-static void test_failed_is_final(void)
+static void test_failed_join_action_gives_way_to_the_own_network(void)
 {
-    app_net_policy_t policy = { .state = APP_NET_FAILED, .has_saved = true };
-    for (app_net_event_t event = NET_EV_GOT_IP; event <= NET_EV_RETRY; event++) {
+    app_net_policy_t policy = { 0 };
+    CHECK(step(&policy, NET_EV_START_SAVED, 0) == NET_DO_JOIN);
+    CHECK(step(&policy, NET_EV_JOIN_FAILED, 1) == NET_DO_START_OWN);
+    CHECK(policy.state == APP_NET_OWN);
+    CHECK(step(&policy, NET_EV_JOIN_FAILED, 2) == NET_DO_NOTHING);
+    policy = (app_net_policy_t){ 0 };
+    join_then_lose(&policy, HOUR_MS);
+    CHECK(step(&policy, NET_EV_JOIN_FAILED, HOUR_MS) == NET_DO_START_OWN);
+    CHECK(policy.state == APP_NET_OWN);
+}
+
+/* Leaves the policy FAILED since now_ms, with a saved network. */
+static void fail_both_networks(app_net_policy_t *policy, int64_t now_ms)
+{
+    CHECK(step(policy, NET_EV_START_SAVED, now_ms) == NET_DO_JOIN);
+    CHECK(step(policy, NET_EV_JOIN_FAILED, now_ms) == NET_DO_START_OWN);
+    CHECK(step(policy, NET_EV_OWN_FAILED, now_ms) == NET_DO_NOTHING);
+    CHECK(policy->state == APP_NET_FAILED);
+}
+
+static void test_failed_own_network_is_tried_again_every_30_s(void)
+{
+    app_net_policy_t policy = { 0 };
+    CHECK(step(&policy, NET_EV_START_NONE, 0) == NET_DO_START_OWN);
+    CHECK(step(&policy, NET_EV_OWN_FAILED, 100) == NET_DO_NOTHING);
+    CHECK(policy.state == APP_NET_FAILED);
+    CHECK(step(&policy, NET_EV_GOT_IP, 200) == NET_DO_NOTHING);
+    CHECK(step(&policy, NET_EV_LOST, 300) == NET_DO_NOTHING);
+    CHECK(step(&policy, NET_EV_TICK, 30099) == NET_DO_NOTHING);
+    CHECK(step(&policy, NET_EV_TICK, 30100) == NET_DO_START_OWN);
+    CHECK(policy.state == APP_NET_OWN);
+    CHECK(step(&policy, NET_EV_OWN_FAILED, 30200) == NET_DO_NOTHING);
+    CHECK(step(&policy, NET_EV_TICK, 60199) == NET_DO_NOTHING);
+    CHECK(step(&policy, NET_EV_TICK, 60200) == NET_DO_START_OWN);
+    CHECK(step(&policy, NET_EV_TICK, HOUR_MS) == NET_DO_NOTHING);
+    CHECK(policy.state == APP_NET_OWN);
+}
+
+static void test_retry_restarts_a_failed_network(void)
+{
+    app_net_policy_t policy = { 0 };
+    fail_both_networks(&policy, 0);
+    CHECK(step(&policy, NET_EV_RETRY, 1000) == NET_DO_JOIN);
+    CHECK(policy.state == APP_NET_JOINING);
+    CHECK(step(&policy, NET_EV_TICK, 15999) == NET_DO_NOTHING);
+    CHECK(step(&policy, NET_EV_TICK, 16000) == NET_DO_START_OWN);
+    policy = (app_net_policy_t){ 0 };
+    CHECK(step(&policy, NET_EV_START_NONE, 0) == NET_DO_START_OWN);
+    CHECK(step(&policy, NET_EV_OWN_FAILED, 0) == NET_DO_NOTHING);
+    CHECK(step(&policy, NET_EV_RETRY, 1000) == NET_DO_START_OWN);
+    CHECK(policy.state == APP_NET_OWN);
+}
+
+static void test_failed_initialization_is_final(void)
+{
+    app_net_policy_t policy = { 0 };
+    CHECK(step(&policy, NET_EV_INIT_FAILED, 0) == NET_DO_NOTHING);
+    CHECK(policy.state == APP_NET_FAILED);
+    for (app_net_event_t event = NET_EV_START_SAVED; event <= NET_EV_INIT_FAILED; event++) {
         CHECK(step(&policy, event, HOUR_MS) == NET_DO_NOTHING);
         CHECK(policy.state == APP_NET_FAILED);
     }
@@ -191,7 +248,10 @@ int main(void)
     RUN_TEST(test_late_station_events_leave_the_own_network_alone);
     RUN_TEST(test_retry_without_a_saved_network_does_nothing);
     RUN_TEST(test_retry_while_joining_or_joined_does_nothing);
-    RUN_TEST(test_failed_is_final);
+    RUN_TEST(test_failed_join_action_gives_way_to_the_own_network);
+    RUN_TEST(test_failed_own_network_is_tried_again_every_30_s);
+    RUN_TEST(test_retry_restarts_a_failed_network);
+    RUN_TEST(test_failed_initialization_is_final);
     RUN_TEST(test_password_draws_only_from_the_alphabet_without_bias);
     RUN_TEST(test_password_fails_on_a_stuck_source);
     RUN_TEST(test_only_exact_passwords_from_the_alphabet_are_valid);

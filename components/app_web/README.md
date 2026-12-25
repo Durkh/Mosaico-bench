@@ -43,8 +43,8 @@ which browsers report as an interrupted download, if that end is cleared or over
 before it was sent.
 
 A raw file cannot mark a hole, so it is also cut off when new output overwrites what it
-still has to send. To make that unlikely it needs 768 KiB of the ring that can be
-overwritten first, and leaves out as much of the oldest output as is missing from that:
+still has to send. To make that unlikely it needs 768 KiB of the ring (half of a ring under
+1.5 MiB) that can be overwritten first, and leaves out as much of the oldest output as is missing from that:
 nothing until the ring is that close to full, then up to 768 KiB. That is enough for a send
 that blocks for 5 s, the longest that the server allows, at 921600 baud. A client that
 reads more slowly than the target prints for long enough is still cut off.

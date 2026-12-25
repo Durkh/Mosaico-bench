@@ -81,13 +81,13 @@ static void write_out(void *ctx, const void *data, size_t len)
 /* Where a file begins: at the oldest entry, or for a raw one with RAW_HEADROOM. */
 static uint64_t first_position(const app_record_stats_t *stats, app_web_download_format_t format)
 {
-    const uint64_t used = stats->head - stats->tail;
-    const uint64_t unused = stats->capacity - used;
-    if (format != APP_WEB_DOWNLOAD_RAW || unused >= RAW_HEADROOM) {
+    const uint64_t half = stats->capacity / 2; /* Of a small ring, leave the rest to send. */
+    const uint64_t headroom = half < RAW_HEADROOM ? half : RAW_HEADROOM;
+    const uint64_t unused = stats->capacity - (stats->head - stats->tail);
+    if (format != APP_WEB_DOWNLOAD_RAW || unused >= headroom) {
         return stats->tail;
     }
-    const uint64_t skipped = RAW_HEADROOM - unused;
-    return stats->tail + (skipped < used / 2 ? skipped : used / 2); /* For a small ring. */
+    return stats->tail + headroom - unused;
 }
 
 /* Fails the download unless the file has everything from the start to the end of the job,

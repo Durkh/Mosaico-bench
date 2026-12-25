@@ -109,12 +109,17 @@ int shutdown(int fd, int how)
 
 /* --- Helpers --- */
 
-static void start(void)
+static void start_with(size_t capacity)
 {
-    const app_record_config_t config = { .buffer = s_ring, .capacity = sizeof(s_ring) };
+    const app_record_config_t config = { .buffer = s_ring, .capacity = capacity };
     CHECK(app_record_create(&config, &s_record) == ESP_OK);
     CHECK(app_web_download_create(s_record) == ESP_OK);
     s_line = 0;
+}
+
+static void start(void)
+{
+    start_with(sizeof(s_ring));
 }
 
 static void stop(void)
@@ -222,6 +227,19 @@ static void test_nearly_full_record_survives_a_stall(void)
     stop();
 }
 
+/* A ring that is smaller than the headroom for the full-size one. */
+static void test_small_record(void)
+{
+    start_with(256 * 1024);
+    print_ring_bytes(100 * 1024);
+    download(APP_WEB_DOWNLOAD_RAW, NULL);
+    CHECK(http.complete && check_lines(s_line) == 0);
+    print_ring_bytes(512 * 1024);
+    download(APP_WEB_DOWNLOAD_RAW, print_entry);
+    CHECK(http.complete && http.len > 64 * 1024);
+    stop();
+}
+
 /* --- Clearing --- */
 
 static void clear_once(void)
@@ -309,6 +327,7 @@ int main(void)
     RUN_TEST(test_overtaken_download_fails);
     RUN_TEST(test_full_record_survives_a_stall);
     RUN_TEST(test_nearly_full_record_survives_a_stall);
+    RUN_TEST(test_small_record);
     RUN_TEST(test_cleared_download_fails);
     RUN_TEST(test_text_marks_what_is_missing);
     RUN_TEST(test_text_without_its_end_fails);

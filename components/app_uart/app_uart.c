@@ -56,7 +56,7 @@ typedef struct {
     size_t tx_empty_free;               /* Free size reported for an empty TX ring. */
     app_uart_error_gate_t line_gate;    /* Receive task only, as are the fields below. */
     app_uart_error_gate_t break_gate;
-    app_uart_error_gate_t missed_gate;
+    app_uart_error_gate_t overload_gate;
     app_uart_loss_t loss;
     uint8_t rx_chunk[RX_CHUNK_SIZE];
 } app_uart_t;
@@ -157,36 +157,85 @@ static esp_err_t set_line_format(const app_uart_settings_t *settings)
     return err;
 }
 
-/* Appends the remaining bytes the driver had buffered. Data arriving meanwhile
- * is left for the next call, so that a busy line cannot starve the event queue. */
-static void drain_received(app_uart_t *uart, size_t remaining)
+static size_t buffered_length(void)
 {
+    size_t buffered = 0;
+    return uart_get_buffered_data_len(UART_PORT, &buffered) == ESP_OK ? buffered : 0;
+}
+
+/* Appends the remaining bytes the driver had buffered. Data arriving meanwhile
+ * is left for the next call, so that a busy line cannot starve the event queue.
+ * The ring can fill while this runs, so its level is checked before each further
+ * chunk; returns the number of such losses, for the caller to report. */
+static uint32_t drain_received(app_uart_t *uart, size_t remaining)
+{
+    uint32_t losses = 0;
     /* Reads at least once: a read also releases data the driver held back while full. */
-    do {
+    while (true) {
         const int len = uart_read_bytes(UART_PORT, uart->rx_chunk, sizeof(uart->rx_chunk), 0);
         if (len <= 0) {
-            return;
+            break;
         }
         const esp_err_t err = app_record_append(uart->record, APP_RECORD_SRC_UART,
                                                 APP_RECORD_KIND_IN, esp_timer_get_time(),
                                                 uart->rx_chunk, len);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "%d received bytes not recorded: %s", len, esp_err_to_name(err));
-            return;
+            break;
         }
         portENTER_CRITICAL(&s_shared_lock);
         s_stats.rx_bytes += len;
         portEXIT_CRITICAL(&s_shared_lock);
         remaining -= (size_t)len < remaining ? (size_t)len : remaining;
-    } while (remaining);
+        if (!remaining) {
+            break;
+        }
+        const size_t buffered = buffered_length();
+        if (app_uart_loss_check(&uart->loss, buffered, RX_BUFFER_SIZE, APP_UART_LOSS_NO_EVENT,
+                                uxQueueMessagesWaiting(uart->events))) {
+            /* What the ring holds came before the loss, so append it first. Extend
+             * only once, to stay bounded under a sustained overload. */
+            if (!losses++) {
+                remaining = buffered;
+            }
+        }
+    }
+    return losses;
 }
 
-static void report_overrun(const app_uart_t *uart)
+static void count_overrun(void)
 {
     portENTER_CRITICAL(&s_shared_lock);
     s_stats.overruns++;
     portEXIT_CRITICAL(&s_shared_lock);
+}
+
+static void report_overrun(const app_uart_t *uart)
+{
+    count_overrun();
     append_event(uart, "data lost: receiver overrun");
+}
+
+static void append_overload(const app_uart_t *uart)
+{
+    append_event(uart, "data may be lost: receiver overloaded");
+}
+
+/* A full queue drops reports, overflows among them: counted as a possible loss. */
+static void report_overload(app_uart_t *uart)
+{
+    count_overrun();
+    uint32_t count;
+    if (app_uart_error_gate(&uart->overload_gate, esp_timer_get_time(), &count)) {
+        append_overload(uart);
+    }
+}
+
+static void append_line_errors(const app_uart_t *uart, uint32_t count)
+{
+    char text[EVENT_TEXT_SIZE];
+    snprintf(text, sizeof(text), "%" PRIu32 " line errors: check baud rate and wiring", count);
+    append_event(uart, text);
 }
 
 static void report_line_error(app_uart_t *uart)
@@ -196,25 +245,36 @@ static void report_line_error(app_uart_t *uart)
     portEXIT_CRITICAL(&s_shared_lock);
     uint32_t count;
     if (app_uart_error_gate(&uart->line_gate, esp_timer_get_time(), &count)) {
-        char text[EVENT_TEXT_SIZE];
-        snprintf(text, sizeof(text), "%" PRIu32 " line errors: check baud rate and wiring", count);
-        append_event(uart, text);
+        append_line_errors(uart, count);
     }
+}
+
+static void append_break(const app_uart_t *uart)
+{
+    append_event(uart, "break received");
 }
 
 static void report_break(app_uart_t *uart)
 {
     uint32_t count;
     if (app_uart_error_gate(&uart->break_gate, esp_timer_get_time(), &count)) {
-        append_event(uart, "break received");
+        append_break(uart);
     }
 }
 
-static void report_missed(app_uart_t *uart)
+/* Emits what the gates held back once their time has passed. */
+static void flush_reports(app_uart_t *uart)
 {
+    const int64_t now = esp_timer_get_time();
     uint32_t count;
-    if (app_uart_error_gate(&uart->missed_gate, esp_timer_get_time(), &count)) {
-        append_event(uart, "some UART error reports may be missing");
+    if (app_uart_error_gate_flush(&uart->overload_gate, now, &count)) {
+        append_overload(uart);
+    }
+    if (app_uart_error_gate_flush(&uart->line_gate, now, &count)) {
+        append_line_errors(uart, count);
+    }
+    if (app_uart_error_gate_flush(&uart->break_gate, now, &count)) {
+        append_break(uart);
     }
 }
 
@@ -248,28 +308,28 @@ static void receive_task(void *arg)
     app_uart_t *uart = arg;
     while (true) {
         uart_event_t event;
-        /* The driver drops events that find the queue full. */
-        const bool queue_was_full = uxQueueSpacesAvailable(uart->events) == 0;
         const bool received = xQueueReceive(uart->events, &event,
                                             pdMS_TO_TICKS(RX_IDLE_POLL_MS)) == pdTRUE;
-        size_t buffered = 0;
-        if (uart_get_buffered_data_len(UART_PORT, &buffered) != ESP_OK) {
-            buffered = 0;
-        }
-        const bool lost = app_uart_loss_check(&uart->loss, buffered, RX_BUFFER_SIZE,
+        /* Checked after receiving, so a queue that filled during the wait counts. */
+        const bool overloaded = received &&
+                                app_uart_queue_overflowed(uxQueueMessagesWaiting(uart->events),
+                                                          EVENT_QUEUE_LENGTH);
+        const size_t buffered = buffered_length();
+        uint32_t losses = app_uart_loss_check(&uart->loss, buffered, RX_BUFFER_SIZE,
                                               loss_event(received, &event),
                                               uxQueueMessagesWaiting(uart->events));
         /* Data first, so that it precedes the report of a later problem. */
-        drain_received(uart, buffered);
-        if (lost) {
+        losses += drain_received(uart, buffered);
+        while (losses--) {
             report_overrun(uart);
         }
-        if (queue_was_full) {
-            report_missed(uart);
+        if (overloaded) {
+            report_overload(uart);
         }
         if (received) {
             handle_event(uart, &event);
         }
+        flush_reports(uart);
     }
 }
 

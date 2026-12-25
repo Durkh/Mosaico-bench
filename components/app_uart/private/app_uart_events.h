@@ -19,6 +19,13 @@ typedef struct {
 /* Records one error. Returns true when a report is due; *count is then the number
  * of errors since the previous report, including this one. */
 bool app_uart_error_gate(app_uart_error_gate_t *gate, int64_t now_us, uint32_t *count);
+/* Call periodically. Returns true, with *count, when errors are still unreported
+ * and the time since the last report has passed, so a burst that stops is not lost. */
+bool app_uart_error_gate_flush(app_uart_error_gate_t *gate, int64_t now_us, uint32_t *count);
+
+/* Whether reports may have been dropped, given the events still waiting just
+ * after one was received from a queue of the given length. */
+bool app_uart_queue_overflowed(uint32_t waiting, uint32_t length);
 
 typedef enum {
     APP_UART_LOSS_NO_EVENT,         /* Nothing was taken from the event queue. */
@@ -31,9 +38,10 @@ typedef struct {
     uint32_t covered;   /* Queued events that belong to an overrun already counted. */
 } app_uart_loss_t;
 
-/* Decides whether to count an overrun, once per wake-up of the receiver, before it
- * drains. The event queue drops reports when full, so a ring with no room for
- * another chunk counts by itself. buffered is the ring's fill, event what was
- * just received and queued the events still waiting, read after buffered. */
+/* Decides whether to count an overrun: once per wake-up of the receiver, and with
+ * APP_UART_LOSS_NO_EVENT before each further chunk it reads. The event queue drops
+ * reports when full, so a ring with no room for another chunk counts by itself.
+ * buffered is the ring's fill, event what was just received and queued the events
+ * still waiting, read after buffered. */
 bool app_uart_loss_check(app_uart_loss_t *loss, size_t buffered, size_t capacity,
                          app_uart_loss_event_t event, uint32_t queued);

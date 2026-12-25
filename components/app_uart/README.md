@@ -57,7 +57,7 @@ written to the log. Events are `APP_RECORD_SRC_SYSTEM` /
 | Text | When |
 | --- | --- |
 | `data lost: receiver overrun` | Hardware FIFO overflow, or the driver buffer found full |
-| `some UART error reports may be missing` | The driver's event queue was full, at most once a second |
+| `data may be lost: receiver overloaded` | The driver's event queue was full, at most once a second |
 | `N line errors: check baud rate and wiring` | Parity or framing errors, at most once a second |
 | `break received` | Line held low, at most once a second |
 | `settings: 115200 8N1` | After `apply` |
@@ -67,22 +67,28 @@ Bytes still in the hardware FIFO at that moment can follow it, as can the chunk
 (up to 128 bytes) that the driver holds back after finding its buffer full,
 which may appear after `data lost`.
 
-The driver drops events when its queue is full, which happens before its receive
-buffer fills. A buffer with no room for another chunk therefore counts as an
-overrun by itself, and overflow events already queued at that moment are not
-counted again. One episode may still involve both the full buffer and a FIFO
-overflow, and so be counted twice. A FIFO overflow whose event was dropped while
-the buffer had room is only signalled by the "may be missing" entry.
+Loss is over-reported rather than missed. The driver drops events when its queue
+is full, which happens before its receive buffer fills, so two things count as an
+overrun without an overflow event:
 
-`overruns` and `line_errors` count occurrences, since the hardware does not say
-how many bytes were lost. `line_errors` counts the events received, so it is low
-when the queue overflowed. `N` counts the line errors since the previous report;
-errors after the last report of a burst appear in the next one. A break normally
-also counts as a line error.
+- a buffer with no room for another chunk, checked at each wake-up and between
+  the chunks of a drain (overflow events already queued then are not counted
+  again);
+- a full event queue, since a dropped report may have been an overflow.
+
+One stall can therefore be counted more than once, and a flood of line errors
+(wrong baud rate) can raise `overruns` although no data was lost.
+
+`overruns` and `line_errors` count occurrences or detections, since the hardware
+does not say how many bytes were lost. `line_errors` counts the events received,
+so it is low when the queue overflowed. `N` counts the line errors since the
+previous report. What a limit of once a second holds back is appended when that
+second has passed, even if no further error arrives. A break normally also counts
+as a line error.
 
 ## Tests
 
-Settings, error merging and the overrun decision are host tested (`tests/host`).
+Settings, error merging and the loss decisions are host tested (`tests/host`).
 The driver code needs hardware. Checks to do there:
 
 - After an overflow, stop the sender and confirm that the last bytes still appear.

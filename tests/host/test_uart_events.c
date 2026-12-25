@@ -93,6 +93,51 @@ static void test_ring_filling_again_is_a_new_overrun(void)
     CHECK(loss_check(&loss, 0, APP_UART_LOSS_OVERRUN_EVENT, 0));
 }
 
+static void test_flush_reports_the_rest_of_a_burst_when_the_window_expires(void)
+{
+    app_uart_error_gate_t gate = { 0 };
+    uint32_t count = 0;
+    CHECK(!app_uart_error_gate_flush(&gate, 5 * SECOND_US, &count)); /* Never used. */
+    CHECK(app_uart_error_gate(&gate, 0, &count));
+    CHECK(!app_uart_error_gate_flush(&gate, 2 * SECOND_US, &count)); /* Nothing pending. */
+    CHECK(app_uart_error_gate(&gate, 3 * SECOND_US, &count));
+    CHECK(!app_uart_error_gate(&gate, 3 * SECOND_US + 1, &count));
+    CHECK(!app_uart_error_gate(&gate, 3 * SECOND_US + 2, &count));
+    CHECK(!app_uart_error_gate_flush(&gate, 4 * SECOND_US - 1, &count));
+    CHECK(app_uart_error_gate_flush(&gate, 4 * SECOND_US, &count));
+    CHECK(count == 2);
+    CHECK(!app_uart_error_gate_flush(&gate, 9 * SECOND_US, &count)); /* Only once. */
+}
+
+static void test_flush_restarts_the_window(void)
+{
+    app_uart_error_gate_t gate = { 0 };
+    uint32_t count = 0;
+    CHECK(app_uart_error_gate(&gate, 0, &count));
+    CHECK(!app_uart_error_gate(&gate, 1, &count));
+    CHECK(app_uart_error_gate_flush(&gate, SECOND_US, &count));
+    CHECK(count == 1);
+    CHECK(!app_uart_error_gate(&gate, SECOND_US + 1, &count));
+}
+
+static void test_ring_filling_between_chunks_is_an_overrun(void)
+{
+    app_uart_loss_t loss = { 0 };
+    CHECK(!loss_check(&loss, 4096, APP_UART_LOSS_OTHER_EVENT, 0));  /* Room at wake-up. */
+    CHECK(!loss_check(&loss, 3072, APP_UART_LOSS_NO_EVENT, 0));     /* Before chunk 2. */
+    CHECK(loss_check(&loss, CAPACITY, APP_UART_LOSS_NO_EVENT, 2));  /* Filled: chunk 3. */
+    CHECK(!loss_check(&loss, FULL - 1, APP_UART_LOSS_NO_EVENT, 2)); /* Room again. */
+    CHECK(!loss_check(&loss, 0, APP_UART_LOSS_OVERRUN_EVENT, 1));   /* Its own report. */
+}
+
+static void test_queue_counts_as_overflowed_when_it_was_full(void)
+{
+    CHECK(!app_uart_queue_overflowed(0, 64));
+    CHECK(!app_uart_queue_overflowed(62, 64));
+    CHECK(app_uart_queue_overflowed(63, 64)); /* Full before one was received. */
+    CHECK(app_uart_queue_overflowed(64, 64)); /* Refilled since. */
+}
+
 int main(void)
 {
     RUN_TEST(test_first_error_reports_at_once);
@@ -103,5 +148,9 @@ int main(void)
     RUN_TEST(test_full_ring_and_its_own_event_count_once);
     RUN_TEST(test_events_already_queued_belong_to_the_full_ring);
     RUN_TEST(test_ring_filling_again_is_a_new_overrun);
+    RUN_TEST(test_flush_reports_the_rest_of_a_burst_when_the_window_expires);
+    RUN_TEST(test_flush_restarts_the_window);
+    RUN_TEST(test_ring_filling_between_chunks_is_an_overrun);
+    RUN_TEST(test_queue_counts_as_overflowed_when_it_was_full);
     return 0;
 }

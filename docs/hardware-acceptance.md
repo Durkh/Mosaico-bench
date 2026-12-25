@@ -200,12 +200,12 @@ No wire in the header.
 ### 2.3 First start of Wi-Fi
 
 - **Purpose:** the firmware stops the Wi-Fi driver before first starting it, which has never
-  been tried on a chip.
+  been tried on a chip. If that call fails, the firmware logs `radio stop failed` and goes on.
 - **Do:** open `Connect` after a start without a saved network, and after one with it.
 - **Expected:** the own network or the saved one appears within 20 s, not `No network`.
 - **If not:** save the log as in 1.3 and run
-  `grep -anE "app_net:|wifi:|wifi_init:" $A/first-start.log`. First suspect:
-  `esp_wifi_stop()` on a driver that was never started, in `components/app_net/app_net.c`.
+  `grep -anE "app_net:|wifi:|wifi_init:" $A/first-start.log`. The line
+  that ends in `failed` names the step, in `components/app_net/app_net.c`.
 - **Result:** not run
 
 ### 2.4 Own network and both QR codes
@@ -281,6 +281,20 @@ python3 mosaico.py iris device-status --json --project $P
   healthy at the end. Serial settings and the own network's password are unchanged.
 - **Result:** not run
 
+### 2.12 A joined network that is of no use
+
+- **Purpose:** there is a way in when the page cannot be reached through the saved network.
+- **Setup:** a guest network with client isolation (also called AP isolation), saved as in
+  2.5. If there is none, use any saved network and leave the phone outside it.
+- **Do:** wait for `Saved network` on `Connect` and try to open the page from a phone on that
+  network. Then press `Use own network` with a quick double tap. Join the own network, open
+  the page and wait 5 minutes with the saved network in reach. Press `Retry Wi-Fi`. Press
+  `Use own network` once more and restart the Mosaico.
+- **Expected:** with isolation the page does not open at first. After the double tap the own
+  network comes up and stays, with `Chosen instead of saved Wi-Fi` below the title, and the page
+  opens. `Retry Wi-Fi` joins the saved network again, and so does the restart.
+- **Result:** not run
+
 ---
 
 ## 3. Loopback
@@ -331,9 +345,9 @@ A self-powered board with a 3.3 V console. With both off, connect GND to pin 20 
 to pin 6 (GPIO11). **Leave the wire to target RX off for now.**
 
 The Mosaico's TX (GPIO10, pin 8) rests at 3.3 V while it runs. Connected to a target without
-power it pushes current into it and can keep it partly powered. Connect that wire only
-when a check needs it, preferably through about 1 kΩ, keep the time with an unpowered target
-short, and take it off when the target stays off.
+power it pushes current into it and can keep it partly powered. Connect that wire last, with
+the target already on, only when a check needs it and preferably through about 1 kΩ. Take it
+off before the target is switched off.
 
 ### 4.1 Whole boot log with no browser
 
@@ -355,7 +369,8 @@ short, and take it off when the target stays off.
 
 ### 4.3 Stopping the bootloader
 
-- **Do:** restart the target and press its key during the countdown, once from the page and
+- **Do:** restart the target with its reset button or `reboot`, without cutting its power, and
+  press its key during the countdown, once from the page and
   once with `Enter` on the screen, if the bootloader accepts that.
 - **Expected:** the countdown stops.
 - **Result:** not run
@@ -397,7 +412,8 @@ seq -w 1 99999999 > /dev/ttyUSB0
 Set the Mosaico to 921600 8N1. Keep the output view open on its screen. For the tool, run
 `python3 $P/tools/fetch_web_deps.py` once. `IP` and `PIN` are on the `Connect` view.
 
-With a target board, only GND and its TX are needed here, except to type the command.
+With a target board, only GND and its TX are needed here, except to type the command. For
+that, connect target RX last, with the target on.
 
 At 921600 8N1 the line carries at most 92,160 bytes/s. `--min-rate 80000` demands 87% of that:
 enough to prove real load, with room for short pauses of the sender. If only the rate is too
@@ -457,11 +473,12 @@ grep -anE "$ERRORS" $A/stall.log
 
 - **Purpose:** a loss must be reported, and the last bytes must still arrive.
 - **Setup:** this needs a build with a deliberate stall. The application is a repository of its
-  own, so `git` must be pointed at it. Start only from a clean state:
+  own, so `git` must be pointed at it. Start only from a clean state.
+  The check leaves out this file, which has changed as soon as a result is written into it:
 
   ```sh
   git -C $P status --short
-  git -C $P diff --exit-code HEAD && echo CLEAN
+  git -C $P diff --exit-code HEAD -- . ':(exclude)docs/hardware-acceptance.md' && echo CLEAN
   ```
 
   In `receive_task()` of `$P/components/app_uart/app_uart.c`, as the first line of the loop, add
@@ -478,10 +495,11 @@ grep -anE "$ERRORS" $A/stall.log
 
 #### 5.5a Remove the stall (required, also if 5.5 failed)
 
-1. Delete the added line. Both commands must confirm it:
+1. Delete the added line. Both commands must confirm it. The first leaves out this file,
+   where results have been written:
 
    ```sh
-   git -C $P diff --exit-code HEAD && echo CLEAN
+   git -C $P diff --exit-code HEAD -- . ':(exclude)docs/hardware-acceptance.md' && echo CLEAN
    grep -c "TEMPORARY" $P/components/app_uart/app_uart.c
    ```
 
@@ -513,6 +531,40 @@ python3 mosaico.py iris crash --project $P
 - **Do:** leave target, own network and one page open overnight.
 - **Expected:** the same Boot ID in the morning, and typing works. The oldest output may have
   been dropped, and the page says so.
+- **Result:** not run
+
+### 5.8 Reception while settings are saved to flash
+
+- **Purpose:** a flash write must not delay the serial interrupt so long that bytes are lost.
+
+```sh
+node $P/tools/soak.mjs --url http://IP --pin PIN --minutes 10 --min-rate 80000 --save-settings
+echo "exit $?"
+```
+
+- **Expected:** `PASS`, exit 0, and about 300 settings changes. The tool changes the baud rate by 1
+  and back every 2 s, which saves the settings each time, and leaves them as they were. If
+  it fails with `overruns went from`, saving causes loss. If a line is altered without that, the
+  change of rate itself may have disturbed a byte: note it.
+- **Result:** not run
+
+### 5.9 Raw download of a full record
+
+- **Purpose:** a raw file must have no hole, however full the record is and whatever arrives
+  meanwhile.
+- **Do:** let the numbered lines run at 921600 baud for at least 2 minutes, so that the record
+  has been overwritten more than once. Without stopping them, press `Download raw` on the page,
+  copy the file to the PC if needed, and check it. Do this 5 times, once with the browser far
+  from the access point.
+
+```sh
+node $P/tools/soak.mjs --file DOWNLOADED_FILE
+echo "exit $?"
+```
+
+- **Expected:** `PASS`, exit 0, and between 2 and 3.5 million bytes. Up to 768 KiB of the oldest
+  part of the record is left out on purpose. On a slow connection the page may instead say
+  that the download was interrupted, and saves nothing; a saved file with a hole is a failure.
 - **Result:** not run
 
 ---

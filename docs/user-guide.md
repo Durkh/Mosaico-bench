@@ -41,11 +41,9 @@ GPIO10 rests at 3.3 V whenever the Mosaico runs. Connected to a target without p
 pushes current into the target's RX pin. That can keep the target partly powered, so that it
 does not start cleanly, and can damage it over time. Therefore:
 
-- **Leave the wire from GPIO10 off for the first connection.** Reading a boot log needs only
-  GND and the target's TX. Add it, with the target on, when you want to type.
-- With that wire in place, keep the time between starting the Mosaico and powering the target
-  short.
-- Take it off whenever the target stays without power while the Mosaico runs.
+- **Connect the wire from GPIO10 last, with the target already on.** Reading a boot log needs
+  only GND and the target's TX. Add the third wire when you want to type.
+- Take it off before you switch the target off, and leave it off until the target is on again.
 - About 1 kΩ in series with that wire limits the current and does not disturb common baud
   rates. It does not replace the other points.
 
@@ -57,8 +55,8 @@ does not start cleanly, and can damage it over time. Therefore:
 4. Power the target.
 5. To type, connect GPIO10 to the target's RX.
 
-If the GPIO10 wire is already in place, for example to stop a bootloader, set the baud rate
-first and power the target right after starting the Mosaico.
+To stop a bootloader, connect GPIO10 while the target is on, then restart the target without
+cutting its power: with its reset button or a command such as `reboot`.
 
 Recording starts before the screen and Wi-Fi do, and needs no browser. Whatever the target
 sent before the Mosaico was running is not recorded.
@@ -93,9 +91,16 @@ seconds, the Mosaico starts its own, named `Mosaico-` and four characters.
 
 This network has no internet access. A phone may ask whether to stay connected: stay.
 
+**If the network is joined but the page does not open.** Guest networks often keep their
+devices apart, and your computer may be on another network. Press `Use own network`, at the
+top right of `Connect`. The Mosaico leaves the saved network and starts its own, and stays
+there until you press `Retry Wi-Fi` or restart it. After a restart it joins the saved network
+again.
+
 If a joined network is lost, the Mosaico tries for 30 seconds and then starts its own. It
-does not go back by itself: press `Retry Wi-Fi`. That disconnects whoever uses the
-Mosaico's own network. Recording goes on throughout.
+does not go back by itself: press `Retry Wi-Fi`. Either button disconnects whoever uses the
+page. Recording goes on throughout. Just after a change of network the buttons do not react
+for a second, so that a double tap does not undo itself.
 
 The PIN is new at every start of the Mosaico. Five wrong PINs lock the login for 30 seconds.
 
@@ -105,7 +110,9 @@ The PIN is new at every start of the Mosaico. Five wrong PINs lock the login for
   or `Send`, which suits a phone. `Ctrl-C`, `Esc` and `Tab` have buttons.
 - **Break** holds the line low for 250 ms, for example for Linux SysRq.
 - **Settings** has the serial settings, including other baud rates, what Enter sends, local
-  echo, arrival times and the downloads. Serial settings apply to every viewer.
+  echo, arrival times and the downloads. Serial settings apply to every viewer. What was
+  typed before a change is sent first, for up to a second; at a very low baud rate the rest
+  leaves with the new settings.
 - **Clear** erases the recording on the Mosaico for every viewer.
 - Up to 4 pages can be open, and all of them can type.
 - Reloading the page brings back the recorded output. Nothing is typed into the target by
@@ -145,6 +152,8 @@ The PIN only keeps out those who merely open the address.
 - Prefer the Mosaico's own network, or one whose users you trust. Never forward its port
   to the internet.
 - Anyone who can see the `Connect` view can get in.
+- Any device on the same network can keep the login locked by entering wrong PINs again and
+  again. Pages that are already open go on working. The Mosaico's own network avoids this.
 - The Mosaico's own network keeps its password across restarts.
 
 ## If something is wrong
@@ -156,6 +165,8 @@ The PIN only keeps out those who merely open the address.
 | Output but no reaction to typing | Target RX on GPIO10? Is its console waiting for input? |
 | `break received` again and again | The target is off or its TX is held low |
 | `serial port failed to start` | Restart the Mosaico |
-| The page does not open | Same network? Does the address start with `http://`? |
+| The page does not open | Same network? Does the address start with `http://`? If so, press `Use own network` on `Connect` and join that. |
+| `Open the address shown on the Mosaico` | The address in the browser is an old one or a name. Type the one on `Connect`. |
+| `Too many wrong PINs`, but you entered none | Another device on the network did. Press `Use own network` on `Connect`. |
 | `No network` | `Retry Wi-Fi`. The screen keeps working without it. |
 | A dark screen | The page may still work. Vibe Mode can still be entered with the AI button. |

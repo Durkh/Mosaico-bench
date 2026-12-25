@@ -76,7 +76,8 @@ overrun without an overflow event:
   again);
 - a full event queue, since a dropped report may have been an overflow.
 
-One stall can therefore be counted more than once, and a flood of line errors
+Several overruns found while emptying the buffer once are all counted but recorded as
+one `data lost` entry. One stall can be counted more than once, and a flood of line errors
 (wrong baud rate) can raise `overruns` although no data was lost.
 
 `overruns` and `line_errors` count occurrences or detections, since the hardware

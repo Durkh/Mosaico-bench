@@ -203,17 +203,21 @@ static uint32_t drain_received(app_uart_t *uart, size_t remaining)
     return losses;
 }
 
-static void count_overrun(void)
+static void count_overruns(uint32_t count)
 {
     portENTER_CRITICAL(&s_shared_lock);
-    s_stats.overruns++;
+    s_stats.overruns += count;
     portEXIT_CRITICAL(&s_shared_lock);
 }
 
-static void report_overrun(const app_uart_t *uart)
+/* Counts every loss found around one drain, but records them as one entry: several
+ * would have the same place in the record and say the same. */
+static void report_overruns(const app_uart_t *uart, uint32_t count)
 {
-    count_overrun();
-    append_event(uart, "data lost: receiver overrun");
+    if (count) {
+        count_overruns(count);
+        append_event(uart, "data lost: receiver overrun");
+    }
 }
 
 static void append_overload(const app_uart_t *uart)
@@ -224,7 +228,7 @@ static void append_overload(const app_uart_t *uart)
 /* A full queue drops reports, overflows among them: counted as a possible loss. */
 static void report_overload(app_uart_t *uart)
 {
-    count_overrun();
+    count_overruns(1);
     uint32_t count;
     if (app_uart_error_gate(&uart->overload_gate, esp_timer_get_time(), &count)) {
         append_overload(uart);
@@ -320,9 +324,7 @@ static void receive_task(void *arg)
                                               uxQueueMessagesWaiting(uart->events));
         /* Data first, so that it precedes the report of a later problem. */
         losses += drain_received(uart, buffered);
-        while (losses--) {
-            report_overrun(uart);
-        }
+        report_overruns(uart, losses);
         if (overloaded) {
             report_overload(uart);
         }

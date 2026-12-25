@@ -179,6 +179,13 @@ typedef enum {
     QR_FAILED,
 } qr_state_t;
 
+enum {
+    SETTING_BAUD = 1 << 0,
+    SETTING_DATA_BITS = 1 << 1,
+    SETTING_PARITY = 1 << 2,
+    SETTING_STOP_BITS = 1 << 3,
+};
+
 struct app_panel {
     esp_gsp_handle_t ui;
     app_panel_ports_t ports;
@@ -201,8 +208,9 @@ struct app_panel {
     app_panel_status_t status;
     uint64_t seen_rx_bytes;
     uint8_t status_ticks;           /* Until the next refresh. */
-    app_uart_settings_t requested;  /* Valid while request_ticks is not zero. */
-    uint8_t request_ticks;
+    app_uart_settings_t requested;  /* Valid for the settings in pending. */
+    uint8_t pending;                /* SETTING_* asked for here and not yet seen in force. */
+    uint8_t request_ticks;          /* Until they are given up. */
 
     app_net_state_t net_state;
     bool page_step;                 /* Own network: showing step 2. */
@@ -668,10 +676,13 @@ static void update_qr(struct app_panel *panel)
 
 /* ---- Event loop ---- */
 
-static bool same_settings(const app_uart_settings_t *a, const app_uart_settings_t *b)
+/* Which settings differ, as SETTING_* bits. */
+static uint8_t changed_settings(const app_uart_settings_t *a, const app_uart_settings_t *b)
 {
-    return a->baud == b->baud && a->data_bits == b->data_bits && a->parity == b->parity &&
-           a->stop_bits == b->stop_bits;
+    return (uint8_t)((a->baud != b->baud ? SETTING_BAUD : 0) |
+                     (a->data_bits != b->data_bits ? SETTING_DATA_BITS : 0) |
+                     (a->parity != b->parity ? SETTING_PARITY : 0) |
+                     (a->stop_bits != b->stop_bits ? SETTING_STOP_BITS : 0));
 }
 
 static void refresh_status(struct app_panel *panel)
@@ -679,9 +690,7 @@ static void refresh_status(struct app_panel *panel)
     memset(&panel->status, 0, sizeof(panel->status));
     panel->ports.status(panel->ports.ctx, &panel->status);
     panel->status_ticks = STATUS_TICKS;
-    if (same_settings(&panel->requested, &panel->status.uart)) {
-        panel->request_ticks = 0;
-    }
+    panel->pending &= changed_settings(&panel->requested, &panel->status.uart);
     want_uart(panel);
     want_net(panel);
 }
@@ -720,8 +729,8 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
         age_alert(&panel->output_alert); /* Elsewhere it waits to be seen. */
     }
     age_alert(&panel->serial_alert);
-    if (panel->request_ticks > 0) {
-        panel->request_ticks--;
+    if (panel->request_ticks > 0 && --panel->request_ticks == 0) {
+        panel->pending = 0;
     }
     if (panel->status_ticks > 0) {
         panel->status_ticks--;
@@ -734,14 +743,26 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
     update_ui(panel);
 }
 
-/* Changes one setting. While an earlier change is still being applied, it is the
- * base, or a quick second press would undo the first. */
+/* Changes one setting. The others are those in force now, which the web page may just
+ * have changed, except for earlier presses that are still being applied: without them a
+ * quick second press would undo the first. */
 static void change_setting(struct app_panel *panel, gsp_panel_action_t action, uint32_t value)
 {
-    if (panel->request_ticks == 0) {
-        panel->requested = panel->status.uart;
-    }
+    refresh_status(panel);
     app_uart_settings_t *settings = &panel->requested;
+    const app_uart_settings_t *current = &panel->status.uart;
+    if (!(panel->pending & SETTING_BAUD)) {
+        settings->baud = current->baud;
+    }
+    if (!(panel->pending & SETTING_DATA_BITS)) {
+        settings->data_bits = current->data_bits;
+    }
+    if (!(panel->pending & SETTING_PARITY)) {
+        settings->parity = current->parity;
+    }
+    if (!(panel->pending & SETTING_STOP_BITS)) {
+        settings->stop_bits = current->stop_bits;
+    }
     switch (action) {
     case GSP_PANEL_ACTION_BAUD:
         settings->baud = value;
@@ -757,9 +778,10 @@ static void change_setting(struct app_panel *panel, gsp_panel_action_t action, u
         break;
     }
     if (panel->ports.apply(panel->ports.ctx, settings) == ESP_OK) {
+        panel->pending = changed_settings(settings, current);
         panel->request_ticks = REQUEST_TICKS;
     } else {
-        panel->request_ticks = 0;
+        panel->pending = 0;
         raise_alert(&panel->serial_alert, "Busy: not changed");
     }
     refresh_status(panel);

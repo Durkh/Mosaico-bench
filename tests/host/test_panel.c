@@ -565,6 +565,35 @@ static void test_settings_shown_are_those_in_force(void)
     stop();
 }
 
+/* The web page changes settings too, and the screen polls them only now and then. */
+static void test_settings_from_the_page_are_kept(void)
+{
+    start(sizeof(ring));
+    ticks(1);
+    PRESS(SETTINGS);
+
+    /* The page first, not polled yet. */
+    device.status.uart.parity = 'E';
+    CHOOSE(BAUD, 9600);
+    CHECK(device.asked.baud == 9600 && device.asked.parity == 'E');
+
+    /* The screen first, still being applied; then the page. */
+    device.apply_later = true;
+    CHOOSE(BAUD, 19200);
+    device.status.uart.parity = 'O';
+    CHOOSE(STOP_BITS, 2);
+    CHECK(device.asked.baud == 19200 && device.asked.parity == 'O' && device.asked.stop_bits == 2);
+
+    /* One change is seen in force; the page then changes it, while another is pending. */
+    device.status.uart.baud = 19200;
+    ticks(STATUS_TICKS);
+    device.status.uart.baud = 57600;
+    CHOOSE(DATA_BITS, 7);
+    CHECK(device.asked.baud == 57600 && device.asked.stop_bits == 2 && device.asked.data_bits == 7);
+    CHECK(device.asked.parity == 'O');
+    stop();
+}
+
 static void test_failed_settings_are_forgotten(void)
 {
     start(sizeof(ring));
@@ -862,6 +891,7 @@ int main(void)
     RUN_TEST(test_send);
     RUN_TEST(test_note);
     RUN_TEST(test_settings_shown_are_those_in_force);
+    RUN_TEST(test_settings_from_the_page_are_kept);
     RUN_TEST(test_failed_settings_are_forgotten);
     RUN_TEST(test_code_is_drawn_once);
     RUN_TEST(test_code_changes_while_decoding);

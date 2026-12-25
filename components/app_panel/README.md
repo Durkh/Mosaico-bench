@@ -68,8 +68,10 @@ the settings to another task and return at once.
 | `qr` | Encodes text without a margin, one byte per module, up to 57 x 57 modules. |
 
 The highlighted settings are always those from `status`, so a change that failed is
-seen as no change. For 3 s, or until `status` reports it, a requested change is also
-the base of the next one, so quick presses do not undo each other.
+seen as no change. Each press reads `status` again and changes one setting of what is in
+force, so changes made elsewhere are kept. Earlier presses not yet in force are included
+too, for 3 s after the last one, so quick presses do not undo each other. If the same
+setting is changed on the screen and elsewhere within that time, the screen can win.
 
 ## Behaviour
 

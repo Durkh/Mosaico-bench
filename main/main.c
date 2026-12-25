@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-/* Composition root: creates the services and connects them. Recording comes first, and
- * nothing that starts after it can stop it. */
+/* Composition root: creates the services and connects them. Recording comes first,
+ * and no failure that is reported to this file stops it. iris_ota_support_start() restarts
+ * the device on some errors instead of reporting them. */
 #include <stdbool.h>
 #include <string.h>
 

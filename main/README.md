@@ -11,13 +11,16 @@ exports no headers. ESP-IDF calls `app_main()` once.
 | `nvs_flash_init()` | Defaults apply, nothing is saved; never erased |
 | Record, 4 MiB of PSRAM or else 2 MiB | No serial port, page or screen controller |
 | `app_uart` | An event in the record says so |
-| Iris and Vibe Mode entry (`iris_ota_support_start()`) | Handled by that component |
+| Iris and Vibe Mode entry (`iris_ota_support_start()`) | Handled by that component; some errors restart the device |
 | `app_auth` | No page |
 | Network stack, `app_net`, `app_web` | No page |
 | Display, GSP, screen mirror, `app_panel` | No screen, or no mirror |
 
-Every failure is logged and startup goes on with what does not depend on it. Recording
-comes first and nothing later can stop it. Two steps are less obvious:
+Every failure returned to `main` is logged, and startup goes on with what does not depend
+on it. Recording comes first and is not stopped by such a failure. The exception is
+`iris_ota_support_start()`: it uses `ESP_ERROR_CHECK`, for example when `sysmeta` cannot be
+opened, and then restarts the device, which empties the recording. It belongs to the shared
+tools and is not changed here. Two steps are less obvious:
 
 - `bootloader_random_enable()` comes before `app_auth`, so the PIN is random without
   Wi-Fi. The matching disable call must not be used: on the ESP32-S31 it switches the

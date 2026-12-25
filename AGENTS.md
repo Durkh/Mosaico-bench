@@ -18,9 +18,8 @@ from a read failure, write back defaults or create a second persistent copy.
 Clear temporary credential buffers after use. Store application-owned state
 separately from shared configuration.
 
-Startup demonstrates reading configuration. Add connection lifecycle and
-retry behavior in a device networking component when the application needs it;
-use `WIFI_STORAGE_RAM` for credentials obtained from shared information. The PC
+`app_net` owns the connection lifecycle and retry behavior. Use `WIFI_STORAGE_RAM`
+for credentials obtained from shared information. The PC
 backend has no device NVS; supply explicit test values at the platform boundary
 when adding host-side consumers.
 

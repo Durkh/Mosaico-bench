@@ -65,3 +65,8 @@ CONFIG_LWIP_MAX_SOCKETS=16
 # Nothing uses the server's events. Posting them can hold the server task for up
 # to 2 s each when the default event loop is busy.
 # CONFIG_HTTPD_ENABLE_EVENTS is not set
+
+# Lets `mosaico.py iris memory` show the least free stack of every task. Nothing is
+# sampled unless it is asked for.
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_ESP_IRIS_TASK_MEMORY_OBSERVATION=y

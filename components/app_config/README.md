@@ -24,12 +24,9 @@ missing namespace/key, `ESP_ERR_NVS_INVALID_LENGTH` for an oversized value,
 other storage errors. Every failure clears a non-NULL output in full.
 Successful reads describe saved configuration, not current network connectivity.
 
-The device entry point demonstrates loading and checking the result after
-Recovery starts. Missing or invalid configuration leaves the UI
-available. It logs status only and clears its temporary snapshot with
-`mbedtls_platform_zeroize()`. A future networking component can consume this
-snapshot before it is cleared, copy the validated byte lengths into ESP-IDF's
-32/64-byte station arrays, and handle connection/retry behavior separately.
+[`app_net`](../app_net/README.md) is the only user: it copies the validated byte
+lengths into ESP-IDF's 32/64-byte station arrays and handles connecting and retrying.
+Without a usable configuration it starts the device's own network.
 Full-length station arrays do not need a trailing NUL; do not truncate them.
 Use `WIFI_STORAGE_RAM` when applying shared credentials to avoid a second
 persistent credential store.

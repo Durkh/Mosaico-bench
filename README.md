@@ -1,19 +1,31 @@
-# ESP-Mosaico bench_companion
+# Bench companion
 
-Created with `python mosaico.py project init my_app`.
-The same GSP scene and portable C UI run on PC and ESP-Mosaico.
+Firmware that turns an ESP-Mosaico into a serial adapter with a memory: it records a
+target board's console from power-on and shows it on its own screen and on a web page,
+where you can also type into the target.
+
+**This firmware has not been run on hardware yet.** It is tested on a PC only. Do section 0
+of the [hardware acceptance checklist](docs/hardware-acceptance.md) before connecting any
+wire.
+
+- [User guide](docs/user-guide.md): wiring, connecting, the page and the screen, limits
+- [Hardware acceptance](docs/hardware-acceptance.md): what remains to be checked, and how
+
+## Build, simulate and install
 
 From the workspace root:
 
 ```sh
-python mosaico.py project sim --project projects/bench_companion --interactive
-python mosaico.py recover
-python mosaico.py iris system-update --project projects/bench_companion
+python3 mosaico.py project sim --project projects/bench_companion --interactive
+python3 mosaico.py iris system-update --project projects/bench_companion
 ```
 
-Run `recover` before the first install on a blank or unverified device.
-Use `system-update` for new apps or changed resources/layouts. Use `app-update`
-only for code changes with an identical full partition table and resources.
+The second command builds and installs. Run `python3 mosaico.py recover` before the first
+install only on a blank or unverified device. `iris app-update` is enough for later changes
+to code alone, with the same partition table and resources.
+
+The build warns that the image does not fit the partition `vibe_mode`. That is expected:
+the application goes into `main_app`, and Vibe Mode's own firmware stays where it is.
 
 To add an Iris UART link, run from the generated project directory with ESP-IDF
 activated:
@@ -27,43 +39,34 @@ filename. These optional overlays retain the default transports. UART uses the
 UART0 console pins at 115200 baud. Separate build directories keep each generated
 `sdkconfig` independent; changing defaults does not override an existing config.
 
-Application components:
+## Components
 
-- `components/app_config`: device-side shared configuration reads from Vibe Mode.
-- `components/app_panel`: device screen; portable UI behavior and private controller state.
-- `components/app_display`: BSP-to-GSP display and optional touch policy.
-- `main`: device startup and dependency composition only.
-- `components/app_panel/host`: desktop adapter and its separate CMake build,
-  reusing the same controller and public header; excluded from the ESP32 build.
-- `components/app_panel/ui/main.json`: authored scene; generated bindings and bundles stay in the build.
+`main` creates these and connects them. None of them depends on `main`; each has a README
+with its contract.
 
-`project sim` discovers a unique scene under `components/*/ui/main.json` (or the
-older root `ui/main.json`). With multiple scenes, select one using `--scene PATH`,
-relative to the project. This previews only that scene; omit `--scene` to run the
-PC backend and its compiled application behavior.
+| Component | Responsibility |
+| --- | --- |
+| [`app_record`](components/app_record/README.md) | The recording: a ring of entries, any number of readers |
+| [`app_uart`](components/app_uart/README.md) | The serial port to the target |
+| [`app_auth`](components/app_auth/README.md) | PIN and sessions |
+| [`app_net`](components/app_net/README.md) | Saved network or own network |
+| [`app_web`](components/app_web/README.md) | Web server and page |
+| [`app_text`](components/app_text/README.md) | Serial output as rows of plain text |
+| [`app_panel`](components/app_panel/README.md) | Device screen, also in the simulator |
+| [`app_display`](components/app_display/README.md) | Display and touch hardware for the screen |
+| [`app_config`](components/app_config/README.md) | Reads the Wi-Fi network saved by Vibe Mode |
 
-`app_panel` depends on ESP-GSP, `app_text`, `app_record` and the public types and pure
-helpers of `app_net` and `app_uart`. `main` composes the rest:
-`main -> app_display -> BSP/ESP-GSP`, and
-`main -> app_config -> esp_mosaico_app_recovery`. No application component depends on
-`main`. Public headers live in `include/`; private state stays
-in implementation files. Each component README includes its contract and usage.
+## Tests
 
-Device startup reads the saved `wifi_ssid` and `wifi_password` through
-`app_config_load_wifi()` and the public `mosaico_shared_get()` API. Configure Wi-Fi
-in Vibe Mode; shared values live in `sysmeta/shared` and remain available when
-switching to an application. Startup logs availability only and clears the
-temporary credentials. Missing or invalid configuration leaves the UI running.
-Startup does not connect to Wi-Fi yet; use the loaded snapshot when
-adding a device networking component. An empty saved password means an open
-network; a missing password key means configuration is incomplete.
+```sh
+cmake -S tests/host -B build/host && cmake --build build/host -j8 && ctest --test-dir build/host
+python3 tools/fetch_web_deps.py && node --test tests/web/
+```
 
-For API keys, tokens and other shared strings, configure a custom key in
-Vibe Mode > Settings > Shared information and follow the example in
-[`app_config`](components/app_config/README.md). Default to this public read path
-for user-provisioned shared configuration. Keep secrets out of source and logs,
-and preserve NVS on errors. The PC backend does not access device configuration.
-[`AGENTS.md`](AGENTS.md) carries these conventions into generated projects.
+The second line needs Node 18 or later and Chrome. `tools/soak.mjs` checks a real device for
+lost output; see the acceptance checklist.
+
+## Conventions
 
 When adding behavior, keep `main` as a composition root. Add cohesive `app_*`
 components only for independent responsibilities, declare public/private CMake

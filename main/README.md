@@ -1,22 +1,42 @@
 # main: device composition root
 
-Initializes platform services, starts Recovery, reads shared Wi-Fi configuration,
-loads the UI bundle, prepares the display and starts GSP, in that order. It does not
-create the `app_panel` controller yet, so the screen shows an empty output view whose
-keys do nothing. It contains no input handling, animation or drawing
-rules and exports no headers.
+Creates the services, connects them and returns. It has no behaviour of its own and
+exports no headers. ESP-IDF calls `app_main()` once.
 
-Private dependencies: `app_config`, `app_display`, Iris, Recovery,
-bundle loading, screen mirroring, Mbed TLS, NVS and logging. Shared product/platform
-components retain their names. Central dependency pins/overrides live in
-`idf_component.yml`.
+## Startup
 
-ESP-IDF invokes `app_main()` once in task context; it takes no parameters and
-returns after startup. Its private composition context retains only the UI handle,
-which lives until reboot. The shared configuration
-example logs availability only, clears its temporary credential snapshot, and
-continues UI startup on missing or invalid configuration. It does not start Wi-Fi.
-See [`app_config`](../components/app_config/README.md) for the read contract.
-Bundle or display initialization failure leaves Recovery reachable;
-other unrecoverable initialization errors use ESP-IDF's error-check policy.
-Build/run the project through the workspace launcher described in the root README.
+| Step | If it fails |
+| --- | --- |
+| Iris boot probe | Logged |
+| `nvs_flash_init()` | Defaults apply, nothing is saved; never erased |
+| Record, 4 MiB of PSRAM or else 2 MiB | No serial port, page or screen controller |
+| `app_uart` | An event in the record says so |
+| Iris and Vibe Mode entry (`iris_ota_support_start()`) | Handled by that component |
+| `app_auth` | No page |
+| Network stack, `app_net`, `app_web` | No page |
+| Display, GSP, screen mirror, `app_panel` | No screen, or no mirror |
+
+Every failure is logged and startup goes on with what does not depend on it. Recording
+comes first and nothing later can stop it. Two steps are less obvious:
+
+- `bootloader_random_enable()` comes before `app_auth`, so the PIN is random without
+  Wi-Fi. The matching disable call must not be used: on the ESP32-S31 it switches the
+  random generator off.
+- `esp_netif_init()` is called here although `app_net` does it too. `app_net` does so on
+  its own task, perhaps after the web server has opened its first socket.
+
+The record, `app_auth` and the panel are created with everything they borrow, and live
+until reboot. The record and `app_auth` each have a mutex.
+
+## The screen's ports
+
+`panel_ports.c` implements the ports of [`app_panel`](../components/app_panel/README.md).
+They run on the UI loop and return promptly. `app_uart_apply()` can wait 2 s, so the task
+`panel_apply` calls it; if several changes are requested meanwhile, the last one wins.
+
+QR codes are made with the generator inside `espressif/qrcode`, not with its public
+`esp_qrcode_generate()`, which logs the encoded text: here a password or PIN. The header
+is private to that component, so check it when changing the pinned version. The buffers
+are cleared after each use.
+
+Nothing here logs a PIN, password or serial data.

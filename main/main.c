@@ -1,58 +1,169 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "app_config.h"
+/* Composition root: creates the services and connects them. Recording comes first, and
+ * nothing that starts after it can stop it. */
+#include <stdbool.h>
+#include <string.h>
+
+#include "app_auth.h"
 #include "app_display.h"
+#include "app_net.h"
+#include "app_panel.h"
+#include "app_record.h"
+#include "app_uart.h"
+#include "app_web.h"
+#include "bootloader_random.h"
+#include "esp_heap_caps.h"
 #include "esp_iris.h"
 #include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "iris_ota_support.h"
 #include "iris_screen_mirror.h"
-#include "mbedtls/platform_util.h"
-#include "nvs.h"
 #include "nvs_flash.h"
+#include "panel_ports.h"
 #include "ui_bundle.h"
+
+#define RECORD_SIZE          (4 * 1024 * 1024)
+#define RECORD_SIZE_FALLBACK (2 * 1024 * 1024)
 
 static const char *TAG = "bench_companion";
 
-/* The composition root retains owned handles. */
+/* Everything here lives until reboot. */
 static struct {
+    StaticSemaphore_t record_lock;
+    StaticSemaphore_t auth_lock;
+    app_record_handle_t record;     /* NULL if unavailable, as are the others. */
+    app_auth_handle_t auth;
     esp_gsp_handle_t ui;
+    app_panel_handle_t panel;
 } application;
+
+static void take_mutex(void *mutex)
+{
+    (void)xSemaphoreTake(mutex, portMAX_DELAY);
+}
+
+static void give_mutex(void *mutex)
+{
+    (void)xSemaphoreGive(mutex);
+}
+
+/* Logs a failed step; startup goes on with whatever does not need it. */
+static bool succeeded(esp_err_t err, const char *step)
+{
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "%s failed: %s", step, esp_err_to_name(err));
+    }
+    return err == ESP_OK;
+}
+
+static esp_err_t create_record(void)
+{
+    size_t size = RECORD_SIZE;
+    uint8_t *buffer = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buffer) {
+        size = RECORD_SIZE_FALLBACK;
+        buffer = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (!buffer) {
+        return ESP_ERR_NO_MEM;
+    }
+    const app_record_config_t config = {
+        .buffer = buffer,
+        .capacity = size,
+        .lock = take_mutex,
+        .unlock = give_mutex,
+        .lock_ctx = xSemaphoreCreateMutexStatic(&application.record_lock),
+    };
+    const esp_err_t err = app_record_create(&config, &application.record);
+    if (err != ESP_OK) {
+        heap_caps_free(buffer);
+        return err;
+    }
+    ESP_LOGI(TAG, "recording into %u KiB", (unsigned)(size / 1024));
+    return ESP_OK;
+}
+
+static void start_recording(void)
+{
+    if (!succeeded(create_record(), "record") ||
+            succeeded(app_uart_start(application.record), "serial port")) {
+        return;
+    }
+    /* Otherwise the screen and the page would look like a silent target. */
+    static const char text[] = "serial port failed to start: nothing is received";
+    (void)app_record_append(application.record, APP_RECORD_SRC_SYSTEM, APP_RECORD_KIND_EVENT,
+                            esp_timer_get_time(), text, strlen(text));
+}
+
+static esp_err_t create_auth(void)
+{
+    /* The PIN must not depend on Wi-Fi being up. On the ESP32-S31 this call only enables
+     * the hardware generator, as startup code already does. ESP-IDF's general advice to
+     * call bootloader_random_disable() afterwards must not be followed: on this chip that
+     * switches the generator off, and session tokens and Wi-Fi need it later. */
+    bootloader_random_enable();
+    const app_auth_config_t config = {
+        .random = esp_fill_random,
+        .lock = take_mutex,
+        .unlock = give_mutex,
+        .lock_ctx = xSemaphoreCreateMutexStatic(&application.auth_lock),
+    };
+    return app_auth_create(&config, &application.auth);
+}
+
+static void start_web(void)
+{
+    /* app_net initializes the network stack on its own task, which may not have run when
+     * the web server opens its first socket. Without the stack that would crash. */
+    if (!succeeded(esp_netif_init(), "network stack") || !succeeded(app_net_start(), "network")) {
+        return;
+    }
+    const app_web_config_t config = { .record = application.record, .auth = application.auth };
+    (void)succeeded(app_web_start(&config), "web server");
+}
+
+static void start_screen(void)
+{
+    esp_gsp_config_t scene;
+    esp_gsp_esp_lcd_config_t display;
+    if (!succeeded(ui_bundle_open(&scene), "screen contents") ||
+            !succeeded(app_display_init(&display), "display")) {
+        return;
+    }
+    /* The mirror has to exist before the first frame. The screen works without it. */
+    const bool mirrored = succeeded(iris_screen_mirror_init(), "screen mirror");
+    if (!succeeded(esp_gsp_esp_lcd_start(&scene, &display, &application.ui), "user interface")) {
+        return;
+    }
+    if (mirrored) {
+        (void)succeeded(iris_screen_mirror_attach(application.ui), "screen mirror");
+    }
+    app_panel_ports_t ports;
+    if (!succeeded(panel_ports_create(application.record, application.auth, &ports),
+                   "screen connections")) {
+        return;
+    }
+    const esp_gsp_err_t err = app_panel_create(application.ui, &ports, &application.panel);
+    if (err != ESP_GSP_OK) {
+        ESP_LOGE(TAG, "screen controller failed: %d", (int)err);
+    }
+}
 
 void app_main(void)
 {
-    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_iris_boot_probe());
-    ESP_ERROR_CHECK(nvs_flash_init());
-    /* Recovery must remain reachable even when the UI bundle cannot be loaded. */
-    iris_ota_support_start();
-
-    /* Provision shared credentials in Vibe Mode; consume them through app_config.
-     * This example reads saved configuration. Networking owns connection policy. */
-    app_config_wifi_t wifi;
-    const esp_err_t wifi_err = app_config_load_wifi(&wifi);
-    if (wifi_err == ESP_OK) {
-        ESP_LOGI(TAG, "Shared Wi-Fi configuration available");
-        /* A device networking component can consume wifi here before it is cleared. */
-    } else if (wifi_err == ESP_ERR_NVS_NOT_FOUND) {
-        ESP_LOGI(TAG, "Wi-Fi unconfigured; set it up in Vibe Mode");
-    } else {
-        ESP_LOGW(TAG, "Shared Wi-Fi configuration unavailable (%s); check Vibe Mode settings",
-                 esp_err_to_name(wifi_err));
-    }
-    mbedtls_platform_zeroize(&wifi, sizeof(wifi));
-
-    esp_gsp_config_t config;
-    const esp_err_t err = ui_bundle_open(&config);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "GSP UI unavailable (0x%x); Recovery RPC remains active", err);
-        return;
-    }
-    esp_gsp_esp_lcd_config_t display;
-    const esp_err_t display_err = app_display_init(&display);
-    if (display_err != ESP_OK) {
-        ESP_LOGE(TAG, "Display unavailable (0x%x); Recovery RPC remains active", display_err);
-        return;
-    }
-    ESP_ERROR_CHECK(iris_screen_mirror_init());
-    ESP_ERROR_CHECK(esp_gsp_esp_lcd_start(&config, &display, &application.ui));
-    ESP_ERROR_CHECK(iris_screen_mirror_attach(application.ui));
-    ESP_LOGI(TAG, "Display ready");
+    (void)succeeded(esp_iris_boot_probe(), "boot probe");
+    /* Without NVS the defaults apply and nothing is saved. It is never erased here. */
+    (void)succeeded(nvs_flash_init(), "settings storage");
+    start_recording();
+    iris_ota_support_start(); /* From here on Vibe Mode can be entered. */
+    (void)succeeded(create_auth(), "PIN");
+    start_web();
+    start_screen();
+    ESP_LOGI(TAG, "started; free memory: %u KiB internal, %u KiB PSRAM",
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 }

@@ -60,7 +60,7 @@ static bool get_integer(const cJSON *object, const char *name, double max, uint6
         return false;
     }
     *out = (uint64_t)item->valuedouble;
-    return (double)*out == item->valuedouble;
+    return (double) * out == item->valuedouble;
 }
 
 static bool parse_open(const cJSON *root, app_web_message_t *out)

@@ -30,7 +30,9 @@ typedef struct {
     uint8_t source, kind, flags;
 } app_record_entry_t;
 
-typedef struct { uint64_t head, tail, dropped_bytes; } app_record_stats_t; /* dropped_bytes: payload bytes */
+typedef struct {
+    uint64_t head, tail, dropped_bytes;
+} app_record_stats_t; /* dropped_bytes: payload bytes */
 
 typedef struct app_record *app_record_handle_t;
 

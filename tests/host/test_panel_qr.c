@@ -85,7 +85,9 @@ static void test_blank(void)
 /* A checkerboard changes color most often, which makes the longest image. */
 static void test_checkerboards(void)
 {
-    static const struct { int size, scale; } codes[] = {
+    static const struct {
+        int size, scale;
+    } codes[] = {
         { 21, 8 }, { 29, 7 }, { 33, 6 }, { 41, 5 }, { 53, 4 }, { 57, 3 },
     };
     for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {

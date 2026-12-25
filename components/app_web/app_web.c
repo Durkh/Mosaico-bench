@@ -341,7 +341,9 @@ static esp_err_t reply(app_web_viewer_t *viewer, app_web_reply_code_t code)
     if (!app_web_viewer_reserve_reply(viewer)) {
         return ESP_FAIL;
     }
-    app_web_viewer_reply(viewer, (app_web_reply_t) { .code = code });
+    app_web_viewer_reply(viewer, (app_web_reply_t) {
+        .code = code
+    });
     return ESP_OK;
 }
 

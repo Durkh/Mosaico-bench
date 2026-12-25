@@ -330,7 +330,7 @@ bool app_web_viewer_command(app_web_viewer_t *viewer, const app_web_message_t *c
     if (xQueueSend(s_service->commands, &item, 0) != pdTRUE) {
         app_web_viewer_reply(viewer, (app_web_reply_t) {
             .code = command->type == APP_WEB_MSG_SET ? APP_WEB_REPLY_UART_SET :
-            APP_WEB_REPLY_UART_BREAK,
+                    APP_WEB_REPLY_UART_BREAK,
         });
     }
     return true;

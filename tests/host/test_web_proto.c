@@ -236,7 +236,9 @@ static void test_text_lines(void)
     add_entry(&text, APP_RECORD_KIND_IN, 0, 412345, "abc");
     CHECK(strcmp(s_output.text, "[    0.412345] abc") == 0);
 
-    text = (app_web_text_t) { 0 };
+    text = (app_web_text_t) {
+        0
+    };
     s_output.len = 0;
     add_entry(&text, APP_RECORD_KIND_IN, 0, 1000000, "ab");
     add_entry(&text, APP_RECORD_KIND_IN, 0, 2000000, "c\nd");

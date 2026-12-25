@@ -105,7 +105,9 @@ static void test_retry_while_joining_or_joined_does_nothing(void)
     CHECK(step(&policy, NET_EV_START_SAVED, 0) == NET_DO_JOIN);
     CHECK(step(&policy, NET_EV_RETRY, 10000) == NET_DO_NOTHING);
     CHECK(step(&policy, NET_EV_TICK, 15000) == NET_DO_START_OWN);
-    policy = (app_net_policy_t){ 0 };
+    policy = (app_net_policy_t) {
+        0
+    };
     CHECK(step(&policy, NET_EV_START_SAVED, 0) == NET_DO_JOIN);
     CHECK(step(&policy, NET_EV_GOT_IP, 1) == NET_DO_NOTHING);
     CHECK(step(&policy, NET_EV_RETRY, 2) == NET_DO_NOTHING);
@@ -119,7 +121,9 @@ static void test_failed_join_action_gives_way_to_the_own_network(void)
     CHECK(step(&policy, NET_EV_JOIN_FAILED, 1) == NET_DO_START_OWN);
     CHECK(policy.state == APP_NET_OWN);
     CHECK(step(&policy, NET_EV_JOIN_FAILED, 2) == NET_DO_NOTHING);
-    policy = (app_net_policy_t){ 0 };
+    policy = (app_net_policy_t) {
+        0
+    };
     join_then_lose(&policy, HOUR_MS);
     CHECK(step(&policy, NET_EV_JOIN_FAILED, HOUR_MS) == NET_DO_START_OWN);
     CHECK(policy.state == APP_NET_OWN);
@@ -160,7 +164,9 @@ static void test_retry_restarts_a_failed_network(void)
     CHECK(policy.state == APP_NET_JOINING);
     CHECK(step(&policy, NET_EV_TICK, 15999) == NET_DO_NOTHING);
     CHECK(step(&policy, NET_EV_TICK, 16000) == NET_DO_START_OWN);
-    policy = (app_net_policy_t){ 0 };
+    policy = (app_net_policy_t) {
+        0
+    };
     CHECK(step(&policy, NET_EV_START_NONE, 0) == NET_DO_START_OWN);
     CHECK(step(&policy, NET_EV_OWN_FAILED, 0) == NET_DO_NOTHING);
     CHECK(step(&policy, NET_EV_RETRY, 1000) == NET_DO_START_OWN);

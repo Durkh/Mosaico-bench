@@ -230,7 +230,7 @@ static void want_text(struct app_panel *panel, text_id_t id, const char *text)
     char *out = panel->texts[id].wanted;
     size_t len = 0;
     for (; *text != '\0' && len < TEXT_SIZE - 1; text++) {
-        const uint8_t byte = (uint8_t)*text;
+        const uint8_t byte = (uint8_t) * text;
         if ((byte & 0xC0) != 0x80) { /* Not a UTF-8 continuation byte. */
             out[len++] = byte >= 0x20 && byte <= 0x7E ? (char)byte : '?';
         }
@@ -604,7 +604,7 @@ static qr_state_t submit_image(struct app_panel *panel, int size)
     };
     atomic_store(&panel->qr_state, QR_BUSY); /* Completion may come before the call returns. */
     const esp_gsp_err_t err = esp_gsp_set_image_ex(panel->ui, GSP_PANEL_BIND_QR, image->data, len,
-                              &options);
+                                                   &options);
     if (err == ESP_GSP_OK) {
         return atomic_load(&panel->qr_state);
     }

@@ -52,8 +52,8 @@ size_t app_panel_qr_encode(const uint8_t *modules, int size, uint8_t *out)
     static const uint8_t header[QOI_HEADER_SIZE] = {
         'q', 'o', 'i', 'f',
         0, 0, APP_PANEL_QR_PIXELS >> 8, APP_PANEL_QR_PIXELS & 0xFF, /* Width. */
-        0, 0, APP_PANEL_QR_PIXELS >> 8, APP_PANEL_QR_PIXELS & 0xFF, /* Height. */
-        3, 0
+                                  0, 0, APP_PANEL_QR_PIXELS >> 8, APP_PANEL_QR_PIXELS & 0xFF, /* Height. */
+                                  3, 0
     };
     static const uint8_t end[QOI_END_SIZE] = { 0, 0, 0, 0, 0, 0, 0, 1 };
     const int scale = APP_PANEL_QR_PIXELS / (size + 2 * APP_PANEL_QR_MARGIN);

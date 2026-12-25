@@ -8,6 +8,9 @@ where you can also type into the target.
 of the [hardware acceptance checklist](docs/hardware-acceptance.md) before connecting any
 wire.
 
+The wire to the target's RX (GPIO10, header pin 8) is connected last, with the target already
+on. GND (pin 20) and the target's TX (pin 6) are enough to read.
+
 - [User guide](docs/user-guide.md): wiring, connecting, the page and the screen, limits
 - [Hardware acceptance](docs/hardware-acceptance.md): what remains to be checked, and how
 

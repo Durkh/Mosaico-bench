@@ -137,12 +137,15 @@
       <h3>Wiring</h3>
       <ul class="wires">
         <li class="rx">Target TX → right header pin 6 (GPIO11)</li>
-        <li class="tx">Target RX → pin 8 (GPIO10)</li>
         <li class="ground">Target GND → pin 20</li>
+        <li class="tx">Target RX → pin 8 (GPIO10), last</li>
       </ul>
+      <p class="caution">Connect pin 8 last, with the target on: it can push current into a target
+        without power. Pins 20 and 6 are enough to read.</p>
       <p>Leave the 3.3 V and 5 V pins unconnected. Your target needs its own power supply.</p>
       <p>Signals are 3.3 V. Use a level shifter for 1.8 V or 5 V targets.</p>
-      <p>Start the Mosaico before your target to catch the whole boot log.</p>
+      <p>To catch the whole boot log, connect pins 20 and 6, start the Mosaico, then power your
+        target.</p>
     </section>
   </aside>
 </main>

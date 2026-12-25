@@ -176,18 +176,21 @@
     {"type": "container", "parent_name": "view_wiring", "x": 220, "y": 93, "w": 26, "h": 4, "bg_color": "#EFECE4"},
     {"type": "label", "parent_name": "view_wiring", "x": 254, "y": 82, "w": 222, "h": 26, "style": "heading", "text": "GND to target GND", "font_size": 20, "fg_color": "#EFECE4"},
     {"type": "label", "parent_name": "view_wiring", "x": 254, "y": 108, "w": 222, "h": 22, "style": "small", "text": "Common ground, pin 20"},
+    {"type": "label", "parent_name": "view_wiring", "x": 254, "y": 146, "w": 222, "h": 22, "style": "small", "text": "GND and pin 6 are", "fg_color": "#EFECE4"},
+    {"type": "label", "parent_name": "view_wiring", "x": 254, "y": 168, "w": 222, "h": 22, "style": "small", "text": "enough to read.", "fg_color": "#EFECE4"},
     {"type": "container", "parent_name": "view_wiring", "x": 178, "y": 249, "w": 46, "h": 4, "bg_color": "#FF7A3D"},
     {"type": "container", "parent_name": "view_wiring", "x": 220, "y": 217, "w": 4, "h": 36, "bg_color": "#FF7A3D"},
     {"type": "container", "parent_name": "view_wiring", "x": 220, "y": 217, "w": 26, "h": 4, "bg_color": "#FF7A3D"},
     {"type": "label", "parent_name": "view_wiring", "x": 254, "y": 206, "w": 222, "h": 26, "style": "heading", "text": "10 to target RX", "font_size": 20, "fg_color": "#FF7A3D"},
     {"type": "label", "parent_name": "view_wiring", "x": 254, "y": 232, "w": 222, "h": 22, "style": "small", "text": "Mosaico sends, pin 8"},
+    {"type": "label", "parent_name": "view_wiring", "x": 254, "y": 254, "w": 222, "h": 22, "style": "alert", "text": "Last, with the target on"},
     {"type": "container", "parent_name": "view_wiring", "x": 178, "y": 275, "w": 46, "h": 4, "bg_color": "#56C8E8"},
     {"type": "container", "parent_name": "view_wiring", "x": 220, "y": 275, "w": 4, "h": 22, "bg_color": "#56C8E8"},
     {"type": "container", "parent_name": "view_wiring", "x": 220, "y": 293, "w": 26, "h": 4, "bg_color": "#56C8E8"},
     {"type": "label", "parent_name": "view_wiring", "x": 254, "y": 282, "w": 222, "h": 26, "style": "heading", "text": "11 to target TX", "font_size": 20, "fg_color": "#56C8E8"},
     {"type": "label", "parent_name": "view_wiring", "x": 254, "y": 308, "w": 222, "h": 22, "style": "small", "text": "Mosaico receives, pin 6"},
     {"type": "label", "parent_name": "view_wiring", "x": 26, "y": 347, "w": 430, "h": 22, "style": "small", "text": "Leave 3V, 5V, IN and UART unconnected.", "fg_color": "#EFECE4"},
-    {"type": "label", "parent_name": "view_wiring", "x": 26, "y": 370, "w": 430, "h": 22, "style": "small", "text": "Start Mosaico first, then power the target.", "fg_color": "#EFECE4"},
+    {"type": "label", "parent_name": "view_wiring", "x": 26, "y": 370, "w": 430, "h": 22, "style": "small", "text": "Start Mosaico, then the target. Connect 10 last.", "fg_color": "#EFECE4"},
     {"type": "label", "parent_name": "view_wiring", "x": 355, "y": 402, "w": 103, "h": 62, "style": "on", "text": "Wiring"}
   ]
 }

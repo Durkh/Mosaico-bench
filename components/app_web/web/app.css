@@ -215,6 +215,7 @@ dd { text-align: right; font-variant-numeric: tabular-nums; }
 .wires .tx { --wire: var(--tx); }
 .wires .ground { --wire: var(--text); }
 #wiring p { color: var(--muted); font-size: 14px; }
+#wiring .caution { color: var(--tx); font-size: inherit; font-weight: 600; }
 
 /* --- Footer --- */
 

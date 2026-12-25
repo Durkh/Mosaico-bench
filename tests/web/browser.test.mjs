@@ -943,6 +943,9 @@ test("an empty record offers the wiring help", async () => {
   await until("the hint", () => page.visible("#empty"));
   await page.click("#show-wiring");
   assert.match(await page.text("#wiring"), /Target TX → right header pin 6 \(GPIO11\)/);
+  await page.run(`document.querySelector("#wiring").scrollIntoView()`);
+  await page.screenshot("wiring-1280x800.png");
+  assert.match(await page.text("#wiring .caution"), /Connect pin 8 last, with the target on/);
   device.print("first output");
   await until("no hint", async () => !await page.visible("#empty"));
   finish();

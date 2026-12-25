@@ -126,6 +126,22 @@ recording is nearly full, raw leaves out the oldest part, up to 768 KiB of the m
 new output does not overtake the download. If that happens all the same, or somebody clears the
 recording meanwhile, the page says that the download was interrupted: try again.
 
+### When scrolling in less overwrites text
+
+The browser fits the terminal to its window. The serial link does not tell Linux when
+that size changes. Exit the pager and run `stty size` on the target to see the rows and
+columns Linux expects. To measure the browser grid from a Bash-capable target, keep
+only that viewer open and run this at the shell prompt.
+
+```bash
+bash -c 'printf "\0337\033[999;999H\033[6n\0338"; IFS=";" read -rs -t 2 -d R rows cols && echo "${rows:2} $cols"'
+```
+
+If it prints two numbers, use them in order. For example, for `52 218`, run
+`stty rows 52 cols 218` and reopen the pager. Repeat after resizing the window.
+All viewers share the target's terminal size, so choose the window where you use
+full-screen programs.
+
 ## Limits of the recording
 
 - It is kept in memory and is **lost when the Mosaico restarts** or loses power.

@@ -114,6 +114,54 @@ static void test_retry_while_joining_or_joined_does_nothing(void)
     CHECK(policy.state == APP_NET_JOINED);
 }
 
+static void test_own_network_can_be_chosen_while_joined(void)
+{
+    app_net_policy_t policy = { 0 };
+    CHECK(step(&policy, NET_EV_START_SAVED, 0) == NET_DO_JOIN);
+    CHECK(step(&policy, NET_EV_GOT_IP, 3000) == NET_DO_NOTHING);
+    CHECK(step(&policy, NET_EV_USE_OWN, 4000) == NET_DO_START_OWN);
+    CHECK(policy.state == APP_NET_OWN && policy.own_chosen);
+    CHECK(step(&policy, NET_EV_USE_OWN, 4001) == NET_DO_NOTHING); /* Pressed twice. */
+    CHECK(step(&policy, NET_EV_LOST, 4002) == NET_DO_NOTHING);    /* From the switch. */
+    CHECK(step(&policy, NET_EV_GOT_IP, 4003) == NET_DO_NOTHING);
+    CHECK(step(&policy, NET_EV_TICK, HOUR_MS) == NET_DO_NOTHING);
+    CHECK(policy.state == APP_NET_OWN && policy.own_chosen);
+
+    CHECK(step(&policy, NET_EV_RETRY, HOUR_MS) == NET_DO_JOIN);
+    CHECK(policy.state == APP_NET_JOINING && !policy.own_chosen);
+    CHECK(step(&policy, NET_EV_TICK, HOUR_MS + 15000) == NET_DO_START_OWN);
+    CHECK(policy.state == APP_NET_OWN && !policy.own_chosen); /* Now for want of the saved one. */
+    CHECK(step(&policy, NET_EV_USE_OWN, HOUR_MS + 15001) == NET_DO_NOTHING);
+    CHECK(!policy.own_chosen);
+}
+
+/* The network was lost just before the press, or a retry goes on. */
+static void test_own_network_can_be_chosen_while_joining(void)
+{
+    app_net_policy_t policy = { 0 };
+    join_then_lose(&policy, HOUR_MS);
+    CHECK(step(&policy, NET_EV_USE_OWN, HOUR_MS + 1) == NET_DO_START_OWN);
+    CHECK(policy.state == APP_NET_OWN && policy.own_chosen);
+    CHECK(step(&policy, NET_EV_RETRY, HOUR_MS + 2) == NET_DO_JOIN);
+    CHECK(step(&policy, NET_EV_USE_OWN, HOUR_MS + 3) == NET_DO_START_OWN);
+    CHECK(step(&policy, NET_EV_TICK, 2 * HOUR_MS) == NET_DO_NOTHING);
+    CHECK(policy.state == APP_NET_OWN && policy.own_chosen);
+}
+
+/* Its later tries are for the own network too, not for the saved one. */
+static void test_chosen_own_network_that_fails_stays_chosen(void)
+{
+    app_net_policy_t policy = { 0 };
+    CHECK(step(&policy, NET_EV_START_SAVED, 0) == NET_DO_JOIN);
+    CHECK(step(&policy, NET_EV_GOT_IP, 1) == NET_DO_NOTHING);
+    CHECK(step(&policy, NET_EV_USE_OWN, 2) == NET_DO_START_OWN);
+    CHECK(step(&policy, NET_EV_OWN_FAILED, 3) == NET_DO_NOTHING);
+    CHECK(policy.state == APP_NET_FAILED);
+    CHECK(step(&policy, NET_EV_LOST, 4) == NET_DO_NOTHING);
+    CHECK(step(&policy, NET_EV_TICK, 30003) == NET_DO_START_OWN);
+    CHECK(policy.state == APP_NET_OWN && policy.own_chosen);
+}
+
 static void test_failed_join_action_gives_way_to_the_own_network(void)
 {
     app_net_policy_t policy = { 0 };
@@ -254,6 +302,9 @@ int main(void)
     RUN_TEST(test_late_station_events_leave_the_own_network_alone);
     RUN_TEST(test_retry_without_a_saved_network_does_nothing);
     RUN_TEST(test_retry_while_joining_or_joined_does_nothing);
+    RUN_TEST(test_own_network_can_be_chosen_while_joined);
+    RUN_TEST(test_own_network_can_be_chosen_while_joining);
+    RUN_TEST(test_chosen_own_network_that_fails_stays_chosen);
     RUN_TEST(test_failed_join_action_gives_way_to_the_own_network);
     RUN_TEST(test_failed_own_network_is_tried_again_every_30_s);
     RUN_TEST(test_retry_restarts_a_failed_network);

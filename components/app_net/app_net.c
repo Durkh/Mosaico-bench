@@ -98,6 +98,7 @@ static void publish(const app_net_t *net)
     portENTER_CRITICAL(&s_info_lock);
     memset(&s_info, 0, sizeof(s_info));
     s_info.state = state;
+    s_info.own_chosen = net->policy.own_chosen;
     if (state == APP_NET_OWN) {
         strlcpy(s_info.ssid, net->own_ssid, sizeof(s_info.ssid));
         strlcpy(s_info.password, net->own_password, sizeof(s_info.password));
@@ -276,11 +277,18 @@ static bool init_wifi(app_net_t *net)
                                                 on_event, net), "address loss handler");
 }
 
+/* Before a change of mode. A driver that was never started may refuse, which must not
+ * keep a network from starting. If it matters, a later step fails too. */
+static void stop_radio(void)
+{
+    (void)succeeded(esp_wifi_stop(), "radio stop");
+}
+
 static bool start_station(app_net_t *net)
 {
     net->radio = RADIO_OFF;
-    const bool ok = succeeded(esp_wifi_stop(), "radio stop") &&
-                    succeeded(esp_wifi_set_mode(WIFI_MODE_STA), "station mode") &&
+    stop_radio();
+    const bool ok = succeeded(esp_wifi_set_mode(WIFI_MODE_STA), "station mode") &&
                     configure_station(net) &&
                     succeeded(esp_wifi_start(), "station start");
     if (ok) {
@@ -298,8 +306,8 @@ static bool start_own_network(app_net_t *net)
      * It may not be associated, so the result does not matter. */
     (void)esp_wifi_disconnect();
     net->radio = RADIO_OFF;
-    if (!succeeded(esp_wifi_stop(), "radio stop") ||
-            !succeeded(esp_wifi_set_mode(WIFI_MODE_AP), "own network mode")) {
+    stop_radio();
+    if (!succeeded(esp_wifi_set_mode(WIFI_MODE_AP), "own network mode")) {
         return false;
     }
     wifi_ap_config_t *ap = &net->wifi_config.ap;
@@ -452,7 +460,7 @@ esp_err_t app_net_start(void)
     return ESP_OK;
 }
 
-esp_err_t app_net_retry(void)
+static esp_err_t request(app_net_event_t event)
 {
     portENTER_CRITICAL(&s_info_lock);
     const bool unavailable = s_unavailable;
@@ -460,8 +468,18 @@ esp_err_t app_net_retry(void)
     if (!s_net || unavailable) {
         return ESP_ERR_INVALID_STATE;
     }
-    const message_t message = { .event = NET_EV_RETRY };
+    const message_t message = { .event = event };
     return xQueueSend(s_net->queue, &message, 0) == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+esp_err_t app_net_retry(void)
+{
+    return request(NET_EV_RETRY);
+}
+
+esp_err_t app_net_use_own(void)
+{
+    return request(NET_EV_USE_OWN);
 }
 
 void app_net_get_info(app_net_info_t *out)

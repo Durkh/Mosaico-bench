@@ -29,14 +29,20 @@ if (info.state == APP_NET_OWN) {
 | Saved network, no address in 15 s | Own network |
 | Joined network or address lost | `RETRYING`; own network after 30 s |
 | `app_net_retry()` in the own network | `JOINING` again for 15 s |
+| `app_net_use_own()` while joining or joined | Own network until `app_net_retry()` or a restart |
 | Station cannot be started for a join | Own network |
 | Own network cannot be started | `FAILED`; tried again every 30 s |
 | `app_net_retry()` in `FAILED` | `JOINING`, or the own network if none is saved |
 
 `app_net_retry()` does nothing while joining or joined, or in the own network
-without a saved one. Join
-attempts after a failure are 1 s apart. The own network is never left by itself.
-In it the station is off, so nothing scans.
+without a saved one. Join attempts after a failure are 1 s apart. The own network is
+never left by itself. In it the station is off, so nothing scans.
+
+`app_net_use_own()` is for a saved network that can be joined but not used, such as a guest
+network that keeps its clients apart. It does nothing in the own network or in `FAILED`.
+`own_chosen` then tells that the own network is up by choice, until `app_net_retry()`. The
+choice is not saved. If the own network fails to start, the later attempts are for the own
+network too.
 
 An address lost while the station stays associated (a failed DHCP renewal) is
 noticed only when ESP-IDF's lost-IP timer expires, after
@@ -67,11 +73,10 @@ exist) and owns all Wi-Fi calls. It returns `ESP_ERR_NO_MEM`, or
 and `APP_NET_STARTING` before the start. `password` is filled only in
 `APP_NET_OWN`; callers should clear their copy after use.
 
-`app_net_retry` is safe from any task and only posts a request: `ESP_OK` does not
-say what follows. `ESP_ERR_INVALID_STATE` before the start or when
-initialization has failed, `ESP_ERR_TIMEOUT` if the request queue is full.
-Retrying drops the clients of the own network at once, so a reply to one of them
-may not arrive.
+`app_net_retry` and `app_net_use_own` are safe from any task and only post a request:
+`ESP_OK` does not say what follows. `ESP_ERR_INVALID_STATE` before the start or when
+initialization has failed, `ESP_ERR_TIMEOUT` if the request queue is full. Both drop the
+clients of the network in use at once, so a reply to one of them may not arrive.
 
 Errors are logged with the step that failed and never abort. A failure to
 initialize (network stack, interfaces, Wi-Fi driver or own credentials) is final:
@@ -99,11 +104,12 @@ safe from any task. They return `ESP_ERR_INVALID_ARG` for NULL or zero size and
 
 ## Tests
 
-The policy, password and QR texts are host tested (`tests/host`). The driver
-code needs hardware. Checks to do there:
+The policy, password and QR texts are host tested (`tests/host`), and the network task
+runs there against a fake Wi-Fi driver. The real driver needs hardware. Checks to do there:
 
 - With a saved network in reach, out of reach and absent, confirm the states.
 - Switch the access point off and on within and beyond 30 s.
+- From the saved network, change to the own one, then retry.
 - From the own network, retry with the saved network in reach.
 - Join the own network with the shown password and open the page address.
 - Join a WPA-only access point.

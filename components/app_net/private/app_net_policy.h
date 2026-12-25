@@ -20,6 +20,7 @@ typedef enum {
     NET_EV_LOST,            /* Disconnected, a join failed or the address was lost. */
     NET_EV_TICK,            /* Time passed. */
     NET_EV_RETRY,           /* app_net_retry(). */
+    NET_EV_USE_OWN,         /* app_net_use_own(). */
     NET_EV_JOIN_FAILED,     /* NET_DO_JOIN could not be carried out. */
     NET_EV_OWN_FAILED,      /* NET_DO_START_OWN could not be carried out. */
     NET_EV_INIT_FAILED,     /* Wi-Fi could not be initialized. */
@@ -37,6 +38,7 @@ typedef struct {
     /* End of the join (JOINING, RETRYING) or next own-network try (FAILED). */
     int64_t deadline_ms;
     bool has_saved;
+    bool own_chosen;        /* The user left the saved network; until the next join. */
     bool final;             /* FAILED for good: initialization failed. */
 } app_net_policy_t;
 

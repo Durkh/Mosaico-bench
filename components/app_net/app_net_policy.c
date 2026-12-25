@@ -15,6 +15,7 @@ static app_net_action_t join(app_net_policy_t *policy, app_net_state_t state,
 {
     policy->state = state;
     policy->deadline_ms = deadline_ms;
+    policy->own_chosen = false;
     return NET_DO_JOIN;
 }
 
@@ -62,6 +63,12 @@ app_net_action_t app_net_policy_step(app_net_policy_t *policy, app_net_event_t e
             return join(policy, APP_NET_JOINING, now_ms + APP_NET_JOIN_TIMEOUT_MS);
         }
         if (state == APP_NET_FAILED) {
+            return start_own(policy);
+        }
+        break;
+    case NET_EV_USE_OWN:
+        if (joining || state == APP_NET_JOINED) {
+            policy->own_chosen = true;
             return start_own(policy);
         }
         break;

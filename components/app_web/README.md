@@ -104,7 +104,7 @@ u8 flags, u64le next, i64le time_us, payload`. The values are those of
 | --- | --- | --- |
 | HTTP server | All requests and incoming frames, opening and closing viewers | 5 |
 | `web_viewer`, 4 | Everything sent to one viewer | 4 |
-| `web_worker` | `app_uart_apply()` and `app_uart_send_break()`, which wait up to 2 s | 4 |
+| `web_worker` | `app_uart_apply()` and `app_uart_send_break()`, which can take a little over 3 s | 4 |
 | `web_download` | One download | 3 |
 
 A viewer sends its replies, a due status and as many entries as fit in one batch

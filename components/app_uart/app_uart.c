@@ -9,6 +9,7 @@
 #include "app_uart_events.h"
 #include "driver/gpio.h"
 #include "driver/uart.h"
+#include "esp_intr_alloc.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -24,14 +25,18 @@
 #define UART_RX_GPIO        11 /* H1 pin 6 */
 #define RX_BUFFER_SIZE      (32 * 1024)
 #define TX_BUFFER_SIZE      (4 * 1024)
-#define EVENT_QUEUE_LENGTH  64
+/* Bytes in the 128-byte hardware FIFO that raise the interrupt. The driver's default of
+ * 120 leaves 87 us at 921600 baud until the FIFO overflows, which Wi-Fi on the same core
+ * can take. This leaves 0.7 ms, for about twice as many interrupts and events. */
+#define RX_FULL_THRESHOLD   64
+#define EVENT_QUEUE_LENGTH  128 /* 8 KiB of data at one event per threshold. */
 #define RX_TASK_STACK_SIZE  4096
 #define RX_TASK_PRIORITY    18
 #define RX_IDLE_POLL_MS     100
 #define RX_CHUNK_SIZE       APP_RECORD_MAX_PAYLOAD
 #define SEND_LOCK_MS        20
 #define CONTROL_LOCK_MS     2000 /* Outlasts a break in progress. */
-#define BREAK_DRAIN_MS      1000
+#define TX_DRAIN_MS         1000
 #define BREAK_MS            250
 #define EVENT_TEXT_SIZE     64
 /* uart_write_bytes() blocks or spins unless the whole request fits at once. The
@@ -359,6 +364,10 @@ static esp_err_t configure_port(const app_uart_settings_t *settings)
         /* Not among the driver's defaults; without it a wrong baud rate is silent. */
         err = uart_enable_intr_mask(UART_PORT, UART_INTR_FRAM_ERR);
     }
+    if (err == ESP_OK) {
+        /* Only uart_driver_install() sets the default, so this lasts. */
+        err = uart_set_rx_full_threshold(UART_PORT, RX_FULL_THRESHOLD);
+    }
     return err;
 }
 
@@ -382,7 +391,8 @@ esp_err_t app_uart_start(app_record_handle_t record)
     }
     const app_uart_settings_t settings = load_settings();
     esp_err_t err = uart_driver_install(UART_PORT, RX_BUFFER_SIZE, TX_BUFFER_SIZE,
-                                        EVENT_QUEUE_LENGTH, &uart->events, 0);
+                                        EVENT_QUEUE_LENGTH, &uart->events,
+                                        ESP_INTR_FLAG_IRAM); /* CONFIG_UART_ISR_IN_IRAM */
     if (err != ESP_OK) {
         goto delete_lock;
     }
@@ -455,11 +465,12 @@ esp_err_t app_uart_send(const uint8_t *data, size_t len)
     return err;
 }
 
-/* Waits until both the TX ring and the transmitter are empty, so that nothing
- * goes out inverted. The caller holds tx_lock. */
+/* Waits until both the TX ring and the transmitter are empty, for TX_DRAIN_MS at most.
+ * The caller holds tx_lock. Reception goes on: the receive task takes no lock that is
+ * held here. */
 static esp_err_t wait_tx_empty(const app_uart_t *uart)
 {
-    const TickType_t limit = pdMS_TO_TICKS(BREAK_DRAIN_MS);
+    const TickType_t limit = pdMS_TO_TICKS(TX_DRAIN_MS);
     const TickType_t start = xTaskGetTickCount();
     while (true) {
         size_t free_size = 0;
@@ -485,7 +496,7 @@ static esp_err_t send_break_when_idle(const app_uart_t *uart)
 {
     const esp_err_t drained = wait_tx_empty(uart);
     if (drained != ESP_OK) {
-        return drained;
+        return drained; /* What is left would go out inverted. */
     }
     const esp_err_t inverted = uart_set_line_inverse(UART_PORT, UART_SIGNAL_TXD_INV);
     if (inverted == ESP_OK) {
@@ -513,7 +524,14 @@ esp_err_t app_uart_send_break(void)
 /* Applies, publishes, saves and records valid settings. The caller holds tx_lock. */
 static esp_err_t change_settings(const app_uart_t *uart, const app_uart_settings_t *settings)
 {
-    esp_err_t err = set_line_format(settings);
+    /* Queued bytes were meant for the old settings. Those that do not leave in time go
+     * out with the new ones: at a rate that is far too low they would otherwise block
+     * the way out for minutes. */
+    esp_err_t err = wait_tx_empty(uart);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "settings change before all data was sent: %s", esp_err_to_name(err));
+    }
+    err = set_line_format(settings);
     if (err != ESP_OK) {
         const esp_err_t restored = set_line_format(&s_settings);
         if (restored != ESP_OK) {

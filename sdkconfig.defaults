@@ -68,6 +68,12 @@ CONFIG_LWIP_MAX_SOCKETS=16
 # to 2 s each when the default event loop is busy.
 # CONFIG_HTTPD_ENABLE_EVENTS is not set
 
+# At 921600 baud the serial receiver's FIFO lasts 1.4 ms. Keep its interrupt handler in
+# internal RAM, where neither a flash write nor a busy PSRAM can hold it up. This needs the
+# ring buffer functions for interrupts in internal RAM too, which is their default, and
+# places the driver's buffers there. app_uart asks for such an interrupt.
+CONFIG_UART_ISR_IN_IRAM=y
+
 # Lets `mosaico.py iris memory` show the least free stack of every task. Nothing is
 # sampled unless it is asked for.
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y

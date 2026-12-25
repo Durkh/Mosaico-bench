@@ -42,10 +42,24 @@ default and the counters zero.
 - `send_break` waits up to 1 s for all queued data to leave, holds TX low for 250 ms
   and restores it. `ESP_ERR_TIMEOUT` means no break was sent.
 - `apply` returns `ESP_ERR_INVALID_ARG` for values outside `app_uart_settings.h`
-  and changes nothing. Data still queued is sent with the new settings. A failed
-  save is logged; the settings still apply and the result is `ESP_OK`.
+  and changes nothing. It first waits up to 1 s for queued data to leave with the old
+  settings. After that it applies the new ones all the same, and what is left goes out with
+  them: at a rate that is far too low, waiting for the end would take minutes. That and a
+  failed save are logged; the result is `ESP_OK`.
 - `send_break` and `apply` wait up to 2 s for one another, then return
-  `ESP_ERR_TIMEOUT`.
+  `ESP_ERR_TIMEOUT`. With its own second of waiting and the save, `apply` can thus take
+  a little over 3 s. Meanwhile `send` returns `ESP_ERR_TIMEOUT`. Reception goes on.
+
+## Keeping up
+
+The FIFO holds 128 bytes, 1.4 ms at 921600 baud. The interrupt comes at 64 bytes, not at
+the driver's 120, so 0.7 ms are left to serve it instead of 87 us. The handler and the
+buffers it uses are in internal RAM: `CONFIG_UART_ISR_IN_IRAM`, which requires that
+`CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH` stays off. The threshold is set once after
+the driver is installed. No later call here changes it, and neither does the driver when it
+recovers from an overflow. Entries of the record are therefore often 64 bytes long.
+This costs 3.4 KiB of internal RAM for code and 0.5 KiB for the longer event queue. The
+driver's buffers, 32 KiB and 4 KiB, already came from internal RAM; now they must.
 
 ## What is recorded
 
@@ -89,8 +103,8 @@ as a line error.
 
 ## Tests
 
-Settings, error merging and the loss decisions are host tested (`tests/host`).
-The driver code needs hardware. Checks to do there:
+Settings, error merging and the loss decisions are host tested (`tests/host`), as are
+starting and changing settings, against a fake driver. The rest needs hardware. Checks to do there:
 
 - After an overflow, stop the sender and confirm that the last bytes still appear.
 - With a mismatched baud rate, confirm that line errors appear.

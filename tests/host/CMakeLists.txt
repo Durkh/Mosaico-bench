@@ -15,7 +15,8 @@ function(add_component_test name component)
     target_include_directories(test_${name} PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}"
         "${CMAKE_CURRENT_LIST_DIR}/shim"
-        "${COMPONENTS_DIR}/${component}/include")
+        "${COMPONENTS_DIR}/${component}/include"
+        "${COMPONENTS_DIR}/${component}/private")
     target_compile_options(test_${name} PRIVATE
         -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all)
     target_link_options(test_${name} PRIVATE -fsanitize=address,undefined)
@@ -24,3 +25,5 @@ endfunction()
 
 add_component_test(record app_record app_record.c)
 add_component_test(text app_text app_text.c)
+add_component_test(uart_settings app_uart app_uart_settings.c)
+add_component_test(uart_events app_uart app_uart_events.c)

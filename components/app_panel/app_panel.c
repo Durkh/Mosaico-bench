@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "app_panel_qr.h"
 #include "app_text.h"
 #define GSP_BUNDLE_ENABLE_RAW_IDS 1 /* The tables below address elements by bind. */
 #include "bundle_gsp.h"
@@ -30,10 +31,7 @@
 #define TEXT_SIZE  64
 #define BLOCK_CHAR "\xe2\x96\x88" /* U+2588, the cursor. */
 
-#define QR_PIXELS      259 /* Side of the image in the scene. */
-#define QR_MARGIN      4   /* Modules. */
-#define QR_MAX_MODULES 57  /* Version 10: over 200 characters, 3 pixels per module. */
-#define QR_TEXT_SIZE   256
+#define QR_TEXT_SIZE 256
 
 #define KEY_ENTER  0x0D
 #define KEY_CTRL_C 0x03
@@ -169,7 +167,9 @@ typedef struct {
 
 typedef struct {
     const char *text; /* A literal, or NULL. */
+    const char *next; /* Shown after a loss alert, which it must not replace. */
     uint8_t ticks;
+    bool loss;        /* Tells that output is missing. */
 } alert_t;
 
 typedef enum {
@@ -206,11 +206,21 @@ struct app_panel {
 
     app_net_state_t net_state;
     bool page_step;                 /* Own network: showing step 2. */
-    char qr_wanted[QR_TEXT_SIZE];   /* May hold a password, like texts and status. */
-    char qr_text[QR_TEXT_SIZE];     /* What qr_state is about. */
+    char qr_wanted[QR_TEXT_SIZE];   /* May hold a password; empty while no code is wanted. */
+    char qr_text[QR_TEXT_SIZE];     /* What qr_state is about; empty for the blank image. */
+    bool gsp_has_code;              /* GSP may still hold an image that is not blank. */
     atomic_int qr_state;            /* qr_state_t; completion may come from another task. */
-    uint8_t modules[QR_MAX_MODULES * QR_MAX_MODULES];
+    uint8_t modules[APP_PANEL_QR_MAX_MODULES * APP_PANEL_QR_MAX_MODULES];
 };
+
+/* Volatile, so that clearing memory that is not read again is not left out. */
+static void wipe(void *data, size_t len)
+{
+    volatile uint8_t *bytes = data;
+    while (len-- > 0) {
+        *bytes++ = 0;
+    }
+}
 
 /* ---- Showing: callers set what they want; sync_ui() sends the differences. ---- */
 
@@ -225,7 +235,7 @@ static void want_text(struct app_panel *panel, text_id_t id, const char *text)
             out[len++] = byte >= 0x20 && byte <= 0x7E ? (char)byte : '?';
         }
     }
-    out[len] = '\0';
+    memset(out + len, 0, TEXT_SIZE - len); /* Leaves nothing of a longer password. */
 }
 
 /* A failed update, such as a full command queue, is repeated on the next tick. */
@@ -252,14 +262,41 @@ static void sync_ui(struct app_panel *panel)
 
 static void raise_alert(alert_t *alert, const char *text)
 {
+    if (alert->text && alert->loss) {
+        alert->next = text;
+        return;
+    }
     alert->text = text;
     alert->ticks = ALERT_TICKS;
+}
+
+static void raise_loss(alert_t *alert, const char *text)
+{
+    if (alert->text && !alert->loss) {
+        alert->next = alert->text;
+    }
+    alert->text = text;
+    alert->ticks = ALERT_TICKS;
+    alert->loss = true;
 }
 
 static void age_alert(alert_t *alert)
 {
     if (alert->ticks > 0 && --alert->ticks == 0) {
+        alert->text = alert->next;
+        alert->next = NULL;
+        alert->loss = false;
+        alert->ticks = alert->text ? ALERT_TICKS : 0;
+    }
+}
+
+/* Unlike a loss, a failed key press is no news when the view is opened again. */
+static void drop_key_alerts(alert_t *alert)
+{
+    alert->next = NULL;
+    if (!alert->loss) {
         alert->text = NULL;
+        alert->ticks = 0;
     }
 }
 
@@ -299,7 +336,7 @@ static void skip_if_far_behind(struct app_panel *panel)
             panel->cursor = mark;
             app_text_clear(panel->text); /* What it shows does not continue here. */
             app_text_notice(panel->text, "skipped to recent output");
-            raise_alert(&panel->output_alert, "Skipped to recent output");
+            raise_loss(&panel->output_alert, "Skipped to recent output");
             return;
         }
     }
@@ -313,7 +350,7 @@ static void show_entry(struct app_panel *panel)
     }
     if (entry->flags & APP_RECORD_FLAG_GAP) {
         app_text_notice(panel->text, "earlier output was dropped");
-        raise_alert(&panel->output_alert, "Earlier output was dropped");
+        raise_loss(&panel->output_alert, "Earlier output was dropped");
     }
     if (entry->kind == APP_RECORD_KIND_EVENT) {
         panel->payload[entry->len] = '\0';
@@ -487,8 +524,18 @@ static void want_net_details(struct app_panel *panel)
                           ? app_net_wifi_qr(net->ssid, net->password, panel->qr_wanted, QR_TEXT_SIZE)
                           : app_net_page_qr(net->ip, pin, panel->qr_wanted, QR_TEXT_SIZE);
     if (err != ESP_OK) {
-        panel->qr_wanted[0] = '\0';
+        wipe(panel->qr_wanted, sizeof(panel->qr_wanted));
     }
+}
+
+/* What lets someone in is held only while the connection view shows it. */
+static void forget_net_details(struct app_panel *panel)
+{
+    want_text(panel, TEXT_NET_VALUE_0, "");
+    want_text(panel, TEXT_NET_ADDRESS_LONG, "");
+    want_text(panel, TEXT_NET_PASSWORD, "");
+    want_text(panel, TEXT_NET_PIN, "");
+    wipe(panel->qr_wanted, sizeof(panel->qr_wanted));
 }
 
 static void want_net(struct app_panel *panel)
@@ -503,79 +550,16 @@ static void want_net(struct app_panel *panel)
     panel->wanted[MARK_NET_MESSAGE] = !usable;
     panel->wanted[MARK_NET_STEP] = state == APP_NET_OWN;
     panel->wanted[MARK_NET_RETRY] = state == APP_NET_OWN || state == APP_NET_FAILED;
-    if (usable) {
-        want_net_details(panel);
-    } else {
-        panel->qr_wanted[0] = '\0';
+    if (!usable) {
         want_net_message(panel);
     }
-}
-
-/* QOI stream of pure black and white pixels: runs, and steps of one that wrap
- * between 0 and 255 in all channels. The decoder starts from black. */
-typedef struct {
-    uint8_t *out;
-    size_t len;
-    uint8_t run;
-    bool black;
-} qoi_writer_t;
-
-#define QOI_HEADER_SIZE 14
-#define QOI_END_SIZE    8
-#define QOI_MAX_RUN     62
-#define QOI_RUN         0xC0
-#define QOI_TO_BLACK    0x7F
-#define QOI_TO_WHITE    0x55
-
-static void qoi_end_run(qoi_writer_t *writer)
-{
-    if (writer->run > 0) {
-        writer->out[writer->len++] = (uint8_t)(QOI_RUN | (writer->run - 1));
-        writer->run = 0;
+    if (usable && panel->view == VIEW_CONNECT) {
+        want_net_details(panel);
+    } else {
+        forget_net_details(panel);
     }
-}
-
-static void qoi_pixel(qoi_writer_t *writer, bool black)
-{
-    if (black != writer->black) {
-        qoi_end_run(writer);
-        writer->out[writer->len++] = black ? QOI_TO_BLACK : QOI_TO_WHITE;
-        writer->black = black;
-    } else if (++writer->run == QOI_MAX_RUN) {
-        qoi_end_run(writer);
-    }
-}
-
-/* Largest result of qoi_encode_qr(): per line, every module may change color
- * (one byte) and start a run (another), and long runs are split. */
-static size_t qoi_size_bound(int size)
-{
-    return QOI_HEADER_SIZE + QOI_END_SIZE +
-           QR_PIXELS * (2 * ((size_t)size + 2) + QR_PIXELS / QOI_MAX_RUN + 1);
-}
-
-/* Draws the modules as large as whole pixels allow, centered on white. */
-static size_t qoi_encode_qr(const uint8_t *modules, int size, uint8_t *out)
-{
-    static const uint8_t header[QOI_HEADER_SIZE] = {
-        'q', 'o', 'i', 'f', 0, 0, QR_PIXELS >> 8, QR_PIXELS & 0xFF,
-        0, 0, QR_PIXELS >> 8, QR_PIXELS & 0xFF, 3, 0
-    };
-    static const uint8_t end[QOI_END_SIZE] = { 0, 0, 0, 0, 0, 0, 0, 1 };
-    const int scale = QR_PIXELS / (size + 2 * QR_MARGIN);
-    const int first = (QR_PIXELS - size * scale) / 2;
-    const int last = first + size * scale;
-    qoi_writer_t writer = { .out = out, .len = sizeof(header), .black = true };
-    memcpy(out, header, sizeof(header));
-    for (int y = 0; y < QR_PIXELS; y++) {
-        const uint8_t *line = y >= first && y < last ? modules + (y - first) / scale * size : NULL;
-        for (int x = 0; x < QR_PIXELS; x++) {
-            qoi_pixel(&writer, line && x >= first && x < last && line[(x - first) / scale]);
-        }
-    }
-    qoi_end_run(&writer);
-    memcpy(out + writer.len, end, sizeof(end));
-    return writer.len + sizeof(end);
+    wipe(&panel->status.net, sizeof(panel->status.net));
+    panel->status.pin = NULL;
 }
 
 static void qr_completed(esp_gsp_handle_t ui, uint16_t bind, gsp_err_t status, void *ctx)
@@ -586,51 +570,99 @@ static void qr_completed(esp_gsp_handle_t ui, uint16_t bind, gsp_err_t status, v
     atomic_store(&panel->qr_state, status == GSP_OK ? QR_READY : QR_FAILED);
 }
 
-/* Returns the state after trying to hand the image for qr_text to GSP. */
-static qr_state_t submit_qr(struct app_panel *panel)
+/* An encoded image. It is as secret as the code it shows. */
+typedef struct {
+    size_t size; /* Of the whole allocation. */
+    uint8_t data[];
+} image_t;
+
+/* May run on another task. */
+static void release_image(void *ctx)
 {
-    int size = 0;
-    if (panel->ports.qr(panel->ports.ctx, panel->qr_text, panel->modules,
-                        sizeof(panel->modules), &size) != ESP_OK ||
-            size <= 0 || size > QR_MAX_MODULES) {
-        return QR_FAILED;
-    }
-    uint8_t *image = malloc(qoi_size_bound(size));
+    image_t *image = ctx;
+    wipe(image, image->size);
+    free(image);
+}
+
+/* Hands the image of the code in modules to GSP, or the blank one for size 0.
+ * Returns the resulting state. */
+static qr_state_t submit_image(struct app_panel *panel, int size)
+{
+    const size_t image_size = sizeof(image_t) + app_panel_qr_bound(size);
+    image_t *image = malloc(image_size);
     if (!image) {
         return QR_FAILED;
     }
-    const size_t len = qoi_encode_qr(panel->modules, size, image);
+    image->size = image_size;
+    const size_t len = app_panel_qr_encode(size > 0 ? panel->modules : NULL, size, image->data);
     const esp_gsp_image_options_t options = {
-        .ownership = ESP_GSP_IMAGE_TAKE, /* Freed by GSP once accepted. */
+        .ownership = ESP_GSP_IMAGE_TAKE, /* Released by GSP once accepted. */
+        .on_release = release_image,
+        .release_ctx = image,
         .on_complete = qr_completed,
         .complete_ctx = panel,
     };
     atomic_store(&panel->qr_state, QR_BUSY); /* Completion may come before the call returns. */
-    const esp_gsp_err_t err = esp_gsp_set_image_ex(panel->ui, GSP_PANEL_BIND_QR, image, len,
+    const esp_gsp_err_t err = esp_gsp_set_image_ex(panel->ui, GSP_PANEL_BIND_QR, image->data, len,
                               &options);
     if (err == ESP_GSP_OK) {
         return atomic_load(&panel->qr_state);
     }
-    free(image);
+    release_image(image);
     return err == ESP_GSP_ERR_TIMEOUT ? QR_IDLE : QR_FAILED; /* Queue full: try again. */
+}
+
+static qr_state_t submit_code(struct app_panel *panel)
+{
+    int size = 0;
+    qr_state_t state = QR_FAILED;
+    if (panel->ports.qr(panel->ports.ctx, panel->qr_text, panel->modules,
+                        sizeof(panel->modules), &size) == ESP_OK &&
+            size > 0 && size <= APP_PANEL_QR_MAX_MODULES) {
+        state = submit_image(panel, size);
+        panel->gsp_has_code = true;
+    }
+    wipe(panel->modules, sizeof(panel->modules));
+    return state;
+}
+
+/* With no code wanted and no image being decoded: forgets the code here, and has
+ * GSP replace its image. A failed replacement is repeated with the next status. */
+static qr_state_t forget_code(struct app_panel *panel, qr_state_t state)
+{
+    if (panel->qr_text[0] != '\0') {
+        wipe(panel->qr_text, sizeof(panel->qr_text));
+        state = QR_IDLE;
+    } else if (state == QR_READY) {
+        panel->gsp_has_code = false;
+        state = QR_IDLE;
+    }
+    if (panel->gsp_has_code && (state == QR_IDLE || panel->status_ticks == STATUS_TICKS)) {
+        state = submit_image(panel, 0);
+    }
+    return state;
 }
 
 /* One image at a time; a code is visible only while its text is the wanted one. */
 static void update_qr(struct app_panel *panel)
 {
     qr_state_t state = atomic_load(&panel->qr_state);
-    const bool wanted = panel->view == VIEW_CONNECT && panel->qr_wanted[0] != '\0';
-    if (wanted && state != QR_BUSY &&
-            (state == QR_IDLE || strcmp(panel->qr_text, panel->qr_wanted) != 0)) {
-        memcpy(panel->qr_text, panel->qr_wanted, sizeof(panel->qr_text));
-        state = submit_qr(panel);
-        if (state != QR_BUSY && state != QR_READY) {
+    const bool wanted = panel->qr_wanted[0] != '\0';
+    if (state != QR_BUSY) {
+        if (!wanted) {
+            state = forget_code(panel, state);
+        } else if (state == QR_IDLE || strcmp(panel->qr_text, panel->qr_wanted) != 0) {
+            memcpy(panel->qr_text, panel->qr_wanted, sizeof(panel->qr_text));
+            state = submit_code(panel);
+        }
+        /* In the other states the completion sets it, perhaps at this moment. */
+        if (state == QR_IDLE || state == QR_FAILED) {
             atomic_store(&panel->qr_state, state);
         }
     }
     const bool current = strcmp(panel->qr_text, panel->qr_wanted) == 0;
     panel->wanted[MARK_QR_BOX] = wanted && current && state == QR_READY;
-    want_text(panel, TEXT_QR_NOTE, panel->qr_wanted[0] == '\0' || (current && state == QR_FAILED)
+    want_text(panel, TEXT_QR_NOTE, !wanted || (current && state == QR_FAILED)
               ? "No code: type the details" : "Drawing the code");
 }
 
@@ -684,7 +716,9 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
     if (!panel->paused) {
         read_record(panel);
     }
-    age_alert(&panel->output_alert);
+    if (panel->view == VIEW_OUTPUT) {
+        age_alert(&panel->output_alert); /* Elsewhere it waits to be seen. */
+    }
     age_alert(&panel->serial_alert);
     if (panel->request_ticks > 0) {
         panel->request_ticks--;
@@ -734,10 +768,10 @@ static void change_setting(struct app_panel *panel, gsp_panel_action_t action, u
 static void show_view(struct app_panel *panel, view_t view)
 {
     panel->view = view;
-    /* Coming back to the view gives a code that could not be drawn another try. */
-    if (atomic_load(&panel->qr_state) == QR_FAILED) {
-        atomic_store(&panel->qr_state, QR_IDLE);
+    if (view != VIEW_OUTPUT) {
+        drop_key_alerts(&panel->output_alert);
     }
+    refresh_status(panel); /* The connection details are fetched and forgotten here. */
 }
 
 static void handle_event(esp_gsp_handle_t ui, const esp_gsp_event_t *event, void *ctx)
@@ -787,15 +821,6 @@ static void handle_event(esp_gsp_handle_t ui, const esp_gsp_event_t *event, void
         break;
     }
     update_ui(panel);
-}
-
-/* Volatile, so that clearing memory that is about to be freed is not left out. */
-static void wipe(void *data, size_t len)
-{
-    volatile uint8_t *bytes = data;
-    while (len-- > 0) {
-        *bytes++ = 0;
-    }
 }
 
 static void free_panel(struct app_panel *panel)
@@ -858,15 +883,22 @@ esp_gsp_err_t app_panel_destroy(app_panel_handle_t *handle)
     if (!panel) {
         return ESP_GSP_OK;
     }
-    if (atomic_load(&panel->qr_state) == QR_BUSY) {
-        return ESP_GSP_ERR_INVALID_STATE; /* GSP will still call qr_completed(). */
-    }
+    /* Each step can be repeated by a later call. */
     esp_gsp_err_t err = esp_gsp_on_event(panel->ui, NULL, NULL);
     if (err == ESP_GSP_OK && panel->timer) {
         err = esp_gsp_timer_delete(panel->ui, panel->timer);
+        if (err == ESP_GSP_OK) {
+            panel->timer = NULL;
+        }
+    }
+    if (err == ESP_GSP_OK) {
+        err = esp_gsp_flush(panel->ui, FLUSH_TIMEOUT_MS); /* Waits for running callbacks. */
     }
     if (err != ESP_GSP_OK) {
         return err;
+    }
+    if (atomic_load(&panel->qr_state) == QR_BUSY) {
+        return ESP_GSP_ERR_INVALID_STATE; /* GSP will still call qr_completed(). */
     }
     free_panel(panel);
     *handle = NULL;

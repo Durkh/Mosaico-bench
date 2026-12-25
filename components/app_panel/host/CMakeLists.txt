@@ -23,6 +23,7 @@ add_subdirectory("${ESP_GSP_COMPONENT_DIR}/tools/sim_bridge" sim_bridge)
 gsp_add_backend(panel_backend
     SOURCES
         ../app_panel.c
+        ../app_panel_qr.c
         platform_pc.c
         "${COMPONENTS_DIR}/app_net/app_net_qr.c"
         "${COMPONENTS_DIR}/app_record/app_record.c"
@@ -31,6 +32,7 @@ gsp_add_backend(panel_backend
         "${MANAGED_DIR}/espressif__qrcode/qrcodegen.c"
     INCLUDE_DIRECTORIES
         ../include
+        ../private
         "${COMPONENTS_DIR}/app_net/include"
         "${COMPONENTS_DIR}/app_record/include"
         "${COMPONENTS_DIR}/app_text/include"

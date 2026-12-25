@@ -30,11 +30,25 @@ ports. Call `create` from the startup task; the first tick, 50 ms later, fills t
 screen. `create` returns `ESP_GSP_ERR_INVALID_ARG`, `ESP_GSP_ERR_NO_MEM` or a GSP
 registration error, and leaves `*out` NULL.
 
-Call `destroy` only when the UI loop no longer dispatches callbacks, and never from a
-callback. It returns `ESP_GSP_ERR_INVALID_STATE` while GSP is still decoding a QR
-image; the handle stays valid, so try again. The device keeps the panel until
-reboot. Passwords and the PIN are held while shown; memory is cleared before it is
-freed.
+Call `destroy` from an application task while GSP still runs, never from a GSP callback.
+It detaches the event callback and the timer, waits for running callbacks with
+`esp_gsp_flush()`, and then frees the panel. On an error the handle stays valid but the
+screen no longer updates: call it again. `ESP_GSP_ERR_INVALID_STATE` can mean that GSP is
+still decoding a QR image; other errors come from GSP. `destroy` does not empty the
+labels in the scene. The device keeps the panel until reboot.
+
+## Credentials
+
+The panel holds the network password, the PIN, the address and the QR code only while the
+connection view shows them. When their network goes down or another view is opened, it
+overwrites its copies, empties the labels and gives GSP a white image instead of the
+code. If a code is still being decoded, the white image follows once that has ended.
+Encoded images are overwritten before they are freed. What remains:
+
+- The panel cannot overwrite memory inside GSP, such as queued label texts, decoded
+  pixels that were freed, or its image cache if one is configured.
+- The network's name may stay in a hidden label.
+- The owner's `status` and `qr` ports are responsible for their own copies.
 
 An update that GSP refuses, for example because its queue is full, is repeated on the
 next tick.
@@ -68,7 +82,9 @@ the base of the next one, so quick presses do not undo each other.
   one and shows `skipped to recent output`. Entries can only be read from positions
   seen before, so the panel remembers a few of the newest ones, also while paused.
 - Fast output pushes notices off the screen, so both messages, like `Busy: not
-  sent`, also take the place of the line below the title for 2 s.
+  sent`, also take the place of the line below the title for 2 s. That time counts only
+  while the output view is open. `Busy: not sent` waits for a loss message to end, and is
+  dropped when another view is opened.
 - `data lost N times` counts occurrences: the hardware does not count bytes.
 - The RX dot is lit if bytes arrived since the previous status, also while other
   views are open.

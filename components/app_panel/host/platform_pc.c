@@ -276,7 +276,8 @@ void gsp_bridge_app_deinit(esp_gsp_handle_t ui)
     }
     const esp_gsp_err_t err = app_panel_destroy(&device.panel);
     if (err != ESP_GSP_OK) {
-        fprintf(stderr, "panel_backend: cleanup failed (%d)\n", err);
+        /* Without its connection GSP cannot flush. The process ends now anyway. */
+        fprintf(stderr, "panel_backend: panel not freed, GSP is gone (%d)\n", err);
         return;
     }
     app_record_destroy(&device.record);

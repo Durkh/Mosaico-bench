@@ -100,6 +100,17 @@ static void test_escape_sequences(void)
     CHECK_FEED("\x1b[\xc3\xa9x", "?x", "", "");
 }
 
+static void test_string_sequences(void)
+{
+    /* CAN and SUB are part of an OSC, unlike in other sequences. */
+    CHECK_FEED("\x1b]0;t\x18t\x1at\x07ok", "ok", "", "");
+    CHECK_FEED("\x1b[3\x1aok", "ok", "", "");
+    /* DCS, APC and PM lose their introducer and terminator only. */
+    CHECK_FEED("\x1bPq\x1b\\ok", "qok", "", "");
+    CHECK_FEED("\x1b_a\x1b\\ok", "aok", "", "");
+    CHECK_FEED("\x1b^p\x1b\\ok", "pok", "", "");
+}
+
 static void test_erase_to_end_of_line(void)
 {
     CHECK_FEED("abc\b\x1b[K", "ab", "", ""); /* What a shell sends to delete a character. */
@@ -243,12 +254,73 @@ static void test_invalid_arguments(void)
     app_text_destroy(NULL);
 }
 
+/* A fixed sequence of bytes, half of them ones that the parser treats specially. */
+static uint8_t next_byte(uint32_t *state)
+{
+    static const uint8_t special[] = "\x1b[];0Kmt\r\n\b\t\x07\x18\x1a\\\xc3\xe2\xf0\xa9";
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    const uint8_t value = (uint8_t)(*state >> 8);
+    return *state & 1u ? special[value % (sizeof(special) - 1)] : value;
+}
+
+static void check_sound(app_text_handle_t view, uint16_t cols, uint16_t rows)
+{
+    for (uint16_t row = 0; row < rows; row++) {
+        const char *text = app_text_row(view, row);
+        const size_t len = strnlen(text, cols + 1u);
+        CHECK(len <= cols);
+        for (size_t i = 0; i < len; i++) {
+            CHECK(text[i] >= 0x20 && text[i] <= 0x7e);
+        }
+    }
+    uint16_t row;
+    uint16_t col;
+    app_text_cursor(view, &row, &col);
+    CHECK(row < rows && col <= cols);
+}
+
+static void test_random_bytes(void)
+{
+    static const uint16_t sizes[][2] = { { COLS, ROWS }, { 41, 14 }, { 1, 1 } };
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        const uint16_t cols = sizes[i][0];
+        const uint16_t rows = sizes[i][1];
+        app_text_handle_t whole = NULL;
+        app_text_handle_t bytewise = NULL;
+        CHECK(app_text_create(cols, rows, &whole) == ESP_OK);
+        CHECK(app_text_create(cols, rows, &bytewise) == ESP_OK);
+        uint32_t state = 0x2545f491u + (uint32_t)i;
+        for (int round = 0; round < 4000; round++) {
+            char data[61];
+            const size_t len = next_byte(&state) % sizeof(data);
+            for (size_t j = 0; j < len; j++) {
+                data[j] = (char)next_byte(&state);
+            }
+            feed(whole, data, len);
+            feed_bytewise(bytewise, data, len);
+            if (round % 100 == 99) {
+                app_text_notice(whole, "gap");
+                app_text_notice(bytewise, "gap");
+            }
+            check_sound(whole, cols, rows);
+            for (uint16_t row = 0; row < rows; row++) {
+                CHECK(strcmp(app_text_row(whole, row), app_text_row(bytewise, row)) == 0);
+            }
+        }
+        app_text_destroy(&whole);
+        app_text_destroy(&bytewise);
+    }
+}
+
 int main(void)
 {
     RUN_TEST(test_lines);
     RUN_TEST(test_wrap);
     RUN_TEST(test_cursor_controls);
     RUN_TEST(test_escape_sequences);
+    RUN_TEST(test_string_sequences);
     RUN_TEST(test_erase_to_end_of_line);
     RUN_TEST(test_osc_limit);
     RUN_TEST(test_non_ascii_and_controls);
@@ -257,5 +329,6 @@ int main(void)
     RUN_TEST(test_cursor_position);
     RUN_TEST(test_clear);
     RUN_TEST(test_invalid_arguments);
+    RUN_TEST(test_random_bytes);
     return 0;
 }

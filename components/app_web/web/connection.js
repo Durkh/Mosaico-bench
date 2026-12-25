@@ -28,10 +28,12 @@ export class Connection {
   #heard = false;     /* Any sign of life since the last silence check. */
   #boot = "";
   #cursor = 0;
+  #unreadable = false; /* The last connection ended with a malformed message. */
   #head = 0;          /* Where the record ended when this connection was opened. */
 
   /* onEntry(entry, live): live is false for output from before this connection was
-   * opened. onMessage gets every text message; "hello" has "restarted" added. */
+   * opened. onMessage gets every text message; "hello" has "restarted" added, and
+   * the error "bad_data" comes from here, for a message that cannot be read. */
   constructor({ WebSocketImpl, fetchImpl, setTimeoutImpl, onEntry, onMessage, onState, url = "/ws" }) {
     this.#WebSocketImpl = WebSocketImpl;
     this.#fetch = fetchImpl;
@@ -158,15 +160,30 @@ export class Connection {
 
   #receive(data) {
     this.#heard = true;
-    if (typeof data !== "string") {
-      const entry = decodeEntry(data);
-      this.#cursor = entry.next;
-      this.#onEntry(entry, entry.next > this.#head);
+    const binary = typeof data !== "string";
+    let message;
+    try {
+      message = binary ? decodeEntry(data) : JSON.parse(data);
+      if (message === null) throw new TypeError("not an object");
+    } catch {
+      this.#unreadable = true;
+      this.#onMessage({ t: "error", code: "bad_data" });
+      this.#lose();
       return;
     }
-    const message = JSON.parse(data);
+    if (binary) {
+      this.#takeEntry(message);
+      return;
+    }
     if (message.t === "hello") this.#welcome(message);
     this.#onMessage(message);
+  }
+
+  #takeEntry(entry) {
+    if (this.#unreadable) this.#failures = 0;
+    this.#unreadable = false;
+    this.#cursor = entry.next;
+    this.#onEntry(entry, entry.next > this.#head);
   }
 
   #welcome(message) {
@@ -174,7 +191,8 @@ export class Connection {
     this.#boot = message.boot;
     this.#head = message.head;
     if (!message.resumed) this.#cursor = 0;
-    this.#failures = 0;
+    /* The same malformed entry may come again, so then hello is not a success yet. */
+    if (!this.#unreadable) this.#failures = 0;
     this.#setState("open");
   }
 }

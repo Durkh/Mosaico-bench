@@ -7,8 +7,7 @@
 
 const MAX_WRITE = 64 * 1024; /* Bytes parsed at once; keeps the page responsive. */
 const SEQUENCE_WAIT_MS = 200;
-const CANCEL_SEQUENCE = "\x18";
-const ERASE_ALL = "\x1b[H\x1b[2J\x1b[3J";
+const CANCEL_SEQUENCE = Uint8Array.of(0x18); /* As bytes, it also ends an unfinished character. */
 
 const TEXT = 0;       /* Not inside an escape sequence. */
 const ESCAPE = 1;     /* After ESC. */
@@ -73,14 +72,17 @@ export class TerminalFeed {
     if (text) this.#add({ type: "echo", text });
   }
 
+  /* Empties the terminal and returns it to its initial state. That includes the
+   * screen of a full-screen program: it is not known whether that still runs, and its
+   * screen would hide the scrollback from everything that follows. */
   clear() {
     this.#add({ type: "clear" });
   }
 
-  /* Forgets everything, including output not written yet. */
-  reset() {
+  /* As clear(), but also forgets output not written yet. */
+  restart() {
     this.#jobs = [];
-    this.#add({ type: "reset" });
+    this.clear();
   }
 
   get #fullScreen() {
@@ -103,11 +105,7 @@ export class TerminalFeed {
       case "output": return this.#writeOutput(job);
       case "note": return this.#writeNote(job);
       case "echo": return this.#term.write(job.text, () => this.#done());
-      case "clear": return this.#erase(() => this.#term.write(CANCEL_SEQUENCE + ERASE_ALL, () => this.#done()));
-      default: return this.#erase(() => {
-        this.#term.reset();
-        this.#done();
-      });
+      default: return this.#resetTerminal();
     }
   }
 
@@ -210,11 +208,15 @@ export class TerminalFeed {
     }
   }
 
-  #erase(write) {
+  #resetTerminal() {
     this.#sequence = TEXT;
     this.#deferred = [];
     for (const decoration of [...this.#decorations]) decoration.dispose();
-    write();
+    /* reset() alone leaves an unfinished sequence, which would swallow what follows. */
+    this.#term.write(CANCEL_SEQUENCE, () => {
+      this.#term.reset();
+      this.#done();
+    });
   }
 }
 

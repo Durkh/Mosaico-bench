@@ -177,8 +177,11 @@ Plain ES modules in `web/`, with no build step besides compression.
 - **Answers to queries.** A target can ask the terminal for the cursor position and
   the like. The page answers only while it shows new output: an answer to a replayed
   query would be typed into whatever runs now. New is what lies beyond `head` of
-  `hello`, once xterm.js has parsed all of the history. With several viewers, only
-  the page that has the focus answers.
+  `hello`, once xterm.js has parsed all of the history, in key and line mode alike.
+  With several viewers, only the page that has the focus answers.
+- **Clearing** resets the terminal, including the modes a running program has set. A
+  full-screen program then has to redraw its screen.
+- **Links** in the output are shown but lead nowhere.
 - **Own lines** (events, dropped output, restarts) wait for the end of an escape
   sequence, and while a full-screen program runs appear as a message instead and in
   the terminal afterwards.

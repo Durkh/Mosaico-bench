@@ -3,7 +3,7 @@
  * another browser binary than the one Playwright has installed. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, test } from "node:test";
@@ -115,7 +115,7 @@ class Page {
       const { text, url } = params.entry;
       /* Chrome reports the refusals that a login consists of, and the lost
        * connections made here on purpose. */
-      const expected = /\/api\/(session|login)$/.test(url ?? "") || /ERR_CONNECTION|WebSocket connection to/.test(text);
+      const expected = /\/api\/download/.test(url ?? "") && /503/.test(text) || /\/api\/(session|login)$/.test(url ?? "") || /ERR_CONNECTION|WebSocket connection to/.test(text);
       if (!expected) this.problems.push(`${text} ${url ?? ""}`);
     }
   }
@@ -525,6 +525,99 @@ test("gaps, clearing and restarts are shown", async () => {
   finish();
 });
 
+test("clearing also ends the alternate screen, with what it hid", async () => {
+  await openPage({ prepare: (mock) => { mock.shell = false; } });
+  device.print("\r\nSECRET-OLD\r\n");
+  await page.shows("SECRET-OLD");
+  device.print("\x1b[?1049h\x1b[H\x1b[2JEDITOR");
+  await until("the editor", async () => (await page.screen()).trim() === "EDITOR");
+  await page.click("#clear");
+  await page.click('#confirm-clear [value="clear"]');
+  await page.shows("-- record cleared --");
+  /* The board was power-cycled, so nothing ends the alternate screen. */
+  for (let i = 0; i < 100; i++) device.print(`boot ${i}\r\n`);
+  await page.shows("boot 99");
+  /* One event moves a few lines, however large its delta is. */
+  await until("the first line", async () => {
+    await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 400, y: 400, deltaX: 0, deltaY: -120 });
+    return (await page.screen()).includes("boot 0\n");
+  });
+  await page.click("#latest");
+  device.print("\x1b[?1049l");
+  await pause(300);
+  assert.doesNotMatch(await page.screen(), /SECRET-OLD/);
+  finish();
+});
+
+test("an unfinished sequence does not swallow what follows a clear or a replay", async () => {
+  await openPage({ prepare: (mock) => { mock.shell = false; } });
+  await page.shows("Welcome to Buildroot");
+  await page.click("#settings");
+  device.print("\x1b]0;half");
+  await pause(200);
+  await page.click("#timestamps");
+  await page.shows("[    0.412345] U-Boot");
+  await page.click("#timestamps");
+  await until("no times", async () => {
+    const screen = await page.screen();
+    return screen.includes("U-Boot") && !screen.includes("0.412345");
+  });
+  device.clear();
+  device.print("after the clear");
+  await page.shows("after the clear");
+  finish();
+});
+
+test("links in the output lead nowhere", async () => {
+  await openPage({ prepare: (mock) => { mock.shell = false; } });
+  await page.run(`window.offers = []; for (const name of ["open", "confirm", "alert"]) window[name] = () => { offers.push(name); }`);
+  device.print("\x1b[H\x1b[2J\x1b]8;;https://example.com/\x07CLICK-ME\x1b]8;;\x07");
+  await page.shows("CLICK-ME");
+  const box = await page.run(`(({ x, y }) => ({ x: x + 20, y: y + 8 }))(document.querySelector(".xterm-rows > div").getBoundingClientRect())`);
+  await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...box });
+  await pause(300);
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await page.send("Input.dispatchMouseEvent", { type, ...box, button: "left", clickCount: 1 });
+  }
+  await pause(300);
+  assert.deepEqual(await page.run("offers"), []);
+  assert.equal(await page.run("location.href"), `${device.origin}/`);
+  finish();
+});
+
+test("line mode answers live queries, but not old ones", async () => {
+  await openPage({ prepare: (mock) => { mock.shell = false; } });
+  await page.click('[data-value="line"]');
+  device.print(QUERY);
+  await until("the last answer", () => received().includes("]11;rgb:"));
+  device.received.length = 0;
+  await page.send("Page.reload");
+  await pause(200);
+  await until("the page", async () => await page.run("document.readyState") === "complete" && await page.visible("#line-text"));
+  await page.shows("Welcome to Buildroot");
+  await pause(300);
+  assert.equal(received(), "");
+  device.print("\x1b[?1000h"); /* Mouse reports are input, not answers. */
+  await pause(200);
+  await page.click(".xterm-screen");
+  await page.type("not sent yet");
+  await pause(200);
+  assert.equal(received(), "");
+  assert.equal(await page.run(`document.querySelector("#line-text").value`), "not sent yet");
+  finish();
+});
+
+test("a malformed entry ends the connection, visibly", async () => {
+  await openPage({ prepare: (mock) => { mock.shell = false; } });
+  await page.shows("Welcome to Buildroot");
+  device.sendFrame(Buffer.from("0201", "hex"));
+  await page.notice(/^The Mosaico sent data this page cannot read\. Reconnecting\.$/);
+  await until("the connection", async () => await page.text("#link") === "Connected");
+  device.print("and on");
+  await page.shows("and on");
+  finish();
+});
+
 test("typing while disconnected is refused and never sent later", async () => {
   await openPage();
   await page.shows("Welcome to Buildroot\n#");
@@ -623,21 +716,33 @@ test("scrolling up pauses following until asked to go on", async () => {
   finish();
 });
 
-test("both downloads save a file, and a refusal is explained", async () => {
-  await openPage();
-  await page.run(`window.saved = [];
-    URL.createObjectURL = (blob) => { blob.text().then((text) => saved.push(text)); return "#"; };
-    HTMLAnchorElement.prototype.click = function () { saved.push(this.download); };`);
-  await page.click("#settings");
-  for (const [format, name] of [["raw", "mosaico-uart.bin"], ["text", "mosaico-uart.txt"]]) {
-    await page.click(`[data-download="${format}"]`);
-    await until(name, () => page.run(`saved.includes("${name}") && saved.some((text) => text.includes("Buildroot"))`));
-    await page.run("saved.length = 0");
+test("downloads save the recording, one at a time", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "mosaico-download-"));
+  try {
+    /* Every byte value, to notice any conversion on the way. */
+    await openPage({ prepare: (mock) => mock.print(Uint8Array.from({ length: 256 * 1024 }, (_, i) => i ^ (i >> 8))) });
+    await devtools.send("Browser.setDownloadBehavior",
+      { behavior: "allow", browserContextId: page.contextId, downloadPath: directory });
+    let release;
+    device.downloadGate = new Promise((resolve) => { release = resolve; });
+    await page.click("#settings");
+    await page.click('[data-download="raw"]');
+    await until("the first download", () => page.run(`document.querySelector('[data-download="raw"]').disabled`));
+    await page.click('[data-download="text"]');
+    await page.notice(/^Another download is running/);
+    release();
+    const file = (name) => readFile(join(directory, name)).catch(() => null);
+    const raw = await until("the raw file", async () => {
+      const data = await file("mosaico-uart.bin");
+      return data?.length === device.recordedBytes.length && data;
+    });
+    assert.ok(raw.equals(device.recordedBytes));
+    await page.click('[data-download="text"]');
+    await until("the text file", async () => (await file("mosaico-uart.txt"))?.includes("Welcome to Buildroot"));
+    finish();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
-  await page.run(`window.fetch = () => Promise.resolve(new Response("", { status: 503 }))`);
-  await page.click('[data-download="raw"]');
-  await page.notice(/Another download is running/);
-  finish();
 });
 
 test("the keyboard can leave the terminal and reach the settings", async () => {
@@ -721,6 +826,25 @@ test("phone: keys, sizes and the on-screen keyboard", async () => {
   await page.click("#settings");
   await pause(200);
   await page.screenshot("phone-settings-390x844.png");
+  await page.click("#close");
+  finish();
+});
+
+test("phone: notices stay visible with the settings and the keyboard open", async () => {
+  await openPage({ size: PHONE });
+  await until("the settings", async () => await page.text("#format") === "115200 8N1");
+  await page.click("#settings");
+  await page.send("Emulation.setDeviceMetricsOverride", { ...PHONE, height: 480 });
+  device.failCommands = true;
+  await page.click('[data-set="baud"][data-value="9600"]');
+  await page.notice(/could not be changed/);
+  const covered = await page.run(`(() => {
+    const { left, right, top, bottom } = document.querySelector("#notice").getBoundingClientRect();
+    return [[left + 12, top + 3], [right - 12, bottom - 3], [(left + right) / 2, (top + bottom) / 2]]
+      .filter(([x, y]) => document.elementFromPoint(x, y)?.id !== "notice").length;
+  })()`);
+  assert.equal(covered, 0);
+  await page.screenshot("phone-notice-390x480.png");
   await page.click("#close");
   finish();
 });

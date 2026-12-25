@@ -80,6 +80,7 @@ export class MockDevice {
   shell = true;           /* Echo and answer like a shell. */
   failCommands = false;   /* Refuse settings changes and breaks. */
   breaks = 0;
+  downloadGate = null;    /* A promise that a download waits for before it ends. */
   onOpen = null;          /* Called after a viewer was opened, before it gets anything. */
   entriesPerTurn = Infinity; /* Lower it to make a replay last. */
 
@@ -87,6 +88,7 @@ export class MockDevice {
   #sockets = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: MAX_TEXT });
   #viewers = new Set();
   #line = "";
+  #downloading = false;
 
   constructor() {
     this.#server = http.createServer((request, response) => {
@@ -118,6 +120,10 @@ export class MockDevice {
     return Buffer.concat(this.received);
   }
 
+  get recordedBytes() {
+    return Buffer.concat(this.#entries.filter(({ kind }) => kind === IN).map(({ data }) => data));
+  }
+
   get viewers() {
     return this.#viewers.size;
   }
@@ -147,6 +153,11 @@ export class MockDevice {
     this.#head++;
     this.#clearedAt = this.#head;
     this.event("record cleared");
+  }
+
+  /* Something every viewer gets as it is, whether it is valid or not. */
+  sendFrame(data) {
+    for (const viewer of this.#viewers) viewer.socket.send(data);
   }
 
   dropConnections() {
@@ -280,9 +291,13 @@ export class MockDevice {
     }).end(gzipSync(data));
   }
 
-  #download(format, response, respond) {
+  async #download(format, response, respond) {
     if (format !== "raw" && format !== "text") return respond(400);
+    if (this.#downloading) return respond(503);
+    this.#downloading = true;
+    response.once("close", () => { this.#downloading = false; });
     const parts = this.#entries.filter(({ kind }) => format === "text" || kind === IN).map(({ data }) => data);
+    await this.downloadGate;
     return response.writeHead(200, {
       "Content-Type": format === "text" ? "text/plain; charset=utf-8" : "application/octet-stream",
       "Content-Disposition": `attachment; filename="mosaico-uart.${format === "text" ? "txt" : "bin"}"`,

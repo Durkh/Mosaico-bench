@@ -90,6 +90,8 @@ const term = new Terminal({
   fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono"),
   fontSize: narrow.matches ? 12 : 14,
   lineHeight: 1.15,
+  logLevel: "off", /* It logs every malformed sequence, and a wrong baud rate makes many. */
+  linkHandler: { activate: () => {} }, /* The target must not send anyone to other sites. */
   cursorBlink: !matchMedia("(prefers-reduced-motion: reduce)").matches,
   minimumContrastRatio: 4.5, /* Dark blue on black is common in directory listings. */
   theme: {
@@ -195,6 +197,8 @@ function showError({ code, op }) {
   if (code === "full") {
     lostReason = `${MAX_VIEWERS} viewers are already connected. Trying again.`;
     $("lost").textContent = lostReason; /* Already shown if this was a retry. */
+  } else if (code === "bad_data") {
+    notify("The Mosaico sent data this page cannot read. Reconnecting.");
   } else if (code === "bad_settings" || op === "set") {
     endSettingsChange();
     notify("The serial settings could not be changed");
@@ -271,10 +275,14 @@ function sendAnswer(text) {
 }
 
 term.onData((data) => {
-  if (feed.isAnswer(data) || FOCUS_REPORTS.includes(data)) sendAnswer(data);
+  if (feed.isAnswer(data)) sendAnswer(data);
+  else if (prefs.mode === "line") return; /* Typed into the line field instead. */
+  else if (FOCUS_REPORTS.includes(data)) sendAnswer(data);
   else sendInput(encodeTyped(data, prefs.ending), echoText(data));
 });
-term.onBinary((data) => sendInput(Uint8Array.from(data, (char) => char.charCodeAt(0))));
+term.onBinary((data) => {
+  if (prefs.mode === "key") sendInput(Uint8Array.from(data, (char) => char.charCodeAt(0)));
+});
 
 for (const button of document.querySelectorAll("[data-key]")) {
   /* Keeps the focus, and with it the on-screen keyboard, where it is. */
@@ -384,7 +392,6 @@ function showPrefs() {
   $("echo").checked = prefs.echo;
   $("timestamps").checked = prefs.timestamps;
   $("line").hidden = prefs.mode !== "line";
-  term.options.disableStdin = prefs.mode === "line";
 }
 
 for (const button of document.querySelectorAll("[data-pref]")) {
@@ -402,7 +409,7 @@ $("timestamps").addEventListener("change", (event) => {
     return;
   }
   setPref("timestamps", event.target.checked);
-  feed.reset();
+  feed.restart();
   stamper = new Timestamper();
   connection.replay();
 });

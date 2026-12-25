@@ -248,3 +248,33 @@ test("replay reads everything up to the new head as history", async () => {
   device.socket().binary(entry(160));
   assert.deepEqual(device.entries.map(({ live }) => live), [true, false, false, true]);
 });
+
+test("a malformed entry counts as a lost connection, with a growing delay", async () => {
+  const device = await connected({ head: 100 });
+  device.socket().binary(entry(100));
+  const delays = [];
+  for (let i = 0; i < 3; i++) {
+    const broken = device.socket();
+    assert.doesNotThrow(() => broken.binary(new ArrayBuffer(3)));
+    assert.equal(device.states.at(-1), "lost");
+    assert.equal(broken.closed, true);
+    assert.deepEqual(device.messages.at(-1), { t: "error", code: "bad_data" });
+    delays.push(await device.retry());
+    device.socket().hello(BOOT_A, true, 200);
+    assert.deepEqual(JSON.parse(device.socket().sent[0]), { t: "open", boot: BOOT_A, cursor: 100 });
+  }
+  assert.deepEqual(delays, [500, 1000, 2000]);
+  device.socket().binary(entry(200));
+  device.socket().drop();
+  assert.equal(await device.retry(), 500, "good data starts over");
+});
+
+test("malformed text counts as a lost connection too", async () => {
+  const device = await connected();
+  device.socket().binary("{");
+  assert.equal(device.states.at(-1), "lost");
+  await device.retry();
+  device.socket().hello(BOOT_A, true);
+  device.socket().binary("null");
+  assert.equal(device.states.at(-1), "lost");
+});

@@ -261,6 +261,8 @@ dialog p.error { min-height: 1.45em; color: var(--warn); }
   .stage { padding: 6px 0 4px 8px; }
   .keys, .line { padding: 6px 8px; }
   .notices { left: 8px; right: 8px; }
+  /* Over the header, since the sheet can leave no room below it. */
+  body:has(#panel:not([hidden])) .notices { position: fixed; z-index: 40; top: calc(var(--app-top, 0px) + env(safe-area-inset-top) + 6px); }
   aside {
     position: absolute;
     z-index: 30;

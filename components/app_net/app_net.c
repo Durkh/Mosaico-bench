@@ -262,7 +262,10 @@ static bool init_network_stack(app_net_t *net)
 static bool init_wifi(app_net_t *net)
 {
     /* Larger than usual for a local; TASK_STACK_SIZE allows for it. */
-    const wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
+    wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
+    /* The driver would only keep copies of settings that app_net supplies at every
+     * start, and without a working NVS partition it would refuse to start at all. */
+    config.nvs_enable = false;
     return succeeded(esp_wifi_init(&config), "Wi-Fi init") &&
            succeeded(esp_wifi_set_storage(WIFI_STORAGE_RAM), "Wi-Fi storage") &&
            succeeded(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED,

@@ -9,7 +9,7 @@ Mbed TLS zeroization and NVS.
 ## Usage
 
 ```c
-ESP_ERROR_CHECK(nvs_flash_init());      /* required before app_net_start */
+(void)nvs_flash_init();                 /* before app_net_start; may fail, see below */
 ESP_ERROR_CHECK(app_net_start());
 
 app_net_info_t info;
@@ -79,7 +79,8 @@ initialize (network stack, interfaces, Wi-Fi driver or own credentials) is final
 above. Passwords are not logged by this component.
 
 Saved credentials are applied with `WIFI_STORAGE_RAM` and are not copied to
-another store.
+another store. The Wi-Fi driver's own use of NVS is off, so networking also works if
+`nvs_flash_init` failed: the own network then gets a new password at every start.
 
 ## Random numbers
 

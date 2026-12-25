@@ -238,6 +238,7 @@ void app_text_notice(app_text_handle_t text_view, const char *text)
     if (text_view == NULL || text == NULL) {
         return;
     }
+    text_view->state = STATE_TEXT; /* Entering any other state sets the fields it uses. */
     if (text_view->len > 0) {
         new_row(text_view);
     }

@@ -165,6 +165,21 @@ static void test_notice(void)
     app_text_destroy(&view);
 }
 
+/* A notice often reports lost data, so what follows is not the rest of a cut sequence. */
+static void test_notice_ends_sequences(void)
+{
+    static const char *const cut[] = { "\x1b", "\x1b[3", "\x1b]0;title", "\x1b]0;title\x1b", "\xe2\x82" };
+    for (size_t i = 0; i < sizeof(cut) / sizeof(cut[0]); i++) {
+        app_text_handle_t view = create_view();
+        feed(view, cut[i], strlen(cut[i]));
+        app_text_notice(view, "gap");
+        FEED(view, "2mok");
+        const uint16_t row = strcmp(app_text_row(view, 0), "-- gap --") == 0 ? 1 : 2;
+        CHECK(strcmp(app_text_row(view, row), "2mok") == 0);
+        app_text_destroy(&view);
+    }
+}
+
 static void test_clear(void)
 {
     app_text_handle_t view = create_view();
@@ -209,6 +224,7 @@ int main(void)
     RUN_TEST(test_osc_limit);
     RUN_TEST(test_non_ascii_and_controls);
     RUN_TEST(test_notice);
+    RUN_TEST(test_notice_ends_sequences);
     RUN_TEST(test_clear);
     RUN_TEST(test_invalid_arguments);
     return 0;

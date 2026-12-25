@@ -42,5 +42,7 @@ valid until the next `feed`, `notice`, `clear` or `destroy`.
 - Each non-ASCII UTF-8 character, or invalid byte, shows as `?`. Other control
   bytes are ignored.
 - `notice` writes `-- text --` on its own row, cut to `cols`, and later output
-  starts on the next row. Non-printable bytes in `text` show as `?`. It does not
-  reset the parser; `clear` empties the rows and resets everything.
+  starts on the next row. Non-printable bytes in `text` show as `?`. An unfinished
+  escape sequence or character ends there: what follows is read as plain text, so
+  data lost in the middle of a sequence does not hide later output.
+- `clear` empties the rows and resets everything.

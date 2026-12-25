@@ -5,6 +5,7 @@ build-*/
 cmake-build-*/
 managed_components/
 /dependencies.lock
+tests/web/node_modules/
 sdkconfig
 sdkconfig.old
 sdkconfig.backup

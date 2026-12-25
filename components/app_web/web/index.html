@@ -1,11 +1,187 @@
 <!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mosaico</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#000000">
+<title>Mosaico serial terminal</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="vendor/xterm.css">
+<link rel="stylesheet" href="app.css">
+<link rel="modulepreload" href="vendor/xterm.js">
+<script type="module" src="app.js"></script>
 </head>
 <body>
-<h1>Mosaico</h1>
+<h1 class="unseen">Mosaico serial terminal</h1>
+<noscript>This page needs JavaScript.</noscript>
+
+<header>
+  <div class="readout">
+    <p class="format" id="format">Serial port</p>
+    <p class="counts" id="counts">No data yet</p>
+  </div>
+  <p class="link" id="link" role="status" data-state="connecting">Connecting</p>
+  <p class="lamps" aria-hidden="true">
+    <span class="lamp rx" id="lamp-rx">RX</span>
+    <span class="lamp tx" id="lamp-tx">TX</span>
+  </p>
+  <div class="tools">
+    <div class="segments" role="group" aria-label="Typing">
+      <button type="button" data-pref="mode" data-value="key" title="Send each key as it is pressed">Key</button>
+      <button type="button" data-pref="mode" data-value="line" title="Edit a line, then send it with Enter">Line</button>
+    </div>
+    <button type="button" id="break" title="Hold the target's receive line low for 250 ms">Break</button>
+    <button type="button" id="clear">Clear</button>
+    <button type="button" id="settings" aria-expanded="false" aria-controls="panel">Settings</button>
+  </div>
+</header>
+
+<main>
+  <section class="stage" aria-label="Target output">
+    <div id="terminal"></div>
+    <div class="empty" id="empty" hidden>
+      <p>Nothing received from the target yet.</p>
+      <button type="button" id="show-wiring">Check the wiring</button>
+    </div>
+    <div class="notices">
+      <p class="notice" id="lost" hidden>Connection lost. Reconnecting; typing is not sent.</p>
+      <p class="notice" id="sending" hidden><span id="sending-text"></span>
+        <button type="button" id="cancel">Cancel</button></p>
+      <p class="notice" id="notice" role="alert" hidden></p>
+    </div>
+    <button type="button" class="latest" id="latest" hidden>Jump to latest</button>
+  </section>
+
+  <aside id="panel" aria-label="Settings" tabindex="-1" hidden>
+    <div class="panel-head">
+      <h2>Settings</h2>
+      <button type="button" id="close">Close</button>
+    </div>
+
+    <section id="serial">
+      <h3>Serial port</h3>
+      <p class="hint">Changes apply at once, for every viewer.</p>
+      <div class="field">
+        <span id="baud-label">Baud rate</span>
+        <div class="presets" id="bauds" role="group" aria-labelledby="baud-label"></div>
+        <form class="custom" id="custom" novalidate>
+          <label for="custom-baud">Other rate</label>
+          <input id="custom-baud" inputmode="numeric" autocomplete="off" aria-describedby="custom-error">
+          <button type="submit">Set</button>
+        </form>
+        <p class="error" id="custom-error" role="alert" hidden></p>
+      </div>
+      <div class="frame">
+        <div class="field">
+          <span id="data-label">Data bits</span>
+          <div class="segments" role="group" aria-labelledby="data-label">
+            <button type="button" data-set="data" data-value="7">7</button>
+            <button type="button" data-set="data" data-value="8">8</button>
+          </div>
+        </div>
+        <div class="field">
+          <span id="parity-label">Parity</span>
+          <div class="segments" role="group" aria-labelledby="parity-label">
+            <button type="button" data-set="parity" data-value="N">None</button>
+            <button type="button" data-set="parity" data-value="E">Even</button>
+            <button type="button" data-set="parity" data-value="O">Odd</button>
+          </div>
+        </div>
+        <div class="field">
+          <span id="stop-label">Stop bits</span>
+          <div class="segments" role="group" aria-labelledby="stop-label">
+            <button type="button" data-set="stop" data-value="1">1</button>
+            <button type="button" data-set="stop" data-value="2">2</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h3>This page</h3>
+      <div class="field">
+        <span id="ending-label">Enter sends</span>
+        <div class="segments" role="group" aria-labelledby="ending-label">
+          <button type="button" data-pref="ending" data-value="cr">CR</button>
+          <button type="button" data-pref="ending" data-value="lf">LF</button>
+          <button type="button" data-pref="ending" data-value="crlf">CR LF</button>
+        </div>
+      </div>
+      <label class="check"><input type="checkbox" id="echo"> Show what I type (local echo)</label>
+      <label class="check"><input type="checkbox" id="timestamps"> Show arrival times</label>
+      <p class="hint">Shift+F6 moves the keyboard focus out of the terminal. Select text and press
+        Ctrl+Shift+C to copy.</p>
+    </section>
+
+    <section>
+      <h3>Recording</h3>
+      <div class="pair">
+        <button type="button" data-download="raw">Download raw</button>
+        <button type="button" data-download="text">Download text</button>
+      </div>
+      <p class="hint">Text has the arrival time of each line. Raw is exactly what the target sent.</p>
+      <dl id="counters">
+        <dt>Received</dt><dd id="count-rx">0 B</dd>
+        <dt>Sent</dt><dd id="count-tx">0 B</dd>
+        <dt>Reception</dt><dd id="count-lost">no data lost</dd>
+        <dt>Line errors</dt><dd id="count-errors">0</dd>
+        <dt>Too old, no longer kept</dt><dd id="count-dropped">0 B</dd>
+        <dt>Viewers</dt><dd id="count-viewers">1 of 4</dd>
+      </dl>
+    </section>
+
+    <section id="wiring">
+      <h3>Wiring</h3>
+      <ul class="wires">
+        <li class="rx">Target TX → right header pin 6 (GPIO11)</li>
+        <li class="tx">Target RX → pin 8 (GPIO10)</li>
+        <li class="ground">Target GND → pin 20</li>
+      </ul>
+      <p>Leave the 3.3 V and 5 V pins unconnected. Your target needs its own power supply.</p>
+      <p>Signals are 3.3 V. Use a level shifter for 1.8 V or 5 V targets.</p>
+      <p>Start the Mosaico before your target to catch the whole boot log.</p>
+    </section>
+  </aside>
+</main>
+
+<footer>
+  <form class="line" id="line" hidden>
+    <label class="unseen" for="line-text">Line to send</label>
+    <textarea id="line-text" rows="1" enterkeyhint="send" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Type a line, Enter sends it"></textarea>
+    <button type="submit">Send</button>
+  </form>
+  <div class="keys" role="group" aria-label="Keys">
+    <button type="button" data-key="ctrl-c">Ctrl-C</button>
+    <button type="button" data-key="esc">Esc</button>
+    <button type="button" data-key="tab">Tab</button>
+    <button type="button" data-key="left" aria-label="Left">←</button>
+    <button type="button" data-key="down" aria-label="Down">↓</button>
+    <button type="button" data-key="up" aria-label="Up">↑</button>
+    <button type="button" data-key="right" aria-label="Right">→</button>
+  </div>
+</footer>
+
+<dialog id="login" aria-labelledby="login-title">
+  <form id="login-form" novalidate>
+    <h2 id="login-title">Enter the PIN</h2>
+    <p>It is on the Mosaico's screen, under Connect. It changes when the Mosaico restarts.</p>
+    <label for="pin">PIN</label>
+    <input id="pin" inputmode="numeric" maxlength="6" autocomplete="off" aria-describedby="login-error" placeholder="6 digits">
+    <p class="error" id="login-error" role="alert"></p>
+    <button type="submit" class="primary" id="login-submit">Open the terminal</button>
+  </form>
+</dialog>
+
+<dialog id="confirm-clear" aria-labelledby="clear-title">
+  <form method="dialog">
+    <h2 id="clear-title">Clear the recording?</h2>
+    <p>This erases the recorded output on the Mosaico, for every viewer. It cannot be undone.</p>
+    <div class="pair">
+      <button value="cancel" autofocus>Keep it</button>
+      <button value="clear" class="primary">Clear</button>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>

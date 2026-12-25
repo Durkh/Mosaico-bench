@@ -1,0 +1,723 @@
+// SPDX-License-Identifier: Apache-2.0
+/* Runs the page in headless Chrome against the mock device. Set CHROME to use
+ * another browser binary than the one Playwright has installed. */
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, afterEach, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { WebSocket } from "ws";
+
+import { MockDevice } from "./mock_device.mjs";
+
+const CHROME = process.env.CHROME ?? join(homedir(),
+  ".cache/ms-playwright/chromium_headless_shell-1228/chrome-headless-shell-linux64/chrome-headless-shell");
+const SCREENSHOTS = fileURLToPath(new URL("../../build/web/", import.meta.url));
+const WAIT_MS = 10_000;
+const DESKTOP = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
+const PHONE = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
+
+let browser;
+let profile;
+let devtools;
+let device;
+let page;
+
+/* Waits for a condition instead of guessing a delay. */
+async function until(what, condition) {
+  const deadline = Date.now() + WAIT_MS;
+  while (Date.now() < deadline) {
+    const value = await condition();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`timed out waiting for: ${what}`);
+}
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/* The little of the DevTools protocol that is needed here. */
+class DevTools {
+  #socket;
+  #next = 1;
+  #pending = new Map();
+  #listeners = new Map();
+
+  static async connect(url) {
+    const client = new DevTools();
+    client.#socket = new WebSocket(url, { perMessageDeflate: false, maxPayload: 0 });
+    client.#socket.on("message", (data) => client.#receive(JSON.parse(data)));
+    await new Promise((resolve, reject) => client.#socket.once("open", resolve).once("error", reject));
+    return client;
+  }
+
+  send(method, params = {}, sessionId) {
+    const id = this.#next++;
+    this.#socket.send(JSON.stringify({ id, method, params, sessionId }));
+    return new Promise((resolve, reject) => this.#pending.set(id, { resolve, reject, method }));
+  }
+
+  listen(sessionId, listener) {
+    this.#listeners.set(sessionId, listener);
+  }
+
+  close() {
+    this.#socket.close();
+  }
+
+  #receive({ id, result, error, method, params, sessionId }) {
+    if (id === undefined) return this.#listeners.get(sessionId)?.(method, params);
+    const call = this.#pending.get(id);
+    this.#pending.delete(id);
+    return error ? call.reject(new Error(`${call.method}: ${error.message}`)) : call.resolve(result);
+  }
+}
+
+class Page {
+  problems = [];
+  requests = [];
+
+  static async open(size, url) {
+    const opened = new Page();
+    const { browserContextId } = await devtools.send("Target.createBrowserContext");
+    opened.contextId = browserContextId;
+    const { targetId } = await devtools.send("Target.createTarget", { url: "about:blank", browserContextId });
+    const { sessionId } = await devtools.send("Target.attachToTarget", { targetId, flatten: true });
+    opened.sessionId = sessionId;
+    devtools.listen(sessionId, (method, params) => opened.#observe(method, params));
+    for (const domain of ["Page", "Runtime", "Log", "Network"]) await opened.send(`${domain}.enable`);
+    await opened.send("Emulation.setDeviceMetricsOverride", size);
+    if (size.mobile) await opened.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await opened.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    if (url) await opened.send("Page.navigate", { url });
+    return opened;
+  }
+
+  send(method, params) {
+    return devtools.send(method, params, this.sessionId);
+  }
+
+  close() {
+    return devtools.send("Target.disposeBrowserContext", { browserContextId: this.contextId });
+  }
+
+  #observe(method, params) {
+    if (method === "Network.requestWillBeSent") this.requests.push(params.request.url);
+    if (method === "Network.webSocketCreated") this.requests.push(params.url);
+    if (method === "Runtime.exceptionThrown") this.problems.push(params.exceptionDetails.exception?.description);
+    if (method === "Runtime.consoleAPICalled" && ["error", "warning"].includes(params.type)) {
+      this.problems.push(params.args.map(({ value, description }) => value ?? description).join(" "));
+    }
+    if (method === "Log.entryAdded" && ["error", "warning"].includes(params.entry.level)) {
+      const { text, url } = params.entry;
+      /* Chrome reports the refusals that a login consists of, and the lost
+       * connections made here on purpose. */
+      const expected = /\/api\/(session|login)$/.test(url ?? "") || /ERR_CONNECTION|WebSocket connection to/.test(text);
+      if (!expected) this.problems.push(`${text} ${url ?? ""}`);
+    }
+  }
+
+  async run(expression) {
+    const { result, exceptionDetails } = await this.send("Runtime.evaluate", {
+      expression, awaitPromise: true, returnByValue: true, userGesture: true,
+    });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
+  }
+
+  /* The lines on screen. The DOM renderer keeps each row in an element. */
+  screen() {
+    return this.run(`[...document.querySelectorAll(".xterm-rows > div")].map((row) =>
+      row.textContent.replaceAll("\\u00a0", " ").trimEnd()).join("\\n")`);
+  }
+
+  text(selector) {
+    return this.run(`document.querySelector(${JSON.stringify(selector)}).innerText`);
+  }
+
+  visible(selector) {
+    return this.run(`document.querySelector(${JSON.stringify(selector)}).checkVisibility()`);
+  }
+
+  async shows(text) {
+    await until(`"${text}" in the terminal`, async () => (await this.screen()).includes(text));
+  }
+
+  async notice(pattern) {
+    await until(`notice ${pattern}`, async () => await this.visible("#notice") && pattern.test(await this.text("#notice")));
+  }
+
+  /* A real click or tap in the middle of the element, so that anything on top of it
+   * makes the test fail. */
+  async click(selector) {
+    const point = await until(`${selector} not to be covered or hidden`, () => this.run(`(() => {
+      const element = document.querySelector(${JSON.stringify(selector)});
+      element.scrollIntoView({ block: "nearest" });
+      const { x, y, width, height } = element.getBoundingClientRect();
+      const centre = { x: x + width / 2, y: y + height / 2 };
+      const hit = document.elementFromPoint(centre.x, centre.y);
+      return element === hit || element.contains(hit) ? centre : null;
+    })()`));
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await this.send("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
+    }
+  }
+
+  async type(text) {
+    for (const char of text) {
+      await this.send("Input.dispatchKeyEvent", { type: "keyDown", key: char, text: char });
+      await this.send("Input.dispatchKeyEvent", { type: "keyUp", key: char });
+    }
+  }
+
+  async press(key, { code = key, keyCode, modifiers = 0, text } = {}) {
+    const event = { key, code, windowsVirtualKeyCode: keyCode, modifiers };
+    await this.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", ...event, text });
+    await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...event });
+  }
+
+  enter() {
+    return this.press("Enter", { keyCode: 13, text: "\r" });
+  }
+
+  ctrlC() {
+    return this.press("c", { code: "KeyC", keyCode: 67, modifiers: 2 });
+  }
+
+  paste(text) {
+    return this.run(`(() => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", ${JSON.stringify(text)});
+      document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    })()`);
+  }
+
+  async screenshot(name) {
+    const { data } = await this.send("Page.captureScreenshot", { format: "png" });
+    await writeFile(join(SCREENSHOTS, name), Buffer.from(data, "base64"));
+  }
+}
+
+/* A page that is logged in and connected, on a device of its own. */
+async function openPage({ size = DESKTOP, prepare } = {}) {
+  device = await new MockDevice().listen();
+  await prepare?.(device);
+  page = await Page.open(size, `${device.origin}/#pin=000042`);
+  await until("the connection", async () => await page.run("document.readyState") === "complete" &&
+    await page.text("#link") === "Connected");
+}
+
+/* After a second or two the page knows that it has caught up; see connection.js. */
+async function waitUntilLive() {
+  device.received.length = 0;
+  await until("an answer to a status query", async () => {
+    device.print("\x1b[5n");
+    await pause(100);
+    return device.receivedBytes.includes("\x1b[0n");
+  });
+  await pause(100);
+  device.received.length = 0;
+}
+
+const received = () => device.receivedBytes.toString("latin1");
+
+before(async () => {
+  await mkdir(SCREENSHOTS, { recursive: true });
+  profile = await mkdtemp(join(tmpdir(), "mosaico-web-test-"));
+  browser = spawn(CHROME, ["--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "about:blank"],
+    { stdio: ["ignore", "ignore", "pipe"] });
+  const url = await new Promise((resolve, reject) => {
+    let output = "";
+    browser.stderr.on("data", (data) => {
+      output += data;
+      const match = /DevTools listening on (\S+)/.exec(output);
+      if (match) resolve(match[1]);
+    });
+    browser.once("error", reject);
+    browser.once("exit", () => reject(new Error(`Chrome ended early:\n${output}`)));
+  });
+  devtools = await DevTools.connect(url);
+});
+
+after(async () => {
+  devtools?.close();
+  if (browser && browser.exitCode === null) {
+    const ended = new Promise((resolve) => browser.once("exit", resolve));
+    browser.kill();
+    await ended;
+  }
+  if (profile) await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+});
+
+afterEach(async () => {
+  await page.close();
+  await device.close();
+});
+
+/* Every test ends here, so each one also checks the network and the console. */
+function finish() {
+  assert.deepEqual(page.problems, []);
+  const hosts = new Set(page.requests.filter((url) => !/^(data|blob):/.test(url)).map((url) => new URL(url).host));
+  assert.deepEqual([...hosts], [device.host], "requests leave the device");
+}
+
+test("a wrong PIN is refused, the right one opens the terminal", async () => {
+  device = await new MockDevice().listen();
+  page = await Page.open(DESKTOP, device.origin);
+  await until("the login", async () => await page.run("document.readyState") === "complete" && page.visible("#login"));
+  await page.type("111111");
+  await page.enter();
+  await until("the error", async () => /Wrong PIN/.test(await page.text("#login-error")));
+  assert.equal(await page.run("getSelection().toString()"), "111111", "ready to be typed over");
+  await page.type("000042");
+  await page.enter();
+  await page.shows("Welcome to Buildroot");
+  assert.equal(await page.visible("#login"), false);
+  finish();
+});
+
+test("too many wrong PINs start a countdown", async () => {
+  device = await new MockDevice().listen();
+  page = await Page.open(DESKTOP, device.origin);
+  await until("the login", async () => await page.run("document.readyState") === "complete" && page.visible("#login"));
+  for (let i = 0; i < 6; i++) {
+    await until("the form", () => page.run(`!document.querySelector("#login-submit").disabled`));
+    await page.run(`document.querySelector("#pin").value = "11111${i}"`);
+    await page.enter();
+  }
+  await until("the countdown", async () => /Try again in \d+ s/.test(await page.text("#login-error")));
+  finish();
+});
+
+test("the PIN in the address logs in and is removed from it", async () => {
+  await openPage();
+  await page.shows("Welcome to Buildroot");
+  assert.equal(await page.run("location.href"), `${device.origin}/`);
+  assert.equal(await page.run("history.length"), 2, "only about:blank and the page");
+  assert.equal(await page.run("Object.values(localStorage).join().includes('000042')"), false);
+  finish();
+});
+
+test("the policy of the device allows the page and nothing else", async () => {
+  await openPage();
+  const response = await page.run(`fetch("/").then((r) => r.headers.get("Content-Security-Policy"))`);
+  assert.equal(response, "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws:");
+  assert.equal(await page.run(`getComputedStyle(document.querySelector(".xterm-rows span[class*=xterm-fg]")).color !==
+    getComputedStyle(document.querySelector(".xterm-rows")).color`), true, "colours of the target are shown");
+  finish();
+});
+
+test("typing is echoed, Enter runs the command, Ctrl-C sends 03", async () => {
+  await openPage();
+  await page.shows("Welcome to Buildroot\n#");
+  await page.type("ls");
+  await page.shows("# ls");
+  await page.enter();
+  await page.shows("init");
+  await until("ls and CR", () => received() === "ls\r");
+  await page.ctrlC();
+  await until("03", () => received() === "ls\r\x03");
+  await page.shows("^C");
+  finish();
+});
+
+test("arrow keys and pastes follow the modes of the target", async () => {
+  await openPage({ prepare: (mock) => { mock.shell = false; } });
+  await page.click("#settings");
+  await page.click('[data-pref="ending"][data-value="crlf"]');
+  await page.click(".xterm-screen");
+  await page.paste("one\ntwo\r\nthree");
+  await until("converted line breaks", () => received() === "one\r\ntwo\r\nthree");
+  device.received.length = 0;
+  device.print("\x1b[?2004h\x1b[?1h");
+  await pause(200);
+  await page.paste("one\ntwo");
+  await page.press("ArrowUp", { keyCode: 38 });
+  await until("the bracketed paste", () => received() === "\x1b[200~one\rtwo\x1b[201~\x1bOA");
+  finish();
+});
+
+test("changed settings show in the header once the device has them", async () => {
+  await openPage();
+  assert.equal(await page.text("#format"), "115200 8N1");
+  await page.click("#settings");
+  await page.click('[data-set="baud"][data-value="9600"]');
+  await until("the new rate", async () => await page.text("#format") === "9600 8N1");
+  await page.click('[data-set="parity"][data-value="E"]');
+  await until("the new parity", async () => await page.text("#format") === "9600 8E1");
+  await page.shows("-- settings: 9600 8E1 --");
+
+  await page.click("#custom-baud");
+  await page.type("299");
+  await page.enter();
+  assert.match(await page.text("#custom-error"), /300 to 5000000/);
+  await page.run(`document.querySelector("#custom-baud").value = "250000"`);
+  await page.enter();
+  await until("the other rate", async () => await page.text("#format") === "250000 8E1");
+  assert.equal(await page.visible("#custom-error"), false);
+
+  device.failCommands = true;
+  await page.click('[data-set="baud"][data-value="115200"]');
+  await page.notice(/could not be changed/);
+  assert.equal(await page.text("#format"), "250000 8E1");
+  await page.screenshot("settings-1280x800.png");
+  finish();
+});
+
+test("break is sent, and a failure is told", async () => {
+  await openPage();
+  await page.click("#break");
+  await until("the break", () => device.breaks === 1);
+  device.failCommands = true;
+  await page.click("#break");
+  await page.notice(/break could not be sent/);
+  finish();
+});
+
+test("reload restores the history", async () => {
+  await openPage();
+  await page.shows("Welcome to Buildroot");
+  await page.type("ls");
+  await page.shows("# ls");
+  await page.send("Page.reload");
+  await pause(200);
+  await page.shows("# ls");
+  assert.match(await page.run(`document.querySelector("#link").innerText`), /Connected/);
+  finish();
+});
+
+test("replayed queries are not answered, live ones are", async () => {
+  const query = "\x1b[6n\x1b[c\x1b[5n\x1b]11;?\x07";
+  await openPage({
+    prepare: (mock) => {
+      mock.shell = false;
+      mock.print(query);
+      /* Several batches, with more queries in each. */
+      for (let i = 0; i < 300; i++) mock.print(`line ${i} ${"x".repeat(60)}${query}\r\n`);
+      mock.print("end of history");
+    },
+  });
+  /* Keys pressed while the history is replayed do count. */
+  await page.type("abc");
+  await page.shows("end of history");
+  await pause(300);
+  assert.equal(received(), "abc");
+  await waitUntilLive();
+  device.print("\r\x1b[6n");
+  await until("the cursor position", () => /^\x1b\[\d+;1R$/.test(received()));
+
+  /* What was missed while disconnected is history too. */
+  device.received.length = 0;
+  device.dropConnections();
+  device.print(`${query}missed`);
+  await page.shows("missed");
+  await pause(300);
+  assert.equal(received(), "");
+  finish();
+});
+
+test("events are lines of their own and leave the target's output alone", async () => {
+  await openPage({ prepare: (mock) => { mock.shell = false; } });
+  await page.shows("Welcome to Buildroot");
+  const euro = Buffer.from("\u20ac");
+  device.print("\r\n\x1b[31mred");
+  device.print("\x1b[3");                                 /* Cut inside an escape sequence ... */
+  device.loseData();
+  device.print(Buffer.concat([Buffer.from("2mgreen "), euro.subarray(0, 2)])); /* ... and a character. */
+  device.event("break received");
+  device.print(euro.subarray(2));
+  await page.shows("\u20ac");
+  assert.match((await page.screen()).trimEnd(),
+    /\nred\n-- data lost: receiver overrun --\ngreen\n-- break received --\n\u20ac$/);
+  const hasColor = (text, color) => until(`${text} in ${color}`, () => page.run(`[...document.querySelectorAll(".xterm-rows > div")]
+    .some((row) => row.textContent.startsWith(${JSON.stringify(text)}) && getComputedStyle(row.firstChild).color === "${color}")`));
+  await hasColor("red", "rgb(242, 109, 109)");
+  await hasColor("-- data lost", "rgb(242, 201, 76)");
+  await hasColor("green", "rgb(140, 197, 112)");
+  await hasColor("-- break", "rgb(165, 161, 152)");
+  await hasColor("\u20ac", "rgb(140, 197, 112)");
+
+  device.print("\x1b[3");
+  device.event("settings: 9600 8N1");
+  await page.shows("-- settings: 9600 8N1 --"); /* Although the sequence never ends. */
+  await until("the counter", async () => /data lost 1 time$/.test(await page.text("#counts")));
+  finish();
+});
+
+test("an event does not disturb a full-screen program", async () => {
+  await openPage({ prepare: (mock) => { mock.shell = false; } });
+  await waitUntilLive();
+  device.print("\x1b[?1049h\x1b[H\x1b[2JEDITOR");
+  await page.shows("EDITOR");
+  device.loseData();
+  await page.notice(/data lost: receiver overrun/);
+  assert.equal((await page.screen()).trim(), "EDITOR");
+  device.print("\x1b[?1049l");
+  await page.shows("-- data lost: receiver overrun --");
+  finish();
+});
+
+test("gaps, clearing and restarts are shown", async () => {
+  await openPage({ prepare: (mock) => mock.dropOldest(5) });
+  await page.shows("Welcome to Buildroot");
+  assert.match(await page.screen(), /^-- earlier output was dropped --/);
+  assert.match(await page.text("#counts"), /no data lost/, "old output that was overwritten is not a loss");
+
+  await page.click("#clear");
+  await page.click('#confirm-clear [value="cancel"]');
+  await pause(200);
+  await page.shows("Welcome to Buildroot");
+  await page.click("#clear");
+  await page.click('#confirm-clear [value="clear"]');
+  await page.shows("-- record cleared --");
+  assert.equal((await page.screen()).trim(), "-- record cleared --");
+
+  device.print("before the restart\r\n");
+  await page.shows("before the restart");
+  device.restart();
+  await until("the login", () => page.visible("#login"));
+  await page.type("000042");
+  await page.enter();
+  await page.shows("-- Mosaico restarted --");
+  device.print("after the restart\r\n");
+  await page.shows("after the restart");
+  assert.match(await page.screen(), /before the restart\n-- Mosaico restarted --\nafter the restart/);
+  finish();
+});
+
+test("typing while disconnected is refused and never sent later", async () => {
+  await openPage();
+  await page.shows("Welcome to Buildroot\n#");
+  await page.run(`window.realFetch = fetch; window.fetch = () => Promise.reject(new TypeError("offline"))`);
+  device.dropConnections();
+  await until("the state", async () => await page.text("#link") === "Reconnecting");
+  await page.type("x");
+  await page.notice(/^Not connected: nothing was sent$/);
+  assert.equal(await page.visible("#lost"), true);
+  await page.run("window.fetch = window.realFetch");
+  await until("the connection", async () => await page.text("#link") === "Connected");
+  await pause(300);
+  assert.equal(received(), "");
+  assert.equal(await page.visible("#lost"), false);
+  finish();
+});
+
+test("a paste waits for a busy port and can be cancelled", async () => {
+  await openPage({ prepare: (mock) => { mock.shell = false; } });
+  const text = "0123456789".repeat(300);
+  device.replies = ["sent", "busy", "busy", "sent"];
+  await page.paste(text);
+  await until("all of it", () => received() === text);
+
+  device.received.length = 0;
+  device.busy = true;
+  await page.paste(text);
+  await until("the wait", async () => await page.visible("#sending") &&
+    /Waiting for the serial port: 3.0 KB left/.test(await page.text("#sending")));
+  await page.click("#cancel");
+  await page.notice(/^Cancelled: 3.0 KB not sent$/);
+  device.busy = false;
+  await page.type("y");
+  await until("only the new key", () => received() === "y");
+
+  device.replies = ["sent", "uart"];
+  await page.paste(text);
+  await page.notice(/^Sending failed: 2.5 KB not sent$/);
+  finish();
+});
+
+test("line mode sends whole lines, with local echo if wanted", async () => {
+  await openPage({ prepare: (mock) => { mock.shell = false; } });
+  await page.click('[data-value="line"]');
+  await page.click("#settings");
+  await page.click("#echo");
+  await page.click("#line-text");
+  await page.type("reboot");
+  assert.equal(received(), "");
+  await page.enter();
+  await until("the line", () => received() === "reboot\r");
+  await page.shows("# reboot");
+  assert.equal(await page.run(`document.querySelector("#line-text").value`), "");
+  await page.ctrlC();
+  await until("03", () => received() === "reboot\r\x03");
+
+  await page.send("Page.reload");
+  await pause(200);
+  await until("the kept mode", () => page.visible("#line-text"));
+  finish();
+});
+
+test("arrival times are added by reading the record again", async () => {
+  await openPage();
+  await page.shows("Welcome to Buildroot");
+  await page.click("#settings");
+  await page.click("#timestamps");
+  await page.shows("[    0.412345] U-Boot");
+  await page.shows("[    4.513345] Welcome to Buildroot");
+  await page.click("#timestamps");
+  await until("no times", async () => {
+    const screen = await page.screen();
+    return screen.includes("Welcome to Buildroot") && !screen.includes("4.513345");
+  });
+  finish();
+});
+
+test("scrolling up pauses following until asked to go on", async () => {
+  await openPage({ prepare: (mock) => { for (let i = 0; i < 200; i++) mock.print(`line ${i}\r\n`); } });
+  await page.shows("line 199");
+  assert.equal(await page.visible("#latest"), false);
+  await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 400, y: 400, deltaX: 0, deltaY: -1000 });
+  await until("the button", () => page.visible("#latest"));
+  const before = await page.screen();
+  device.print("new output\r\n");
+  await pause(300);
+  assert.equal(await page.screen(), before);
+  await page.click("#latest");
+  await page.shows("new output");
+  await until("no button", async () => !await page.visible("#latest"));
+  finish();
+});
+
+test("both downloads save a file, and a refusal is explained", async () => {
+  await openPage();
+  await page.run(`window.saved = [];
+    URL.createObjectURL = (blob) => { blob.text().then((text) => saved.push(text)); return "#"; };
+    HTMLAnchorElement.prototype.click = function () { saved.push(this.download); };`);
+  await page.click("#settings");
+  for (const [format, name] of [["raw", "mosaico-uart.bin"], ["text", "mosaico-uart.txt"]]) {
+    await page.click(`[data-download="${format}"]`);
+    await until(name, () => page.run(`saved.includes("${name}") && saved.some((text) => text.includes("Buildroot"))`));
+    await page.run("saved.length = 0");
+  }
+  await page.run(`window.fetch = () => Promise.resolve(new Response("", { status: 503 }))`);
+  await page.click('[data-download="raw"]');
+  await page.notice(/Another download is running/);
+  finish();
+});
+
+test("the keyboard can leave the terminal and reach the settings", async () => {
+  await openPage();
+  await page.press("F6", { keyCode: 117, modifiers: 8 });
+  assert.equal(await page.run("document.activeElement.id"), "settings");
+  await page.enter();
+  assert.equal(await page.visible("#panel"), true);
+  await page.press("Escape", { keyCode: 27 });
+  assert.equal(await page.visible("#panel"), false);
+  assert.equal(await page.run("document.activeElement.id"), "settings");
+  finish();
+});
+
+test("desktop screenshot", async () => {
+  await openPage();
+  await page.shows("Welcome to Buildroot");
+  await page.type("ls");
+  await page.enter();
+  await page.shows("init");
+  await pause(300);
+  await page.screenshot("desktop-1280x800.png");
+  finish();
+});
+
+/* Nothing sticks out sideways, with the settings open or closed. */
+async function noOverflow() {
+  const wide = await page.run(`[...document.querySelectorAll("body, header, header *, aside, aside *, footer *")]
+    .filter((element) => element.checkVisibility() && !element.closest(".unseen") &&
+      element.getBoundingClientRect().right > innerWidth + 0.5)
+    .map((element) => element.outerHTML.slice(0, 60))`);
+  assert.deepEqual(wide, []);
+  assert.equal(await page.run("document.querySelector('#panel').scrollWidth > document.querySelector('#panel').clientWidth"), false);
+}
+
+test("the layout fits from small phones to desktops", async () => {
+  await openPage();
+  for (const width of [320, 390, 699, 700, 939, 1280]) {
+    await page.send("Emulation.setDeviceMetricsOverride", { ...DESKTOP, width });
+    for (const open of [true, false]) {
+      await page.run(`document.querySelector("#panel").hidden = ${!open}`);
+      await noOverflow();
+    }
+  }
+  finish();
+});
+
+test("phone: keys, sizes and the on-screen keyboard", async () => {
+  await openPage({ size: PHONE });
+  await page.shows("Welcome to Buildroot");
+  await noOverflow();
+  const small = await page.run(`[...document.querySelectorAll("button")].filter((button) => button.checkVisibility())
+    .map((button) => [button.textContent, button.getBoundingClientRect()])
+    .filter(([, { width, height }]) => width < 44 || height < 44).map(([text]) => text)`);
+  assert.deepEqual(small, []);
+  for (const [key, bytes] of [["ctrl-c", "\x03"], ["esc", "\x1b"], ["tab", "\t"], ["up", "\x1b[A"], ["left", "\x1b[D"]]) {
+    device.received.length = 0;
+    await page.click(`[data-key="${key}"]`);
+    await until(key, () => received() === bytes);
+  }
+  await page.click('[data-value="line"]');
+  await page.type("ls");
+  await pause(300);
+  await page.screenshot("phone-390x844.png");
+
+  /* An on-screen keyboard leaves about this much. */
+  await page.send("Emulation.setDeviceMetricsOverride", { ...PHONE, height: 480 });
+  await page.enter();
+  await page.shows("init");
+  await pause(300);
+  const layout = await page.run(`(() => {
+    const rows = [...document.querySelectorAll(".xterm-rows > div")].map((row) => row.getBoundingClientRect().bottom);
+    const line = document.querySelector("#line-text").getBoundingClientRect();
+    return { lastRow: Math.max(...rows), top: line.top, bottom: line.bottom, height: innerHeight };
+  })()`);
+  assert.ok(layout.lastRow <= layout.top && layout.bottom <= layout.height, JSON.stringify(layout));
+  assert.match((await page.screen()).trimEnd(), /#$/, "the prompt is on the last row in use");
+  await page.screenshot("phone-keyboard-390x480.png");
+
+  await page.send("Emulation.setDeviceMetricsOverride", PHONE);
+  await page.click("#settings");
+  await pause(200);
+  await page.screenshot("phone-settings-390x844.png");
+  await page.click("#close");
+  finish();
+});
+
+test("phone: a finger scrolls the output", async () => {
+  await openPage({ size: PHONE, prepare: (mock) => { for (let i = 0; i < 200; i++) mock.print(`line ${i}\r\n`); } });
+  await page.shows("line 199");
+  const touch = (type, y) => page.send("Input.dispatchTouchEvent", { type, touchPoints: y ? [{ x: 200, y }] : [] });
+  await touch("touchStart", 300);
+  for (let y = 320; y <= 600; y += 20) await touch("touchMove", y);
+  await touch("touchEnd");
+  await until("the button", () => page.visible("#latest"));
+  finish();
+});
+
+test("a fifth viewer is told why it has to wait, and gets in when there is room", async () => {
+  device = await new MockDevice().listen();
+  const login = await fetch(`${device.origin}/api/login`,
+    { method: "POST", headers: { Origin: device.origin }, body: '{"pin":"000042"}' });
+  const headers = { Cookie: login.headers.get("Set-Cookie").split(";")[0], Origin: device.origin };
+  const others = Array.from({ length: 4 }, () => {
+    const socket = new WebSocket(`ws://${device.host}/ws`, { headers });
+    return socket.on("open", () => socket.send('{"t":"open","boot":"","cursor":0}'));
+  });
+  await until("four viewers", () => device.viewers === 4);
+  page = await Page.open(DESKTOP, `${device.origin}/#pin=000042`);
+  await until("the reason", async () => await page.run("document.readyState") === "complete" &&
+    /^4 viewers are already connected/.test(await page.text("#lost")));
+  others[0].close();
+  await page.shows("Welcome to Buildroot");
+  finish();
+});
+
+test("an empty record offers the wiring help", async () => {
+  await openPage({ prepare: (mock) => { mock.restart(); } });
+  await until("the hint", () => page.visible("#empty"));
+  await page.click("#show-wiring");
+  assert.match(await page.text("#wiring"), /Target TX → right header pin 6 \(GPIO11\)/);
+  device.print("first output");
+  await until("no hint", async () => !await page.visible("#empty"));
+  finish();
+});

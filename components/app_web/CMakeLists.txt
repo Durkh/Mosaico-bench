@@ -8,7 +8,7 @@ idf_component_register(SRCS "app_web.c" "app_web_viewer.c" "app_web_download.c" 
 # Page files are compressed into a header; see embed_gz.py for the known types.
 set(web_dir "${CMAKE_CURRENT_LIST_DIR}/web")
 file(GLOB_RECURSE web_files CONFIGURE_DEPENDS
-    "${web_dir}/*.html" "${web_dir}/*.css" "${web_dir}/*.js")
+    "${web_dir}/*.html" "${web_dir}/*.css" "${web_dir}/*.js" "${web_dir}/*.svg")
 set(assets_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(assets_header "${assets_dir}/app_web_assets.h")
 file(MAKE_DIRECTORY "${assets_dir}")

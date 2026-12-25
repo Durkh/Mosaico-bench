@@ -158,13 +158,44 @@ which takes up to about half a minute while the target is silent.
 - PINs, tokens and UART contents are not logged here. `esp_http_server` logs
   request headers at debug level, so keep `CONFIG_LOG_MAXIMUM_LEVEL` at info.
 
-## Page files
+## Page
 
-`embed_gz.py` compresses `web/**/*.{html,css,js}` at build time, with a fixed
-timestamp, into a header with their paths and types. New files need no other
-change.
+Plain ES modules in `web/`, with no build step besides compression.
+
+| File | Work |
+| --- | --- |
+| `app.js` | Controls, preferences, login and what connects the rest |
+| `connection.js` | Session, WebSocket, reconnecting and resuming |
+| `terminal.js` | Order of output and own lines in the terminal, touch scrolling |
+| `sender.js` | One chunk of input at a time; retry, cancel |
+| `protocol.js`, `input.js`, `timestamps.js` | Entries, typed bytes, arrival times |
+| `vendor/` | xterm.js and its fit addon, unchanged, with licenses |
+
+- **Answers to queries.** A target can ask the terminal for the cursor position and
+  the like. The page answers only while it shows new output: an answer to a replayed
+  query would be typed into whatever runs now. It takes output as new once fewer than
+  1024 bytes of entries came between two `status` messages. A viewer that is behind
+  fills its batch after each status, so this relies on `BATCH_SIZE` and on the order
+  within a batch. Until then, usually for one or two seconds after opening, or longer
+  while the target prints without a pause, queries stay unanswered. With several
+  viewers, only the page that has the focus answers.
+- **Own lines** (events, dropped output, restarts) wait for the end of an escape
+  sequence, and while a full-screen program runs appear as a message instead and in
+  the terminal afterwards.
+- The terminal keeps 20,000 lines; the downloads have everything.
+- Preferences are kept in the browser, the PIN is not.
+
+`embed_gz.py` compresses `web/**/*.{html,css,js,svg}` at build time, with a fixed
+timestamp, into a header with their paths and types. New files of these types need no
+other change. `tools/fetch_web_deps.py` fetches the pinned files in `vendor/`.
 
 ## Tests
+
+`python3 tools/fetch_web_deps.py` once, then `node --test tests/web/` (Node 18 or
+later) tests the modules, and the page in headless Chrome against
+`tests/web/mock_device.mjs`. Screenshots go to `build/web/`. To work on the page, run
+`node tests/web/mock_device.mjs` and open the address it prints. A change to the
+contract above has to be made in the mock too.
 
 The wire format, message checks and download text are host tested (`tests/host`);
 cJSON comes from `managed_components`, so configure the firmware first. The tasks

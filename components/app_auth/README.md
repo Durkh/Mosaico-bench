@@ -30,17 +30,19 @@ app_auth_destroy(&auth);
 tokens, frees the handle and clears the pointer, and must not race other calls.
 Supply both `lock` and `unlock` to share the handle between tasks, or neither for
 single-task use; the caller owns `lock_ctx`. `random` is called during `create`
-and, under the lock, during `login`. It must be cryptographically secure; on the
-device `esp_fill_random` is only truly random while the radio or another entropy
-source is running, so call `create` after Wi-Fi has started.
+and, under the lock, during `login`. It must be cryptographically secure. On the
+ESP32-S31, `esp_fill_random` is once the hardware generator is enabled, with or
+without Wi-Fi: call `bootloader_random_enable()` before `create`, and never
+`bootloader_random_disable()`, which switches the generator off on this chip.
 
 ## Rules
 
-- The PIN is 6 digits, fixed for the life of the handle. `create` returns
-  `ESP_FAIL` if `random` never yields a usable value, `ESP_ERR_NO_MEM` or
-  `ESP_ERR_INVALID_ARG` otherwise.
+- The PIN is 6 digits, fixed for the life of the handle.
+- `create` returns `ESP_ERR_INVALID_ARG` for a missing `config`, `out` or `random`, or
+  only one of `lock` and `unlock`; `ESP_ERR_NO_MEM` without memory; `ESP_FAIL` if
+  `random` never yields a usable value. `*out` is set only on `ESP_OK`.
 - 5 consecutive wrong PINs, counted across all clients, lock login for 30000 ms
-  from the fifth. Attempts while locked do not count or extend it. The count
+  from the fifth. A missing PIN or one of another length counts as wrong. Attempts while locked do not count or extend it. The count
   restarts after a lockout and after a successful login.
 - `now_ms` must come from a monotonic clock that starts at 0 or above.
 - `token` receives an empty string unless the result is `APP_AUTH_OK`.

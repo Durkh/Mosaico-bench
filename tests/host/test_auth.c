@@ -198,6 +198,30 @@ static void test_lockout_after_five_wrong_pins(void)
     app_auth_destroy(&auth);
 }
 
+static void test_lockout_runs_from_the_fifth_wrong_pin(void)
+{
+    app_auth_handle_t auth = create_auth();
+    const int64_t fifth = 20000;
+    for (int i = 0; i < 4; i++) {
+        CHECK(login(auth, "111111", i * 1000) == APP_AUTH_WRONG_PIN);
+    }
+    CHECK(login(auth, "111111", fifth) == APP_AUTH_WRONG_PIN);
+    CHECK(login(auth, "000042", fifth + LOCKOUT_MS - 1) == APP_AUTH_LOCKED);
+    CHECK(login(auth, "000042", fifth + LOCKOUT_MS) == APP_AUTH_OK);
+    app_auth_destroy(&auth);
+}
+
+static void test_malformed_pins_count_as_wrong(void)
+{
+    app_auth_handle_t auth = create_auth();
+    const char *const malformed[] = { "", NULL, "00004", "0000420", "abcdef" };
+    for (size_t i = 0; i < sizeof(malformed) / sizeof(malformed[0]); i++) {
+        CHECK(login(auth, malformed[i], 0) == APP_AUTH_WRONG_PIN);
+    }
+    CHECK(login(auth, "000042", 0) == APP_AUTH_LOCKED);
+    app_auth_destroy(&auth);
+}
+
 static void test_count_restarts_after_lockout(void)
 {
     app_auth_handle_t auth = create_auth();
@@ -307,6 +331,8 @@ int main(void)
     RUN_TEST(test_check_rejects_other_tokens);
     RUN_TEST(test_wrong_pins_give_no_token);
     RUN_TEST(test_lockout_after_five_wrong_pins);
+    RUN_TEST(test_lockout_runs_from_the_fifth_wrong_pin);
+    RUN_TEST(test_malformed_pins_count_as_wrong);
     RUN_TEST(test_count_restarts_after_lockout);
     RUN_TEST(test_success_resets_count_and_sessions_survive_lockout);
     RUN_TEST(test_ninth_login_evicts_oldest);

@@ -17,7 +17,7 @@ typedef enum { APP_AUTH_OK, APP_AUTH_WRONG_PIN, APP_AUTH_LOCKED } app_auth_resul
 
 typedef struct {
     void (*random)(void *buf, size_t len);     /* Required; cryptographically secure. */
-    void (*lock)(void *); void (*unlock)(void *); void *lock_ctx; /* NULL on host */
+    void (*lock)(void *); void (*unlock)(void *); void *lock_ctx; /* Both or neither. */
 } app_auth_config_t;
 
 typedef struct app_auth *app_auth_handle_t;

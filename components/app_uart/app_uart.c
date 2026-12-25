@@ -15,7 +15,9 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "hal/uart_ll.h" /* Interrupt bits; driver/uart.h does not expose them. */
 #include "nvs.h"
+#include "soc/soc_caps.h"
 
 #define UART_PORT           UART_NUM_1
 #define UART_TX_GPIO        10 /* H1 pin 8 */
@@ -40,6 +42,7 @@
  * split; the margin covers both copies of the header and alignment (22), the
  * descriptor (20) and the tail it may abandon (19). */
 #define TX_FREE_MARGIN      64
+_Static_assert(APP_UART_RX_STASH_MAX >= SOC_UART_FIFO_LEN, "held-back chunk bound too small");
 
 #define NVS_NAMESPACE       "bench"
 #define NVS_KEY             "uart"
@@ -50,8 +53,11 @@ typedef struct {
     app_record_handle_t record;
     QueueHandle_t events;               /* Owned by the UART driver. */
     SemaphoreHandle_t tx_lock;          /* Serializes send, break and apply. */
-    app_uart_error_gate_t line_gate;    /* Receive task only, as are the next two. */
+    size_t tx_empty_free;               /* Free size reported for an empty TX ring. */
+    app_uart_error_gate_t line_gate;    /* Receive task only, as are the fields below. */
     app_uart_error_gate_t break_gate;
+    app_uart_error_gate_t missed_gate;
+    app_uart_loss_t loss;
     uint8_t rx_chunk[RX_CHUNK_SIZE];
 } app_uart_t;
 
@@ -61,6 +67,13 @@ static app_uart_t *s_uart;
 static portMUX_TYPE s_shared_lock = portMUX_INITIALIZER_UNLOCKED;
 static app_uart_settings_t s_settings = APP_UART_SETTINGS_DEFAULT;
 static app_uart_stats_t s_stats;
+
+static void publish_settings(const app_uart_settings_t *settings)
+{
+    portENTER_CRITICAL(&s_shared_lock);
+    s_settings = *settings;
+    portEXIT_CRITICAL(&s_shared_lock);
+}
 
 static void append_event(const app_uart_t *uart, const char *text)
 {
@@ -144,22 +157,21 @@ static esp_err_t set_line_format(const app_uart_settings_t *settings)
     return err;
 }
 
-/* Appends what the driver has buffered now. Data arriving meanwhile is left for
- * the next call, so that a busy line cannot starve the event queue. */
-static void drain_received(app_uart_t *uart)
+/* Appends the remaining bytes the driver had buffered. Data arriving meanwhile
+ * is left for the next call, so that a busy line cannot starve the event queue. */
+static void drain_received(app_uart_t *uart, size_t remaining)
 {
-    size_t remaining = 0;
-    if (uart_get_buffered_data_len(UART_PORT, &remaining) != ESP_OK) {
-        return;
-    }
     /* Reads at least once: a read also releases data the driver held back while full. */
     do {
         const int len = uart_read_bytes(UART_PORT, uart->rx_chunk, sizeof(uart->rx_chunk), 0);
         if (len <= 0) {
             return;
         }
-        if (app_record_append(uart->record, APP_RECORD_SRC_UART, APP_RECORD_KIND_IN,
-                              esp_timer_get_time(), uart->rx_chunk, len) != ESP_OK) {
+        const esp_err_t err = app_record_append(uart->record, APP_RECORD_SRC_UART,
+                                                APP_RECORD_KIND_IN, esp_timer_get_time(),
+                                                uart->rx_chunk, len);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "%d received bytes not recorded: %s", len, esp_err_to_name(err));
             return;
         }
         portENTER_CRITICAL(&s_shared_lock);
@@ -198,32 +210,65 @@ static void report_break(app_uart_t *uart)
     }
 }
 
+static void report_missed(app_uart_t *uart)
+{
+    uint32_t count;
+    if (app_uart_error_gate(&uart->missed_gate, esp_timer_get_time(), &count)) {
+        append_event(uart, "some UART error reports may be missing");
+    }
+}
+
+static app_uart_loss_event_t loss_event(bool received, const uart_event_t *event)
+{
+    if (!received) {
+        return APP_UART_LOSS_NO_EVENT;
+    }
+    return event->type == UART_FIFO_OVF || event->type == UART_BUFFER_FULL ?
+           APP_UART_LOSS_OVERRUN_EVENT : APP_UART_LOSS_OTHER_EVENT;
+}
+
+/* Reports what an event says beyond data and overruns. */
+static void handle_event(app_uart_t *uart, const uart_event_t *event)
+{
+    switch (event->type) {
+    case UART_PARITY_ERR:
+    case UART_FRAME_ERR:
+        report_line_error(uart);
+        break;
+    case UART_BREAK:
+        report_break(uart);
+        break;
+    default:
+        break;
+    }
+}
+
 static void receive_task(void *arg)
 {
     app_uart_t *uart = arg;
     while (true) {
         uart_event_t event;
+        /* The driver drops events that find the queue full. */
+        const bool queue_was_full = uxQueueSpacesAvailable(uart->events) == 0;
         const bool received = xQueueReceive(uart->events, &event,
                                             pdMS_TO_TICKS(RX_IDLE_POLL_MS)) == pdTRUE;
-        /* Data first, so that it precedes the report of a later problem. */
-        drain_received(uart);
-        if (!received) {
-            continue;
+        size_t buffered = 0;
+        if (uart_get_buffered_data_len(UART_PORT, &buffered) != ESP_OK) {
+            buffered = 0;
         }
-        switch (event.type) {
-        case UART_FIFO_OVF:
-        case UART_BUFFER_FULL:
+        const bool lost = app_uart_loss_check(&uart->loss, buffered, RX_BUFFER_SIZE,
+                                              loss_event(received, &event),
+                                              uxQueueMessagesWaiting(uart->events));
+        /* Data first, so that it precedes the report of a later problem. */
+        drain_received(uart, buffered);
+        if (lost) {
             report_overrun(uart);
-            break;
-        case UART_PARITY_ERR:
-        case UART_FRAME_ERR:
-            report_line_error(uart);
-            break;
-        case UART_BREAK:
-            report_break(uart);
-            break;
-        default:
-            break;
+        }
+        if (queue_was_full) {
+            report_missed(uart);
+        }
+        if (received) {
+            handle_event(uart, &event);
         }
     }
 }
@@ -247,6 +292,10 @@ static esp_err_t configure_port(const app_uart_settings_t *settings)
     if (err == ESP_OK) {
         /* An unconnected input must idle high rather than float. */
         err = gpio_set_pull_mode(UART_RX_GPIO, GPIO_PULLUP_ONLY);
+    }
+    if (err == ESP_OK) {
+        /* Not among the driver's defaults; without it a wrong baud rate is silent. */
+        err = uart_enable_intr_mask(UART_PORT, UART_INTR_FRAM_ERR);
     }
     return err;
 }
@@ -279,7 +328,12 @@ esp_err_t app_uart_start(app_record_handle_t record)
     if (err != ESP_OK) {
         goto delete_driver;
     }
-    s_settings = settings; /* No other task reads it before s_uart is published. */
+    /* Nothing has been sent, so this is the value of an empty ring. */
+    err = uart_get_tx_buffer_free_size(UART_PORT, &uart->tx_empty_free);
+    if (err != ESP_OK) {
+        goto delete_driver;
+    }
+    publish_settings(&settings);
     if (xTaskCreate(receive_task, "app_uart_rx", RX_TASK_STACK_SIZE, uart, RX_TASK_PRIORITY,
                     NULL) != pdPASS) {
         err = ESP_ERR_NO_MEM;
@@ -293,7 +347,7 @@ delete_driver:
 delete_lock:
     vSemaphoreDelete(uart->tx_lock);
     free(uart);
-    s_settings = APP_UART_SETTINGS_DEFAULT;
+    publish_settings(&APP_UART_SETTINGS_DEFAULT);
     return err;
 }
 
@@ -339,10 +393,35 @@ esp_err_t app_uart_send(const uint8_t *data, size_t len)
     return err;
 }
 
-/* Holds TX at the break level. The caller holds tx_lock. */
-static esp_err_t send_break_when_idle(void)
+/* Waits until both the TX ring and the transmitter are empty, so that nothing
+ * goes out inverted. The caller holds tx_lock. */
+static esp_err_t wait_tx_empty(const app_uart_t *uart)
 {
-    const esp_err_t drained = uart_wait_tx_done(UART_PORT, pdMS_TO_TICKS(BREAK_DRAIN_MS));
+    const TickType_t limit = pdMS_TO_TICKS(BREAK_DRAIN_MS);
+    const TickType_t start = xTaskGetTickCount();
+    while (true) {
+        size_t free_size = 0;
+        esp_err_t err = uart_get_tx_buffer_free_size(UART_PORT, &free_size);
+        if (err != ESP_OK) {
+            return err;
+        }
+        const bool ring_empty = free_size == uart->tx_empty_free;
+        const TickType_t elapsed = xTaskGetTickCount() - start;
+        err = uart_wait_tx_done(UART_PORT, elapsed < limit ? limit - elapsed : 0);
+        if (err != ESP_OK || ring_empty) {
+            return err;
+        }
+        if (xTaskGetTickCount() - start >= limit) {
+            return ESP_ERR_TIMEOUT;
+        }
+        vTaskDelay(1);
+    }
+}
+
+/* Holds TX at the break level. The caller holds tx_lock. */
+static esp_err_t send_break_when_idle(const app_uart_t *uart)
+{
+    const esp_err_t drained = wait_tx_empty(uart);
     if (drained != ESP_OK) {
         return drained;
     }
@@ -364,7 +443,7 @@ esp_err_t app_uart_send_break(void)
     if (!lock_tx(uart, CONTROL_LOCK_MS)) {
         return ESP_ERR_TIMEOUT;
     }
-    const esp_err_t err = send_break_when_idle();
+    const esp_err_t err = send_break_when_idle(uart);
     xSemaphoreGive(uart->tx_lock);
     return err;
 }
@@ -380,10 +459,7 @@ static esp_err_t change_settings(const app_uart_t *uart, const app_uart_settings
         }
         return err;
     }
-    portENTER_CRITICAL(&s_shared_lock);
-    s_settings = *settings;
-    portEXIT_CRITICAL(&s_shared_lock);
-
+    publish_settings(settings);
     err = save_settings(settings);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "settings applied but not saved: %s", esp_err_to_name(err));

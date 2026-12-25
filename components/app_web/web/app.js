@@ -177,6 +177,7 @@ const sender = new Sender((bytes) => connection.send(bytes), (...args) => setTim
     flash("lamp-tx");
   },
   onFailed: (unsent) => notify(`Sending failed: ${formatBytes(unsent)} not sent`),
+  onCancelled: (unsent) => notify(`Cancelled: ${formatBytes(unsent)} not sent`),
 });
 
 function receive(message) {
@@ -370,7 +371,7 @@ setInterval(() => {
 }, SENDING_POLL_MS);
 
 $("cancel").addEventListener("click", () => {
-  notify(`Cancelled: ${formatBytes(sender.cancel())} not sent`);
+  sender.cancel();
   focusInput();
 });
 

@@ -12,15 +12,16 @@ function setUp({ accept = true } = {}) {
   const sent = [];
   const timers = [];
   const failures = [];
+  const cancelled = [];
   const sender = new Sender(
     (chunk) => {
       if (accept) sent.push(Uint8Array.from(chunk));
       return accept;
     },
     (callback, delay) => timers.push({ callback, delay }),
-    { onFailed: (unsent) => failures.push(unsent) },
+    { onFailed: (unsent) => failures.push(unsent), onCancelled: (unsent) => cancelled.push(unsent) },
   );
-  return { sender, sent, timers, failures };
+  return { sender, sent, timers, failures, cancelled };
 }
 
 test("20000 bytes arrive unchanged with every third reply busy, one chunk at a time", () => {
@@ -116,23 +117,43 @@ test("an error for a chunk drops it and the rest, and reports how much", () => {
 });
 
 test("cancel still waits for the reply that is due, and does not retry", () => {
-  const { sender, sent, timers } = setUp();
+  const { sender, sent, timers, cancelled } = setUp();
   sender.push(new Uint8Array(1500));
-  assert.equal(sender.cancel(), 988);
+  sender.cancel();
+  assert.deepEqual(cancelled, [], "the fate of the chunk on its way is not known yet");
   sender.push(bytes("\x03"));
   assert.equal(sent.length, 1, "never two chunks in flight");
   sender.onReply({ t: "busy" });
   assert.equal(timers.length, 0);
+  assert.deepEqual(cancelled, [1500]);
   assert.deepEqual([...sent[1]], [3]);
   sender.onReply({ t: "sent", n: 1 });
   assert.equal(sender.pending, 0);
 });
 
+test("cancel does not count a chunk that was still sent", () => {
+  const { sender, sent, cancelled } = setUp();
+  sender.push(new Uint8Array(1500));
+  sender.cancel();
+  sender.onReply({ t: "sent", n: 512 });
+  assert.deepEqual(cancelled, [988]);
+  assert.equal(sent.length, 1);
+});
+
+test("a connection lost after cancel counts everything that may be missing", () => {
+  const { sender, cancelled } = setUp();
+  sender.push(new Uint8Array(1500));
+  sender.cancel();
+  assert.equal(sender.reset(), 1500);
+  assert.deepEqual(cancelled, []);
+});
+
 test("cancel during a retry wait drops that chunk too", () => {
-  const { sender, sent, timers } = setUp();
+  const { sender, sent, timers, cancelled } = setUp();
   sender.push(new Uint8Array(1500));
   sender.onReply({ t: "busy" });
-  assert.equal(sender.cancel(), 1500);
+  sender.cancel();
+  assert.deepEqual(cancelled, [1500]);
   timers.shift().callback();
   assert.equal(sent.length, 1);
   sender.push(bytes("a"));

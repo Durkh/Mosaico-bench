@@ -293,8 +293,8 @@ test("the policy of the device allows the page and nothing else", async () => {
   await openPage();
   const response = await page.run(`fetch("/").then((r) => r.headers.get("Content-Security-Policy"))`);
   assert.equal(response, "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws:");
-  assert.equal(await page.run(`getComputedStyle(document.querySelector(".xterm-rows span[class*=xterm-fg]")).color !==
-    getComputedStyle(document.querySelector(".xterm-rows")).color`), true, "colours of the target are shown");
+  await until("the target's colours", () => page.run(`[...document.querySelectorAll(".xterm-rows span[class*=xterm-fg]")]
+    .some((span) => getComputedStyle(span).color !== getComputedStyle(document.querySelector(".xterm-rows")).color)`));
   finish();
 });
 

@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <string.h>
+
+#include "app_text.h"
+#include "test_util.h"
+
+#define COLS 10
+#define ROWS 3
+#define OSC_LIMIT 256
+
+/* Feeds a string literal, embedded NUL bytes included. */
+#define FEED(view, literal) feed(view, literal, sizeof(literal) - 1)
+
+static app_text_handle_t create_view(void)
+{
+    app_text_handle_t view = NULL;
+    CHECK(app_text_create(COLS, ROWS, &view) == ESP_OK);
+    CHECK(view != NULL);
+    return view;
+}
+
+static void feed(app_text_handle_t view, const char *data, size_t len)
+{
+    app_text_feed(view, (const uint8_t *)data, len);
+}
+
+static void feed_bytewise(app_text_handle_t view, const char *data, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        feed(view, data + i, 1);
+    }
+}
+
+static void check_rows(app_text_handle_t view, const char *top, const char *middle,
+                       const char *bottom)
+{
+    const char *const expected[ROWS] = { top, middle, bottom };
+    for (uint16_t row = 0; row < ROWS; row++) {
+        const char *actual = app_text_row(view, row);
+        if (strcmp(actual, expected[row]) != 0) {
+            fprintf(stderr, "row %u: expected \"%s\", got \"%s\"\n", (unsigned)row,
+                    expected[row], actual);
+            CHECK(!"row text");
+        }
+    }
+}
+
+/* Checks the rows after feeding whole, then again one byte at a time. */
+static void check_feed(const char *data, size_t len, const char *top, const char *middle,
+                       const char *bottom)
+{
+    app_text_handle_t view = create_view();
+    feed(view, data, len);
+    check_rows(view, top, middle, bottom);
+    app_text_clear(view);
+    feed_bytewise(view, data, len);
+    check_rows(view, top, middle, bottom);
+    app_text_destroy(&view);
+}
+
+#define CHECK_FEED(literal, top, middle, bottom) \
+    check_feed(literal, sizeof(literal) - 1, top, middle, bottom)
+
+static void test_lines(void)
+{
+    CHECK_FEED("a\r\nb", "a", "b", "");
+    CHECK_FEED("a\nb", "a", "b", "");
+    CHECK_FEED("1\n2\n3\n4", "2", "3", "4");
+}
+
+static void test_wrap(void)
+{
+    CHECK_FEED("0123456789AB", "0123456789", "AB", "");
+    CHECK_FEED("0123456789\r\nx", "0123456789", "x", "");
+    CHECK_FEED("0123456789\r\n\r\nx", "0123456789", "", "x");
+    CHECK_FEED("0123456789\rAB", "AB23456789", "", "");
+}
+
+static void test_cursor_controls(void)
+{
+    CHECK_FEED("50%\r100%", "100%", "", "");
+    CHECK_FEED("abc\b\bX", "aXc", "", "");
+    CHECK_FEED("\b\ba", "a", "", "");
+    CHECK_FEED("a\tb", "a       b", "", "");
+    CHECK_FEED("abc\r\tX", "abc     X", "", "");
+    CHECK_FEED("abcdefghi\r\tX", "abcdefghX", "", "");
+    CHECK_FEED("a\t\tb", "a", "b", "");
+}
+
+static void test_escape_sequences(void)
+{
+    CHECK_FEED("\x1b[31mred\x1b[0m", "red", "", "");
+    CHECK_FEED("\x1b]0;title\x07ok", "ok", "", "");
+    CHECK_FEED("\x1b]0;t\x1b\\ok", "ok", "", "");
+    CHECK_FEED("\x1b(Ba\x1b" "7b\x1b" "=c", "abc", "", "");
+    CHECK_FEED("\x1b]0;t\x1b[1mok", "ok", "", "");
+    CHECK_FEED("\x1b[3\x1b[1mok", "ok", "", "");
+    CHECK_FEED("a\x1b[3\nmb", "a", "b", "");
+    CHECK_FEED("\x1b[3\x18ok", "ok", "", "");
+    CHECK_FEED("\x1b[\xc3\xa9x", "?x", "", "");
+}
+
+static void check_osc(size_t payload_len, const char *expected)
+{
+    app_text_handle_t view = create_view();
+    FEED(view, "\x1b]");
+    for (size_t i = 0; i < payload_len; i++) {
+        FEED(view, "t");
+    }
+    FEED(view, "\x07ok");
+    check_rows(view, expected, "", "");
+    app_text_destroy(&view);
+}
+
+static void test_osc_limit(void)
+{
+    check_osc(OSC_LIMIT, "ok");
+    check_osc(OSC_LIMIT + 1, "tok"); /* Abandoned: the rest is ordinary text. */
+}
+
+static void test_non_ascii_and_controls(void)
+{
+    CHECK_FEED("\xc3\xa9x", "?x", "", "");
+    CHECK_FEED("\xe2\x82\xac\xf0\x9f\x98\x80x", "??x", "", "");
+    CHECK_FEED("\x80\xff\xc0x", "???x", "", "");
+    CHECK_FEED("\xc3x\xe2\x82\ny", "?x?", "y", "");
+    CHECK_FEED("\x00\x07\x7fz", "z", "", "");
+}
+
+static void test_notice(void)
+{
+    app_text_handle_t view = create_view();
+    FEED(view, "ab");
+    app_text_notice(view, "gap");
+    check_rows(view, "ab", "-- gap --", "");
+    FEED(view, "cd");
+    check_rows(view, "ab", "-- gap --", "cd");
+
+    app_text_clear(view);
+    app_text_notice(view, "gap");
+    check_rows(view, "-- gap --", "", "");
+
+    app_text_clear(view);
+    FEED(view, "ab\r\n");
+    app_text_notice(view, "much too long");
+    FEED(view, "c");
+    check_rows(view, "ab", "-- much to", "c");
+
+    app_text_clear(view);
+    FEED(view, "\t");
+    app_text_notice(view, "\xc3\n");
+    check_rows(view, "-- ?? --", "", "");
+    app_text_destroy(&view);
+}
+
+static void test_clear(void)
+{
+    app_text_handle_t view = create_view();
+    FEED(view, "1\n2\n3\n4\x1b[");
+    app_text_clear(view);
+    check_rows(view, "", "", "");
+    FEED(view, "m");
+    check_rows(view, "m", "", "");
+    app_text_destroy(&view);
+}
+
+static void test_invalid_arguments(void)
+{
+    app_text_handle_t view = NULL;
+    CHECK(app_text_create(0, ROWS, &view) == ESP_ERR_INVALID_ARG);
+    CHECK(app_text_create(COLS, 0, &view) == ESP_ERR_INVALID_ARG);
+    CHECK(app_text_create(COLS, ROWS, NULL) == ESP_ERR_INVALID_ARG);
+    CHECK(view == NULL);
+    app_text_feed(NULL, (const uint8_t *)"a", 1);
+    app_text_notice(NULL, "a");
+    app_text_clear(NULL);
+    CHECK(strcmp(app_text_row(NULL, 0), "") == 0);
+
+    view = create_view();
+    app_text_feed(view, NULL, 1);
+    app_text_notice(view, NULL);
+    CHECK(strcmp(app_text_row(view, ROWS), "") == 0);
+    check_rows(view, "", "", "");
+    app_text_destroy(&view);
+    CHECK(view == NULL);
+    app_text_destroy(&view);
+    app_text_destroy(NULL);
+}
+
+int main(void)
+{
+    RUN_TEST(test_lines);
+    RUN_TEST(test_wrap);
+    RUN_TEST(test_cursor_controls);
+    RUN_TEST(test_escape_sequences);
+    RUN_TEST(test_osc_limit);
+    RUN_TEST(test_non_ascii_and_controls);
+    RUN_TEST(test_notice);
+    RUN_TEST(test_clear);
+    RUN_TEST(test_invalid_arguments);
+    return 0;
+}

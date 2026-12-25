@@ -23,3 +23,4 @@ function(add_component_test name component)
 endfunction()
 
 add_component_test(record app_record app_record.c)
+add_component_test(text app_text app_text.c)

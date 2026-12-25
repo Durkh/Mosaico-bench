@@ -41,6 +41,10 @@ holds the lock for its whole copy, so split chunks stay contiguous.
 - `read` returns `ESP_ERR_NOT_FOUND` when caught up, `ESP_ERR_INVALID_SIZE` if
   `cap < APP_RECORD_MAX_PAYLOAD` and `ESP_ERR_INVALID_ARG` for a cursor above
   `head`. Keep the cursor after any error.
+- Payload bytes can spell a valid-looking header. Cursors taken from `entry.next`
+  never point into a payload, so only a made-up cursor can reach one. It then yields
+  one wrong entry of 1 to `APP_RECORD_MAX_PAYLOAD` bytes from inside the record, never
+  an access outside it; the next read continues after that or reports a gap.
 - `APP_RECORD_FLAG_GAP`: data before this entry was dropped. Set for a cursor
   that fell behind or does not start an entry (the read resumes at the oldest
   one), and for cursor 0 if data was dropped since the last clear.

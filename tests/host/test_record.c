@@ -170,6 +170,23 @@ static void test_stale_cursor_gap(void)
     app_record_destroy(&record);
 }
 
+static void test_cursor_at_tail_no_gap(void)
+{
+    app_record_handle_t record = create_record();
+    for (unsigned n = 0; n < NUMBERED_COUNT; n++) {
+        append_numbered(record, n);
+    }
+    /* Older entries are gone, but not the one this cursor was waiting for. */
+    const uint64_t tail = app_record_stats(record).tail;
+    CHECK(tail > 0);
+    const app_record_entry_t oldest = read_ok(record, 0);
+    const app_record_entry_t entry = read_ok(record, tail);
+    CHECK(entry.flags == 0);
+    CHECK(entry.time_us == oldest.time_us);
+    CHECK(entry.next == oldest.next);
+    app_record_destroy(&record);
+}
+
 static void test_fresh_cursor_no_gap(void)
 {
     app_record_handle_t record = create_record();
@@ -269,6 +286,26 @@ static void test_forged_header_rejected(void)
     app_record_destroy(&record);
 }
 
+/* A forged header without a payload would yield an entry of length 0. */
+static void test_forged_empty_header_rejected(void)
+{
+    app_record_handle_t record = create_record();
+    append_text(record, "a", 1);
+    const uint64_t second = read_ok(record, 0).next;
+    const uint64_t header_size = second - 1;
+
+    uint8_t forged[64] = { 0 };
+    const uint64_t forged_pos = second + header_size;
+    memcpy(forged, &forged_pos, sizeof(forged_pos));
+    CHECK(app_record_append(record, APP_RECORD_SRC_UART, APP_RECORD_KIND_IN, 2,
+                            forged, sizeof(forged)) == ESP_OK);
+
+    const app_record_entry_t entry = read_ok(record, forged_pos);
+    CHECK(entry.flags == APP_RECORD_FLAG_GAP);
+    CHECK(entry.len == 1);
+    app_record_destroy(&record);
+}
+
 static unsigned s_lock_depth;
 static unsigned s_lock_count;
 
@@ -341,6 +378,7 @@ int main(void)
     RUN_TEST(test_wrap_drops_oldest);
     RUN_TEST(test_payload_crosses_end);
     RUN_TEST(test_stale_cursor_gap);
+    RUN_TEST(test_cursor_at_tail_no_gap);
     RUN_TEST(test_fresh_cursor_no_gap);
     RUN_TEST(test_mid_entry_cursor_gap);
     RUN_TEST(test_clear);
@@ -348,6 +386,7 @@ int main(void)
     RUN_TEST(test_drop_after_clear);
     RUN_TEST(test_future_cursor);
     RUN_TEST(test_forged_header_rejected);
+    RUN_TEST(test_forged_empty_header_rejected);
     RUN_TEST(test_lock_is_balanced);
     RUN_TEST(test_rejects_invalid_arguments);
     return 0;

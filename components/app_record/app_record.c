@@ -82,8 +82,9 @@ static bool load_entry(const struct app_record *record, uint64_t pos, entry_head
         return false;
     }
     ring_read(record, pos, header, sizeof(*header));
-    /* The length bound protects the caller's buffer if payload bytes mimic a position. */
-    return header->pos == pos && header->len <= APP_RECORD_MAX_PAYLOAD &&
+    /* Payload bytes can mimic a position. The upper bound then protects the caller's
+     * buffer; no real entry is empty. */
+    return header->pos == pos && header->len > 0 && header->len <= APP_RECORD_MAX_PAYLOAD &&
            header->len <= record->head - pos - sizeof(*header);
 }
 

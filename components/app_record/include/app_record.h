@@ -20,7 +20,7 @@ typedef enum { APP_RECORD_KIND_IN = 0, APP_RECORD_KIND_EVENT = 1 } app_record_ki
 
 typedef struct {
     uint8_t *buffer; size_t capacity;           /* borrowed; must outlive the record */
-    void (*lock)(void *); void (*unlock)(void *); void *lock_ctx; /* NULL on host */
+    void (*lock)(void *); void (*unlock)(void *); void *lock_ctx; /* Both or neither. */
 } app_record_config_t;
 
 typedef struct {

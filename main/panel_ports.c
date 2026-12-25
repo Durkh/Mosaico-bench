@@ -61,7 +61,7 @@ static void apply_task(void *arg)
     }
 }
 
-/* app_uart_apply() can wait 2 s for a break in progress, so another task calls it. */
+/* app_uart_apply() can wait 3 s for a break and for queued data, so another task calls it. */
 static esp_err_t apply(void *ctx, const app_uart_settings_t *settings)
 {
     const panel_ports_t *ports = ctx;

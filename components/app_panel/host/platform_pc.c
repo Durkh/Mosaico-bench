@@ -12,7 +12,7 @@
 #include "qrcodegen.h"
 
 #define PRODUCER_MS        10
-#define UART_CHUNK         120 /* What the device's driver delivers at a time. */
+#define UART_CHUNK         64 /* What the device's driver delivers at a time. */
 #define FLOOD_BYTES_PER_MS 90
 #define RECORD_KB          1024
 #define QR_MAX_VERSION     10
@@ -87,9 +87,9 @@ static void report(const char *text)
 static void flood(uint64_t elapsed_ms)
 {
     while (device.flood_bytes + UART_CHUNK <= elapsed_ms * FLOOD_BYTES_PER_MS) {
-        for (size_t used = 0; used < UART_CHUNK; used += UART_CHUNK / 3) {
-            snprintf((char *)device.chunk + used, UART_CHUNK / 3 + 1, "%10" PRIu64 " %-27s\r\n",
-                     device.flood_bytes + used, "bytes sent before this");
+        for (size_t used = 0; used < UART_CHUNK; used += UART_CHUNK / 2) {
+            snprintf((char *)device.chunk + used, UART_CHUNK / 2 + 1, "%10" PRIu64 " %-19s\r\n",
+                     device.flood_bytes + used, "bytes before this");
         }
         receive(device.chunk, UART_CHUNK);
         device.flood_bytes += UART_CHUNK;

@@ -14,7 +14,7 @@
 #define TICK_MS       50
 #define STATUS_TICKS  10 /* Between two status calls. */
 #define ALERT_TICKS   40
-#define REQUEST_TICKS 60 /* How long a requested setting is the base of the next one. */
+#define REQUEST_TICKS 100 /* How long a requested setting is the base of the next one. */
 #define BIND_LIMIT    128
 #define TEXT_LIMIT    64
 #define BLOCK         "\xe2\x96\x88" /* The cursor. */
@@ -445,6 +445,25 @@ static void test_skip(void)
     ticks(12);
     CHECK_TEXT(ROW(12), "line 0011999");
     CHECK_TEXT(ROW(13), "login: " BLOCK);
+    stop();
+}
+
+/* 921600 baud for 30 s, in the pieces of 64 bytes in which the UART driver delivers it. */
+static void test_keeps_up_with_the_fastest_output(void)
+{
+    char line[65];
+    start(sizeof(ring));
+    for (int tick = 0, number = 0; tick < 600; tick++) {
+        for (int i = 0; i < 921600 / 10 / 64 / (1000 / TICK_MS); i++) {
+            snprintf(line, sizeof(line), "line %07d%50s\r\n", number++, "");
+            receive(line);
+        }
+        ticks(1);
+        CHECK_TEXT(TEXT(OUTPUT_ALERT), "");
+    }
+    receive("last");
+    ticks(1);
+    CHECK_TEXT(ROW(13), "last" BLOCK);
     stop();
 }
 
@@ -885,6 +904,7 @@ int main(void)
     RUN_TEST(test_gap_notice);
     RUN_TEST(test_gap_after_pause);
     RUN_TEST(test_skip);
+    RUN_TEST(test_keeps_up_with_the_fastest_output);
     RUN_TEST(test_burst_without_marks);
     RUN_TEST(test_alert_waits_for_output_view);
     RUN_TEST(test_failed_send_waits_for_loss_alert);

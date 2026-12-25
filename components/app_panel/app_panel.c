@@ -16,8 +16,9 @@
 #define TICK_MS          50
 #define STATUS_TICKS     (500 / TICK_MS)
 #define ALERT_TICKS      (2000 / TICK_MS)
-#define REQUEST_TICKS    (3000 / TICK_MS) /* Longer than a settings change can take. */
-#define ENTRIES_PER_TICK 64
+/* A settings change usually takes 2.5 s at most, and may wait for one before it. */
+#define REQUEST_TICKS    (5000 / TICK_MS)
+#define ENTRIES_PER_TICK 128 /* 921600 baud brings 72, of 64 bytes each. */
 #define FLUSH_TIMEOUT_MS 1000
 
 /* Too far behind, the view jumps to a remembered entry near the newest one. */

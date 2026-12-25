@@ -56,7 +56,7 @@ next tick.
 ## Ports
 
 **Ports must return promptly.** They run on the UI loop, and the screen and touch
-freeze while they do. `app_uart_apply()` can wait about 2 s, so the owner must pass
+freeze while they do. `app_uart_apply()` can take a little over 3 s, so the owner must pass
 the settings to another task and return at once.
 
 | Port | Contract |
@@ -69,13 +69,20 @@ the settings to another task and return at once.
 
 The highlighted settings are always those from `status`, so a change that failed is
 seen as no change. Each press reads `status` again and changes one setting of what is in
-force, so changes made elsewhere are kept. Earlier presses not yet in force are included
-too, for 3 s after the last one, so quick presses do not undo each other. If the same
-setting is changed on the screen and elsewhere within that time, the screen can win.
+force. Earlier presses not yet in force are included too, for 5 s after the last one, so
+quick presses do not undo each other.
+
+A request holds all four settings as they were at the press, and `apply` may carry it out
+later. A change made elsewhere before the press is kept, but one made while the request
+waits is reverted, also if it is to another setting. In this application that is usually an
+instant. A Break and output still being sent can stretch it to about 2.5 s, and a second
+request behind a first one waits about twice that. If a setting is changed and changed back
+before the first change is in force, the next quick press on another setting can bring the
+first change back.
 
 ## Behaviour
 
-- Every 50 ms up to 64 record entries go through `app_text` to 14 rows of 41
+- Every 50 ms up to 128 record entries go through `app_text` to 14 rows of 41
   columns. Only elements that changed are sent to GSP.
 - Pause stops reading; recording goes on. Resume continues at the same place.
 - `GAP` shows `earlier output was dropped`. `CLEARED` empties the view, also when

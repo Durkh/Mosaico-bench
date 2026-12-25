@@ -34,8 +34,9 @@ until reboot. The record and `app_auth` each have a mutex.
 ## The screen's ports
 
 `panel_ports.c` implements the ports of [`app_panel`](../components/app_panel/README.md).
-They run on the UI loop and return promptly. `app_uart_apply()` can wait 2 s, so the task
-`panel_apply` calls it; if several changes are requested meanwhile, the last one wins.
+They run on the UI loop and return promptly. `app_uart_apply()` can take a little over 3 s,
+so the task `panel_apply` calls it; if several changes are requested meanwhile, the last
+one wins.
 
 QR codes are made with the generator inside `espressif/qrcode`, not with its public
 `esp_qrcode_generate()`, which logs the encoded text: here a password or PIN. The header

@@ -2,12 +2,14 @@
 /* HTTP side: request checks, login, static files and incoming WebSocket frames. */
 #include "app_web.h"
 
+#include <errno.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -25,7 +27,7 @@
 
 #define SERVER_STACK_SIZE   6144
 #define MAX_SESSIONS        10
-#define RECEIVE_TIMEOUT_S   2 /* An incomplete request or frame holds the server task. */
+#define RECEIVE_LIMIT_US    (3 * 1000 * 1000) /* For a whole request or frame; see receive(). */
 #define SEND_TIMEOUT_S      5 /* A viewer blocked for this long is closed. */
 #define HOST_SIZE           32 /* An IPv4 address and port. */
 #define ORIGIN_SIZE         48
@@ -62,6 +64,7 @@ typedef struct {
     char boot[APP_WEB_BOOT_LEN + 1];
     atomic_bool ready;              /* Set once every handler is registered. */
     char input[APP_WEB_MAX_TEXT];   /* Server task only: one body or frame payload. */
+    int64_t receive_deadline;       /* Server task only; 0 between requests and frames. */
 } app_web_t;
 
 _Static_assert(APP_WEB_MAX_LOGIN <= APP_WEB_MAX_TEXT && APP_WEB_MAX_BINARY <= APP_WEB_MAX_TEXT &&
@@ -69,6 +72,61 @@ _Static_assert(APP_WEB_MAX_LOGIN <= APP_WEB_MAX_TEXT && APP_WEB_MAX_BINARY <= AP
 
 /* The single web server; lives until reboot once started. */
 static app_web_t *s_web;
+
+/* --- Receiving --- */
+
+/* Replaces the server's receive function. The server task reads one request or
+ * frame at a time and does nothing else meanwhile, so a client must not be able to
+ * draw that out. The first read, which only happens once data has arrived, starts
+ * the clock; end_receive() stops it, so idle connections are not limited. */
+static int receive(httpd_handle_t server, int fd, char *buf, size_t size, int flags)
+{
+    if (s_web->receive_deadline == 0) {
+        s_web->receive_deadline = esp_timer_get_time() + RECEIVE_LIMIT_US;
+    }
+    while (true) {
+        const int64_t left = s_web->receive_deadline - esp_timer_get_time();
+        if (left <= 0) {
+            ESP_LOGW(TAG, "request or frame too slow; closing the connection");
+            return HTTPD_SOCK_ERR_FAIL; /* A timeout error could be retried. */
+        }
+        const int len = recv(fd, buf, size, flags | MSG_DONTWAIT);
+        if (len >= 0) {
+            return len;
+        }
+        if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            return HTTPD_SOCK_ERR_FAIL;
+        }
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(fd, &readable);
+        struct timeval wait = { .tv_sec = left / 1000000, .tv_usec = left % 1000000 };
+        if (select(fd + 1, &readable, NULL, NULL, &wait) < 0) {
+            return HTTPD_SOCK_ERR_FAIL;
+        }
+    }
+}
+
+/* Has to follow the last read of every request and frame, or the next one on any
+ * connection would inherit the deadline. */
+static void end_receive(void)
+{
+    s_web->receive_deadline = 0;
+}
+
+/* Reads the whole body into the input buffer, unless it is too large to accept. */
+static bool receive_body(httpd_req_t *req)
+{
+    size_t received = 0;
+    while (req->content_len <= APP_WEB_MAX_LOGIN && received < req->content_len) {
+        const int len = httpd_req_recv(req, s_web->input + received, req->content_len - received);
+        if (len <= 0) {
+            return false;
+        }
+        received += (size_t)len;
+    }
+    return true;
+}
 
 /* --- Request checks --- */
 
@@ -118,8 +176,8 @@ static const char *find_refusal(httpd_req_t *req, unsigned needs)
     return req->content_len > APP_WEB_MAX_LOGIN ? STATUS_TOO_LARGE : NULL;
 }
 
-/* Returns what the handler has to return: the server reads the rest of a small
- * body and keeps the connection, but must not be kept busy by a large one. */
+/* Returns what the handler has to return: the body of an oversized request was not
+ * read, so its connection cannot go on. */
 static esp_err_t respond(httpd_req_t *req, const char *status)
 {
     const bool keep = req->content_len <= APP_WEB_MAX_LOGIN;
@@ -129,33 +187,25 @@ static esp_err_t respond(httpd_req_t *req, const char *status)
     return keep ? err : ESP_FAIL;
 }
 
-/* Every handler starts here. If it returns false, a refusal has been sent and
- * *result is what the handler has to return. */
+/* Every handler starts here. If it returns true, the body is in the input buffer.
+ * Otherwise the request is dealt with, and *result is what the handler has to
+ * return. The body is read even for a refusal: left to the server, that would
+ * happen after the handler, where end_receive() cannot follow. */
 static bool admit(httpd_req_t *req, unsigned needs, esp_err_t *result)
 {
-    const char *refusal = find_refusal(req, needs);
-    if (refusal) {
-        *result = respond(req, refusal);
-        return false;
-    }
     app_web_viewers_keep(req->handle);
-    return true;
+    const bool complete = receive_body(req);
+    end_receive();
+    const char *refusal = complete ? find_refusal(req, needs) : NULL;
+    if (complete && !refusal) {
+        return true;
+    }
+    mbedtls_platform_zeroize(s_web->input, APP_WEB_MAX_LOGIN); /* May hold a PIN. */
+    *result = complete ? respond(req, refusal) : ESP_FAIL;
+    return false;
 }
 
 /* --- HTTP handlers --- */
-
-static bool receive_body(httpd_req_t *req)
-{
-    size_t received = 0;
-    while (received < req->content_len) {
-        const int len = httpd_req_recv(req, s_web->input + received, req->content_len - received);
-        if (len <= 0) {
-            return false;
-        }
-        received += (size_t)len;
-    }
-    return true;
-}
 
 static esp_err_t respond_to_login(httpd_req_t *req, app_auth_result_t result, const char *token)
 {
@@ -179,9 +229,6 @@ static esp_err_t handle_login(httpd_req_t *req)
     esp_err_t err;
     if (!admit(req, NEEDS_ORIGIN, &err)) {
         return err;
-    }
-    if (!receive_body(req)) {
-        return ESP_FAIL;
     }
     char pin[APP_WEB_PIN_SIZE];
     const bool ok = app_web_parse_login(s_web->input, req->content_len, pin);
@@ -427,6 +474,7 @@ static esp_err_t handle_ws(httpd_req_t *req)
         /* With a length of 0 this would read the next frame's header. */
         err = httpd_ws_recv_frame(req, &frame, (size_t)limit);
     }
+    end_receive();
     if (frame.type == HTTPD_WS_TYPE_CLOSE) {
         /* Also reported for a lost connection. The server closes the socket itself. */
         return ESP_OK;
@@ -439,16 +487,19 @@ static esp_err_t handle_ws(httpd_req_t *req)
 
 /* --- Server --- */
 
-/* Called on the server task for every new connection. Without this, each small
- * write of a response or viewer can wait for the client's delayed acknowledgement
- * of the one before. */
+/* Called on the server task for every new connection. */
 static esp_err_t prepare_socket(httpd_handle_t server, int fd)
 {
+    /* New connections need no login, so they must not make a viewer the least
+     * recently used one, which the server closes when it runs out. */
+    app_web_viewers_keep(server);
+    /* Otherwise each small write of a response or viewer can wait for the client's
+     * delayed acknowledgement of the one before. */
     const int no_delay = 1;
     if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay)) != 0) {
         ESP_LOGW(TAG, "TCP_NODELAY not set; typing may lag");
     }
-    return ESP_OK;
+    return httpd_sess_set_recv_override(server, fd, receive);
 }
 
 /* Called on the server task for every session that ends. No other task may still
@@ -460,6 +511,7 @@ static void close_socket(httpd_handle_t server, int fd)
         app_web_viewer_close(viewer);
     }
     app_web_download_release(fd);
+    end_receive(); /* A failed read ends here without reaching a handler. */
     close(fd);
 }
 
@@ -491,12 +543,11 @@ static esp_err_t start_server(app_web_t *web)
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.stack_size = SERVER_STACK_SIZE;
     config.max_open_sockets = MAX_SESSIONS;
-    config.recv_wait_timeout = RECEIVE_TIMEOUT_S;
     config.send_wait_timeout = SEND_TIMEOUT_S;
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.open_fn = prepare_socket;
     config.close_fn = close_socket;
-    /* Browsers keep idle connections; viewers are kept out of this, see admit(). */
+    /* Browsers keep idle connections; app_web_viewers_keep() protects viewers. */
     config.lru_purge_enable = true;
     httpd_handle_t server;
     esp_err_t err = httpd_start(&server, &config);

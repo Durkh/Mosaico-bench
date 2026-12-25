@@ -143,10 +143,17 @@ which takes up to about half a minute while the target is silent.
 
 ## Limits
 
-- 10 connections. Idle ones are closed to make room, but never viewers.
-- The HTTP server handles one request at a time. A client that stops in the middle
-  of a request or frame holds it for up to 2 s, and one that stops reading a page
-  file for 5 s or more. Viewers keep receiving meanwhile, but typed input waits.
+- 10 connections. The least recently used one is closed to make room. Viewers are
+  marked as used on every new connection and request, before any check, so clients
+  that are not logged in cannot push them out.
+- The HTTP server handles one request at a time. Receiving a request with its body,
+  or a frame, may take 3 s in total from its first byte; then the connection is
+  closed. Idle connections are not limited. Viewers keep receiving meanwhile, but
+  typed input waits. The limit is per request: a client that keeps sending slow
+  ones, even without logging in, delays typing again each time.
+- A client that stops reading a page file holds the server for 5 s or more.
+- One download at a time; others get 503. A stalled download ends, but a slow and
+  steady one keeps the only slot until it is complete.
 - Traffic is not encrypted.
 - PINs, tokens and UART contents are not logged here. `esp_http_server` logs
   request headers at debug level, so keep `CONFIG_LOG_MAXIMUM_LEVEL` at info.

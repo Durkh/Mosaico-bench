@@ -282,6 +282,9 @@ static bool start_station(app_net_t *net)
                     succeeded(esp_wifi_start(), "station start");
     if (ok) {
         net->radio = RADIO_STATION;
+        /* For latency, not for entropy: with modem sleep, typed characters can wait
+         * for the next beacon. The network works without it, so only warn. */
+        (void)succeeded(esp_wifi_set_ps(WIFI_PS_NONE), "disabling modem sleep");
     }
     return ok;
 }

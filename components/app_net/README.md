@@ -43,6 +43,9 @@ noticed only when ESP-IDF's lost-IP timer expires, after
 `CONFIG_ESP_NETIF_IP_LOST_TIMER_INTERVAL` seconds (5 in this application);
 until then the state stays `JOINED`.
 
+Modem sleep is turned off on the saved network, so that typed characters are not
+held until the next beacon. If that fails, a warning is logged and joining goes on.
+
 Saved networks may be open, WPA, WPA2 or WPA3 personal. With a password, open
 and WEP access points are refused.
 

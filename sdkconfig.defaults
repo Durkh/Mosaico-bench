@@ -16,10 +16,8 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # built-in USB Serial/JTAG controller.
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 CONFIG_ESP_IRIS_TRANSPORT_USB=y
-CONFIG_ESP_IRIS_TRANSPORT_TCP=y
+# CONFIG_ESP_IRIS_TRANSPORT_TCP is not set
 CONFIG_ESP_IRIS_NVS_PARTITION_NAME="sysmeta"
-CONFIG_ESP_IRIS_TCP_PAIRING=y
-CONFIG_ESP_IRIS_TCP_DEFER_UNTIL_NETIF=y
 CONFIG_ESP_IRIS_USB_TASK_STACK_SIZE=2048
 CONFIG_ESP_IRIS_SERVICE_STACK_SIZE=4096
 CONFIG_ESP_IRIS_SERVICE_PERSISTENT=y
@@ -59,3 +57,11 @@ CONFIG_TINYUSB_CDC_COUNT=2
 # A station that keeps its association but loses its address is reported by
 # app_net after this many seconds.
 CONFIG_ESP_NETIF_IP_LOST_TIMER_INTERVAL=5
+
+# Web server: 10 sessions, 3 sockets of its own and a few to spare.
+CONFIG_HTTPD_WS_SUPPORT=y
+CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT=y
+CONFIG_LWIP_MAX_SOCKETS=16
+# Nothing uses the server's events. Posting them can hold the server task for up
+# to 2 s each when the default event loop is busy.
+# CONFIG_HTTPD_ENABLE_EVENTS is not set

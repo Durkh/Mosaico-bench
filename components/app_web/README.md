@@ -1,0 +1,170 @@
+# app_web
+
+The web server: it serves the page, guards it with `app_auth`, and streams the
+record to up to 4 browsers while accepting typed input. It depends on
+`app_record`, `app_uart`, `app_auth`, `app_net` (the device address),
+`esp_http_server`, lwIP sockets, `esp_timer`, Mbed TLS zeroization and cJSON.
+
+## Usage
+
+```c
+/* app_uart_start(record) and app_net_start() come first; auth and record were
+ * created with lock and unlock. */
+const app_web_config_t config = { .record = record, .auth = auth };
+ESP_ERROR_CHECK(app_web_start(&config));
+```
+
+A singleton on port 80 that lives until reboot; there is no stop. Call
+`app_web_start` once, from one task. It borrows both handles. A failed start
+releases everything and may be retried. `ESP_ERR_INVALID_STATE` means already
+started, `ESP_ERR_INVALID_ARG` a missing handle; other errors come from memory or
+the HTTP server.
+
+## HTTP
+
+Every request must name the device's current address as `Host`. A missing,
+oversized or wrong `Host` or `Origin` is answered with 403, a missing or invalid
+session with 401. The order is host, origin, session.
+
+| Request | Needs | Result |
+| --- | --- | --- |
+| `GET /`, `GET /<file>` | | Gzipped file, or 404 |
+| `POST /api/login`, `{"pin":"000042"}` | origin | 204 and cookie `sid`; 403 wrong PIN; 429 with `Retry-After: 30`; 400 malformed |
+| `GET /api/session` | session | 204 |
+| `GET /api/download?format=raw\|text` | session | Attachment; 400 other format; 503 while another download runs |
+| `GET /ws` | origin, session | WebSocket, checked before the handshake; 426 without an upgrade |
+
+Other methods get 405, bodies over 128 bytes 413.
+
+`raw` holds the received bytes only. `text` starts each line with a timestamp
+such as `[    0.412345] ` and shows events and dropped output as `-- text --` on
+lines of their own. A download ends where the record ended when it began; clearing
+the record ends it early.
+
+## WebSocket
+
+Client text frames, at most 1024 bytes, one flat JSON object each:
+
+```text
+{"t":"open","boot":"<id or empty>","cursor":N}   first message, once
+{"t":"set","baud":115200,"data":8,"parity":"N","stop":1}
+{"t":"break"}  {"t":"clear"}
+```
+
+Client binary frames: 1 to 512 bytes for the UART.
+
+Server text frames:
+
+```text
+{"t":"hello","boot":"<16 hex>","resumed":true|false}   first message
+{"t":"status","baud":..,"data":..,"parity":"N","stop":1,"rx":..,"tx":..,
+ "overruns":..,"line_errors":..,"dropped":..,"viewers":..}
+{"t":"sent","n":N}  {"t":"busy"}
+{"t":"error","code":"bad_request"|"bad_settings"|"full"|"uart"}
+```
+
+Server binary frames, one per record entry: `u8 version=1, u8 source, u8 kind,
+u8 flags, u64le next, i64le time_us, payload`. The values are those of
+`app_record`; `next` is the cursor to resume from.
+
+- `boot` is random per start. With a matching `boot` and a cursor the record has
+  reached, the stream continues there; otherwise it starts at 0 with
+  `resumed:false`.
+- `status` is sent every second, and at once when the settings or the number of
+  viewers change. Changed counters wait for the next one.
+- **Each binary frame gets exactly one reply, in order**: `sent`, `busy` (nothing
+  was queued; retry later) or `error`. A reply is never dropped: its place is
+  reserved before the data goes to the UART, and a viewer with 16 replies pending
+  is closed instead, with nothing sent.
+- `set` and `break` are answered only on failure: `bad_settings`, or `uart` with
+  an additional `"op":"set"` or `"op":"break"`, which tells it apart from the reply
+  to a binary frame. A successful `set` shows in the next `status`.
+- `clear` also appends the event `record cleared`, since readers learn of a clear
+  with the next entry.
+- Malformed text is answered with `bad_request`. Oversized and fragmented frames,
+  unknown frame types, and anything but `open` as the first message also close the
+  connection. The rest of such a frame is not read, so TCP may reset the
+  connection before the client has read the reason.
+- A fifth viewer gets `full` and is closed.
+
+## Tasks
+
+| Task | Work | Priority |
+| --- | --- | --- |
+| HTTP server | All requests and incoming frames, opening and closing viewers | 5 |
+| `web_viewer`, 4 | Everything sent to one viewer | 4 |
+| `web_worker` | `app_uart_apply()` and `app_uart_send_break()`, which wait up to 2 s | 4 |
+| `web_download` | One download | 3 |
+
+A viewer sends its replies, a due status and as many entries as fit in one batch
+of 4 KiB, with one `send()`. When it has caught up it sleeps until a reply wakes it
+or 10 ms have passed, then looks at the record again, which has no wake-up of its
+own. An echo is therefore delayed by at most 10 ms here, plus sending. At 90 KB/s
+this makes about 100 sends of 1 KB per second. `TCP_NODELAY` is set on every
+connection.
+
+`app_uart_send()` runs on the server task and can hold it for 20 ms while a break
+or settings change is in progress.
+
+## Lifetime of a viewer
+
+The server task alone opens and closes viewers and closes descriptors. The viewer
+task alone sends on the socket, with `send()` and its own framing:
+`httpd_ws_send_frame_async()` looks sessions up without a lock and does not notice
+partial writes. The server's own sends on such a socket are disabled and control
+frames are passed to this component, since otherwise the server task would answer
+pings itself, possibly blocking. No task holds a lock while it sends, and a viewer
+never calls the HTTP server, so the server task can wait for it.
+
+1. **Open.** The `open` message takes a free slot, sets its descriptor and cursor
+   and starts the waiting task, which sends `hello` first.
+2. **Send failure or 5 s without room for a batch.** The viewer shuts the socket
+   down, reports that it is finished and does not touch it again. The descriptor
+   stays open. The server task reads the end of the connection and goes to 4. lwIP
+   checks the timeout about once a second, so it can take a little over 5 s.
+3. **Client close or lost connection.** The server reports both as a close frame
+   and calls the close callback.
+4. **Close callback**, on the server task for every session that ends. It asks the
+   viewer to stop and waits up to 20 ms. A healthy viewer sends its last replies and
+   a close frame and is finished. Otherwise its send is blocked: the callback shuts
+   the socket down, which aborts that send at once and makes later ones fail, and
+   waits for the task. Only then is the descriptor closed. A stalled viewer thus
+   holds the server task for about 20 ms, once.
+5. **Slot reuse.** Closing empties the reply queue and changes the slot's
+   generation, so the result of a command still running on the worker is discarded.
+6. **Descriptor reuse.** A descriptor is closed after its viewer or download has
+   finished with it, so a new connection never receives old data.
+7. **Server stop** happens only if starting fails. Requests are refused until every
+   handler is registered, so there are no viewers then. The callback would close
+   them as in 4.
+
+A viewer that vanishes without closing is noticed when the send buffer is full,
+which takes up to about half a minute while the target is silent.
+
+## Limits
+
+- 10 connections. Idle ones are closed to make room, but never viewers.
+- The HTTP server handles one request at a time. A client that stops in the middle
+  of a request or frame holds it for up to 2 s, and one that stops reading a page
+  file for 5 s or more. Viewers keep receiving meanwhile, but typed input waits.
+- Traffic is not encrypted.
+- PINs, tokens and UART contents are not logged here. `esp_http_server` logs
+  request headers at debug level, so keep `CONFIG_LOG_MAXIMUM_LEVEL` at info.
+
+## Page files
+
+`embed_gz.py` compresses `web/**/*.{html,css,js}` at build time, with a fixed
+timestamp, into a header with their paths and types. New files need no other
+change.
+
+## Tests
+
+The wire format, message checks and download text are host tested (`tests/host`);
+cJSON comes from `managed_components`, so configure the firmware first. The tasks
+need the device. Checks to do there:
+
+- Stop one viewer from reading at 90 KB/s: the others continue, typing stays quick,
+  and it is closed after 5 to 6 s.
+- Reload the page repeatedly during output.
+- Send a break while typing from another viewer.
+- Look at the free stack of all tasks.

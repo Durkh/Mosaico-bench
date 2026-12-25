@@ -48,6 +48,7 @@ struct app_web_viewer {
     /* Set by the server task while the viewer task waits for start. */
     int fd;                         /* -1 if unused. */
     uint64_t cursor;
+    uint64_t head;                  /* Of the record when the viewer was opened. */
     bool resumed;
 
     /* Guarded by s_lock. */
@@ -258,7 +259,8 @@ static bool send_batch(app_web_viewer_t *viewer)
 static void stream(app_web_viewer_t *viewer)
 {
     viewer->batch_len = 0;
-    const size_t len = app_web_format_hello(s_service->boot, viewer->resumed, viewer->json);
+    const size_t len = app_web_format_hello(s_service->boot, viewer->resumed, viewer->head,
+                                            viewer->json);
     add_frame(viewer, APP_WEB_OP_TEXT, viewer->json, len);
     bool first = true;
     while (true) {
@@ -361,8 +363,8 @@ app_web_viewer_t *app_web_viewer_open(httpd_handle_t server, int fd,
         return NULL;
     }
     viewer->fd = fd;
-    viewer->resumed = strcmp(open->boot, s_service->boot) == 0 &&
-                      open->cursor <= app_record_stats(s_service->record).head;
+    viewer->head = app_record_stats(s_service->record).head;
+    viewer->resumed = strcmp(open->boot, s_service->boot) == 0 && open->cursor <= viewer->head;
     viewer->cursor = viewer->resumed ? open->cursor : 0;
     atomic_store(&viewer->stop, false);
     portENTER_CRITICAL(&s_lock);

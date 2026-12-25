@@ -75,7 +75,8 @@ size_t app_web_encode_frame(app_web_opcode_t opcode, size_t len,
 void app_web_encode_entry(const app_record_entry_t *entry, uint8_t out[APP_WEB_ENTRY_HEADER]);
 
 /* Server text messages. Return the length without the terminator. */
-size_t app_web_format_hello(const char *boot, bool resumed, char out[APP_WEB_JSON_SIZE]);
+size_t app_web_format_hello(const char *boot, bool resumed, uint64_t head,
+                            char out[APP_WEB_JSON_SIZE]);
 size_t app_web_format_status(const app_web_status_t *status, char out[APP_WEB_JSON_SIZE]);
 size_t app_web_format_reply(const app_web_reply_t *reply, char out[APP_WEB_JSON_SIZE]);
 

@@ -182,10 +182,11 @@ static void test_parse_login(void)
 static void test_server_messages(void)
 {
     char out[APP_WEB_JSON_SIZE];
-    CHECK(app_web_format_hello("0123456789abcdef", true, out) == strlen(out));
-    CHECK(strcmp(out, "{\"t\":\"hello\",\"boot\":\"0123456789abcdef\",\"resumed\":true}") == 0);
-    app_web_format_hello("0123456789abcdef", false, out);
-    CHECK(strstr(out, "\"resumed\":false}"));
+    CHECK(app_web_format_hello("0123456789abcdef", true, 5000000000, out) == strlen(out));
+    CHECK(strcmp(out, "{\"t\":\"hello\",\"boot\":\"0123456789abcdef\",\"resumed\":true,"
+                 "\"head\":5000000000}") == 0);
+    app_web_format_hello("0123456789abcdef", false, 0, out);
+    CHECK(strstr(out, "\"resumed\":false,\"head\":0}"));
 
     const app_web_status_t status = {
         .settings = { 115200, 8, 'N', 1 },

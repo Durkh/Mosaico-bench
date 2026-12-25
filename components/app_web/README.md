@@ -56,7 +56,7 @@ Client binary frames: 1 to 512 bytes for the UART.
 Server text frames:
 
 ```text
-{"t":"hello","boot":"<16 hex>","resumed":true|false}   first message
+{"t":"hello","boot":"<16 hex>","resumed":true|false,"head":N}   first message
 {"t":"status","baud":..,"data":..,"parity":"N","stop":1,"rx":..,"tx":..,
  "overruns":..,"line_errors":..,"dropped":..,"viewers":..}
 {"t":"sent","n":N}  {"t":"busy"}
@@ -70,6 +70,9 @@ u8 flags, u64le next, i64le time_us, payload`. The values are those of
 - `boot` is random per start. With a matching `boot` and a cursor the record has
   reached, the stream continues there; otherwise it starts at 0 with
   `resumed:false`.
+- `head` is where the record ended when the viewer was opened. Entries with
+  `next` up to `head` are history, all others arrived afterwards. If the stream
+  starts at `head`, there is no history.
 - `status` is sent every second, and at once when the settings or the number of
   viewers change. Changed counters wait for the next one.
 - **Each binary frame gets exactly one reply, in order**: `sent`, `busy` (nothing

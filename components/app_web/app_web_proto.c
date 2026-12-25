@@ -183,11 +183,12 @@ void app_web_encode_entry(const app_record_entry_t *entry, uint8_t out[APP_WEB_E
     put_u64le(out + 12, (uint64_t)entry->time_us);
 }
 
-size_t app_web_format_hello(const char *boot, bool resumed, char out[APP_WEB_JSON_SIZE])
+size_t app_web_format_hello(const char *boot, bool resumed, uint64_t head,
+                            char out[APP_WEB_JSON_SIZE])
 {
     return (size_t)snprintf(out, APP_WEB_JSON_SIZE,
-                            "{\"t\":\"hello\",\"boot\":\"%s\",\"resumed\":%s}", boot,
-                            resumed ? "true" : "false");
+                            "{\"t\":\"hello\",\"boot\":\"%s\",\"resumed\":%s,"
+                            "\"head\":%" PRIu64 "}", boot, resumed ? "true" : "false", head);
 }
 
 size_t app_web_format_status(const app_web_status_t *status, char out[APP_WEB_JSON_SIZE])

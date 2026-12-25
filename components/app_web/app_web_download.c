@@ -17,6 +17,12 @@
 #define TASK_STACK_SIZE     4096
 #define TASK_PRIORITY       3 /* Below the live viewers. */
 #define CHUNK_SIZE          4096
+/* A raw file has no place to mark a hole, so it must stay ahead of the entries that new
+ * output overwrites. This much of the ring can be overwritten before the first byte sent
+ * is. The longest pause to outlast is a send that blocks for 5 s, after which the server
+ * gives up. Meanwhile 921600 baud fills 634 KB: 92160 bytes/s, with a header of 24 bytes
+ * for as few as 64. The rest is to spare. */
+#define RAW_HEADROOM        (768u * 1024u)
 
 static const char *TAG = "app_web";
 
@@ -24,6 +30,7 @@ typedef struct {
     httpd_req_t *req;               /* Asynchronous copy; owned by the download task. */
     int fd;
     app_web_download_format_t format;
+    uint64_t start;                 /* Entries that end up to here are left out. */
     uint64_t end;                   /* Head of the record when the download began. */
 } job_t;
 
@@ -71,18 +78,44 @@ static void write_out(void *ctx, const void *data, size_t len)
     }
 }
 
+/* Where a file begins: at the oldest entry, or for a raw one with RAW_HEADROOM. */
+static uint64_t first_position(const app_record_stats_t *stats, app_web_download_format_t format)
+{
+    const uint64_t used = stats->head - stats->tail;
+    const uint64_t unused = stats->capacity - used;
+    if (format != APP_WEB_DOWNLOAD_RAW || unused >= RAW_HEADROOM) {
+        return stats->tail;
+    }
+    const uint64_t skipped = RAW_HEADROOM - unused;
+    return stats->tail + (skipped < used / 2 ? skipped : used / 2); /* For a small ring. */
+}
+
+/* Fails the download unless the file has everything from the start to the end of the job,
+ * or text that says where it does not. */
 static void write_entries(download_t *download)
 {
+    const job_t *job = &download->job;
+    const bool raw = job->format == APP_WEB_DOWNLOAD_RAW;
     app_web_text_t text = { 0 };
     app_record_entry_t entry;
     uint64_t cursor = 0;
-    /* After a clear, what is left lies beyond the end and is not part of this file. */
-    while (!download->failed &&
-            app_record_read(download->record, cursor, &entry, download->payload,
-                            sizeof(download->payload)) == ESP_OK &&
-            entry.next <= download->job.end) {
+    bool started = false;
+    while (!download->failed && job->start < job->end && cursor < job->end) {
+        /* The end is where an entry ended. If it cannot be reached exactly, the rest was
+         * cleared or overwritten. */
+        if (app_record_read(download->record, cursor, &entry, download->payload,
+                            sizeof(download->payload)) != ESP_OK || entry.next > job->end ||
+                (raw && started && (entry.flags & APP_RECORD_FLAG_GAP))) {
+            ESP_LOGW(TAG, "recording cleared or overwritten during a download");
+            download->failed = true;
+            return;
+        }
         cursor = entry.next;
-        if (download->job.format == APP_WEB_DOWNLOAD_TEXT) {
+        if (cursor <= job->start) {
+            continue;
+        }
+        started = true;
+        if (!raw) {
             app_web_text_entry(&text, &entry, download->payload, write_out, download);
         } else if (entry.kind == APP_RECORD_KIND_IN) {
             write_out(download, download->payload, entry.len);
@@ -131,10 +164,12 @@ esp_err_t app_web_download_begin(httpd_req_t *req, app_web_download_format_t for
     if (xSemaphoreTake(download->socket_idle, 0) != pdTRUE) {
         return ESP_ERR_INVALID_STATE;
     }
+    const app_record_stats_t stats = app_record_stats(download->record);
     job_t job = {
         .fd = httpd_req_to_sockfd(req),
         .format = format,
-        .end = app_record_stats(download->record).head,
+        .start = first_position(&stats, format),
+        .end = stats.head,
     };
     const esp_err_t err = httpd_req_async_handler_begin(req, &job.req);
     if (err != ESP_OK) {

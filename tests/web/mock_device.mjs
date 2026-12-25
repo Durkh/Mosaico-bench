@@ -81,6 +81,7 @@ export class MockDevice {
   failCommands = false;   /* Refuse settings changes and breaks. */
   breaks = 0;
   downloadGate = null;    /* A promise that a download waits for before it ends. */
+  cutDownload = false;    /* End a download without completing it. */
   onOpen = null;          /* Called after a viewer was opened, before it gets anything. */
   entriesPerTurn = Infinity; /* Lower it to make a replay last. */
 
@@ -298,12 +299,15 @@ export class MockDevice {
     response.once("close", () => { this.#downloading = false; });
     const parts = this.#entries.filter(({ kind }) => format === "text" || kind === IN).map(({ data }) => data);
     await this.downloadGate;
-    return response.writeHead(200, {
+    response.writeHead(200, {
       "Content-Type": format === "text" ? "text/plain; charset=utf-8" : "application/octet-stream",
       "Content-Disposition": `attachment; filename="mosaico-uart.${format === "text" ? "txt" : "bin"}"`,
       "Cache-Control": "no-cache",
       "X-Content-Type-Options": "nosniff",
-    }).end(Buffer.concat(parts));
+    });
+    const data = Buffer.concat(parts);
+    if (!this.cutDownload) return response.end(data);
+    return response.write(data.subarray(0, data.length / 2), () => response.destroy());
   }
 
   /* --- WebSocket --- */

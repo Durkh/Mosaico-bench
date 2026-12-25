@@ -115,7 +115,7 @@ class Page {
       const { text, url } = params.entry;
       /* Chrome reports the refusals that a login consists of, and the lost
        * connections made here on purpose. */
-      const expected = /\/api\/download/.test(url ?? "") && /503/.test(text) || /\/api\/(session|login)$/.test(url ?? "") || /ERR_CONNECTION|WebSocket connection to/.test(text);
+      const expected = /\/api\/download/.test(url ?? "") && /503|ERR_INCOMPLETE_CHUNKED_ENCODING/.test(text) || /\/api\/(session|login)$/.test(url ?? "") || /ERR_CONNECTION|WebSocket connection to/.test(text);
       if (!expected) this.problems.push(`${text} ${url ?? ""}`);
     }
   }
@@ -753,6 +753,22 @@ test("downloads save the recording, one at a time", async () => {
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+/* The device ends the connection when it cannot send all of what it began. */
+test("a download that was cut off is reported and not saved", async () => {
+  await openPage();
+  await page.shows("Welcome to Buildroot");
+  device.cutDownload = true;
+  await page.run(`window.saved = 0; HTMLAnchorElement.prototype.click = () => { window.saved++; }`);
+  await page.click("#settings");
+  await page.click('[data-download="raw"]');
+  await page.notice(/^The download was interrupted/);
+  assert.equal(await page.run("window.saved"), 0);
+  device.cutDownload = false;
+  await page.click('[data-download="raw"]');
+  await until("the next one", () => page.run("window.saved === 1"));
+  finish();
 });
 
 test("the keyboard can leave the terminal and reach the settings", async () => {

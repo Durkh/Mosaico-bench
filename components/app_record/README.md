@@ -51,5 +51,6 @@ holds the lock for its whole copy, so split chunks stay contiguous.
 - `APP_RECORD_FLAG_CLEARED`: the record was cleared since a non-zero cursor,
   including a caught-up one. GAP accompanies it only if data written after the
   clear was dropped too.
+- `stats.head` is a cursor behind the newest entry, and `stats.tail` one at the oldest.
 - `stats.dropped_bytes` counts payload bytes lost to overwriting over the life of
   the record; cleared data is not counted.

@@ -120,7 +120,9 @@
         <button type="button" data-download="raw">Download raw</button>
         <button type="button" data-download="text">Download text</button>
       </div>
-      <p class="hint">Text has the arrival time of each line. Raw is exactly what the target sent.</p>
+      <p class="hint">Text is the whole recording, with arrival times, and says where output is
+        missing. Raw is only what was received from the target. When the recording is nearly full,
+        raw leaves out the oldest part.</p>
       <dl id="counters">
         <dt>Received</dt><dd id="count-rx">0 B</dd>
         <dt>Sent</dt><dd id="count-tx">0 B</dd>

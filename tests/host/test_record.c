@@ -122,7 +122,7 @@ static void test_wrap_drops_oldest(void)
     const app_record_stats_t stats = app_record_stats(record);
     CHECK(stats.dropped_bytes + readable == NUMBERED_COUNT * NUMBERED_LEN);
     CHECK(stats.head == entry.next);
-    CHECK(stats.head - stats.tail <= CAPACITY);
+    CHECK(stats.capacity == CAPACITY && stats.head - stats.tail <= CAPACITY);
     app_record_destroy(&record);
 }
 

@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: Apache-2.0
+/* The part of ESP-IDF and FreeRTOS that the hardware side of the components uses, for
+ * running those files on a PC. CMakeLists.txt generates the headers that they include;
+ * each only includes this file. The shared fakes are in idf_shim.c; the drivers and the
+ * servers are faked by the test that needs them.
+ *
+ * There is one thread. A test runs the task it is interested in with idf_run_task(),
+ * which returns once that task would wait for ever. */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/types.h>
+
+#include "esp_err.h"
+
+/* --- What tests control --- */
+
+extern int64_t idf_time_us;                 /* Advanced by waiting. */
+/* Called by a task that has nothing to do before its wait times out; may queue
+ * something. Return false to end the task. */
+extern bool (*idf_on_idle)(void);
+/* Runs the task created with this name. */
+void idf_run_task(const char *name);
+
+/* --- Errors and logging --- */
+
+#define ESP_ERR_NVS_NOT_FOUND   0x1102
+const char *esp_err_to_name(esp_err_t err);
+
+/* Checks the format and its arguments, and prints nothing. */
+#define ESP_LOG_SHIM(tag, ...)  ((void)(tag), (void)snprintf(NULL, 0, __VA_ARGS__))
+#define ESP_LOGE ESP_LOG_SHIM
+#define ESP_LOGW ESP_LOG_SHIM
+#define ESP_LOGI ESP_LOG_SHIM
+
+/* --- System --- */
+
+int64_t esp_timer_get_time(void);
+#define MALLOC_CAP_SPIRAM       (1 << 10)
+#define MALLOC_CAP_8BIT         (1 << 2)
+void *heap_caps_malloc(size_t size, uint32_t caps);
+void heap_caps_free(void *data);
+void mbedtls_platform_zeroize(void *data, size_t len);
+
+/* --- FreeRTOS --- */
+
+typedef uint32_t TickType_t;
+typedef int BaseType_t;
+typedef unsigned UBaseType_t;
+typedef struct idf_queue *QueueHandle_t;
+typedef struct idf_queue *SemaphoreHandle_t;
+typedef struct idf_task *TaskHandle_t;
+typedef void (*TaskFunction_t)(void *);
+typedef int portMUX_TYPE;
+
+#define pdTRUE                  1
+#define pdFALSE                 0
+#define pdPASS                  pdTRUE
+#define portTICK_PERIOD_MS      10
+#define portMAX_DELAY           UINT32_MAX
+#define pdMS_TO_TICKS(ms)       ((TickType_t)(ms) / portTICK_PERIOD_MS)
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(mux) ((void)(mux))
+#define portEXIT_CRITICAL(mux)  ((void)(mux))
+
+QueueHandle_t xQueueCreate(UBaseType_t length, UBaseType_t item_size);
+BaseType_t xQueueSend(QueueHandle_t queue, const void *item, TickType_t wait);
+BaseType_t xQueueReceive(QueueHandle_t queue, void *item, TickType_t wait);
+UBaseType_t uxQueueMessagesWaiting(QueueHandle_t queue);
+void vQueueDelete(QueueHandle_t queue);
+SemaphoreHandle_t xSemaphoreCreateBinary(void);
+SemaphoreHandle_t xSemaphoreCreateMutex(void);
+BaseType_t xSemaphoreTake(SemaphoreHandle_t semaphore, TickType_t wait);
+BaseType_t xSemaphoreGive(SemaphoreHandle_t semaphore);
+void vSemaphoreDelete(SemaphoreHandle_t semaphore);
+BaseType_t xTaskCreate(TaskFunction_t function, const char *name, uint32_t stack, void *arg,
+                       UBaseType_t priority, TaskHandle_t *out);
+void vTaskDelete(TaskHandle_t task);
+void vTaskDelay(TickType_t ticks);
+TickType_t xTaskGetTickCount(void);
+
+/* --- NVS: nothing is stored and everything is accepted --- */
+
+typedef int nvs_handle_t;
+enum { NVS_READONLY, NVS_READWRITE };
+esp_err_t nvs_open(const char *name, int mode, nvs_handle_t *out);
+esp_err_t nvs_get_blob(nvs_handle_t nvs, const char *key, void *out, size_t *size);
+esp_err_t nvs_set_blob(nvs_handle_t nvs, const char *key, const void *data, size_t size);
+esp_err_t nvs_get_str(nvs_handle_t nvs, const char *key, char *out, size_t *size);
+esp_err_t nvs_set_str(nvs_handle_t nvs, const char *key, const char *text);
+esp_err_t nvs_commit(nvs_handle_t nvs);
+void nvs_close(nvs_handle_t nvs);
+
+/* --- UART and GPIO drivers: faked in test_uart.c --- */
+
+typedef int uart_port_t;
+enum { UART_NUM_1 = 1 };
+enum { UART_PIN_NO_CHANGE = -1 };
+enum { UART_HW_FLOWCTRL_DISABLE };
+enum { UART_SCLK_DEFAULT };
+typedef enum { UART_DATA_7_BITS = 2, UART_DATA_8_BITS } uart_word_length_t;
+typedef enum { UART_PARITY_DISABLE, UART_PARITY_EVEN = 2, UART_PARITY_ODD } uart_parity_t;
+typedef enum { UART_STOP_BITS_1 = 1, UART_STOP_BITS_2 = 3 } uart_stop_bits_t;
+typedef struct {
+    int baud_rate;
+    uart_word_length_t data_bits;
+    uart_parity_t parity;
+    uart_stop_bits_t stop_bits;
+    int flow_ctrl;
+    int source_clk;
+} uart_config_t;
+typedef enum {
+    UART_DATA, UART_BREAK, UART_BUFFER_FULL, UART_FIFO_OVF, UART_FRAME_ERR, UART_PARITY_ERR,
+} uart_event_type_t;
+typedef struct {
+    uart_event_type_t type;
+    size_t size;
+} uart_event_t;
+#define UART_INTR_FRAM_ERR      (1 << 3)
+#define UART_SIGNAL_INV_DISABLE 0
+#define UART_SIGNAL_TXD_INV     (1 << 22)
+#define ESP_INTR_FLAG_IRAM      (1 << 10)
+#define SOC_UART_FIFO_LEN       128
+esp_err_t uart_driver_install(uart_port_t port, int rx_size, int tx_size, int queue_length,
+                              QueueHandle_t *queue, int intr_flags);
+esp_err_t uart_driver_delete(uart_port_t port);
+esp_err_t uart_param_config(uart_port_t port, const uart_config_t *config);
+esp_err_t uart_set_pin(uart_port_t port, int tx, int rx, int rts, int cts);
+esp_err_t uart_enable_intr_mask(uart_port_t port, uint32_t mask);
+esp_err_t uart_set_rx_full_threshold(uart_port_t port, int threshold);
+esp_err_t uart_set_baudrate(uart_port_t port, uint32_t baud);
+esp_err_t uart_set_word_length(uart_port_t port, uart_word_length_t bits);
+esp_err_t uart_set_parity(uart_port_t port, uart_parity_t parity);
+esp_err_t uart_set_stop_bits(uart_port_t port, uart_stop_bits_t bits);
+esp_err_t uart_set_line_inverse(uart_port_t port, uint32_t mask);
+esp_err_t uart_get_buffered_data_len(uart_port_t port, size_t *size);
+esp_err_t uart_get_tx_buffer_free_size(uart_port_t port, size_t *size);
+esp_err_t uart_wait_tx_done(uart_port_t port, TickType_t wait);
+int uart_read_bytes(uart_port_t port, void *out, uint32_t len, TickType_t wait);
+int uart_write_bytes(uart_port_t port, const void *data, size_t len);
+enum { GPIO_PULLUP_ONLY };
+esp_err_t gpio_set_pull_mode(int gpio, int mode);
+
+/* --- HTTP server: faked in test_web_download.c --- */
+
+typedef struct {
+    int fd;
+} httpd_req_t;
+int httpd_req_to_sockfd(httpd_req_t *req);
+esp_err_t httpd_req_async_handler_begin(httpd_req_t *req, httpd_req_t **out);
+esp_err_t httpd_req_async_handler_complete(httpd_req_t *req);
+esp_err_t httpd_resp_set_type(httpd_req_t *req, const char *type);
+esp_err_t httpd_resp_set_hdr(httpd_req_t *req, const char *name, const char *value);
+esp_err_t httpd_resp_send_chunk(httpd_req_t *req, const char *data, ssize_t len);
+
+/* --- Wi-Fi and network interfaces: faked in test_net.c --- */
+
+typedef const char *esp_event_base_t;
+typedef void (*esp_event_handler_t)(void *ctx, esp_event_base_t base, int32_t id, void *data);
+extern esp_event_base_t const WIFI_EVENT, IP_EVENT;
+enum { WIFI_EVENT_STA_DISCONNECTED = 5 };
+enum { IP_EVENT_STA_GOT_IP, IP_EVENT_STA_LOST_IP };
+esp_err_t esp_event_loop_create_default(void);
+esp_err_t esp_event_handler_register(esp_event_base_t base, int32_t id,
+                                     esp_event_handler_t handler, void *ctx);
+
+typedef struct {
+    uint32_t addr; /* The first number is the lowest byte. */
+} esp_ip4_addr_t;
+#define IPSTR "%d.%d.%d.%d"
+#define IP2STR(ip) \
+    (int)((ip)->addr & 0xFF), (int)((ip)->addr >> 8 & 0xFF), \
+    (int)((ip)->addr >> 16 & 0xFF), (int)((ip)->addr >> 24 & 0xFF)
+typedef struct {
+    esp_ip4_addr_t ip;
+} esp_netif_ip_info_t;
+typedef struct {
+    esp_netif_ip_info_t ip_info;
+} ip_event_got_ip_t;
+typedef struct idf_netif esp_netif_t;
+typedef struct {
+    bool own;
+} esp_netif_config_t;
+#define ESP_NETIF_DEFAULT_WIFI_STA() { .own = false }
+#define ESP_NETIF_DEFAULT_WIFI_AP() { .own = true }
+esp_err_t esp_netif_init(void);
+esp_netif_t *esp_netif_new(const esp_netif_config_t *config);
+esp_err_t esp_netif_get_ip_info(esp_netif_t *netif, esp_netif_ip_info_t *out);
+esp_err_t esp_netif_attach_wifi_station(esp_netif_t *netif);
+esp_err_t esp_netif_attach_wifi_ap(esp_netif_t *netif);
+esp_err_t esp_wifi_set_default_wifi_sta_handlers(void);
+esp_err_t esp_wifi_set_default_wifi_ap_handlers(void);
+
+typedef enum { WIFI_MODE_STA = 1, WIFI_MODE_AP } wifi_mode_t;
+typedef enum { WIFI_IF_STA, WIFI_IF_AP } wifi_interface_t;
+typedef enum { WIFI_AUTH_OPEN, WIFI_AUTH_WPA_PSK = 2, WIFI_AUTH_WPA2_PSK } wifi_auth_mode_t;
+enum { WPA3_SAE_PWE_BOTH = 3 };
+enum { WIFI_STORAGE_RAM = 1 };
+enum { WIFI_PS_NONE };
+typedef struct {
+    uint8_t ssid[32], password[64];
+    struct {
+        wifi_auth_mode_t authmode;
+    } threshold;
+    int sae_pwe_h2e;
+} wifi_sta_config_t;
+typedef struct {
+    uint8_t ssid[32], password[64];
+    uint8_t ssid_len, channel, max_connection;
+    wifi_auth_mode_t authmode;
+} wifi_ap_config_t;
+typedef union {
+    wifi_ap_config_t ap;
+    wifi_sta_config_t sta;
+} wifi_config_t;
+typedef struct {
+    bool nvs_enable;
+} wifi_init_config_t;
+#define WIFI_INIT_CONFIG_DEFAULT() { .nvs_enable = true }
+esp_err_t esp_wifi_init(const wifi_init_config_t *config);
+esp_err_t esp_wifi_set_storage(int storage);
+esp_err_t esp_wifi_set_mode(wifi_mode_t mode);
+esp_err_t esp_wifi_set_config(wifi_interface_t interface, wifi_config_t *config);
+esp_err_t esp_wifi_set_ps(int mode);
+esp_err_t esp_wifi_start(void);
+esp_err_t esp_wifi_stop(void);
+esp_err_t esp_wifi_connect(void);
+esp_err_t esp_wifi_disconnect(void);
+
+enum { ESP_MAC_WIFI_SOFTAP = 1 };
+esp_err_t esp_read_mac(uint8_t *mac, int type);
+void esp_fill_random(void *data, size_t len);
+void bootloader_random_enable(void);

@@ -204,6 +204,7 @@ app_record_stats_t app_record_stats(app_record_handle_t record)
         stats.head = record->head;
         stats.tail = record->tail;
         stats.dropped_bytes = record->dropped_bytes;
+        stats.capacity = record->config.capacity;
         record_unlock(record);
     }
     return stats;

@@ -31,8 +31,10 @@ typedef struct {
 } app_record_entry_t;
 
 typedef struct {
-    uint64_t head, tail, dropped_bytes;
-} app_record_stats_t; /* dropped_bytes: payload bytes */
+    uint64_t head, tail;    /* Cursors: the end and the oldest entry; equal when empty. */
+    uint64_t dropped_bytes; /* Payload bytes. */
+    size_t capacity;        /* As created; head - tail stays within it. */
+} app_record_stats_t;
 
 typedef struct app_record *app_record_handle_t;
 

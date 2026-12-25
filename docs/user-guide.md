@@ -113,7 +113,11 @@ The PIN is new at every start of the Mosaico. Five wrong PINs lock the login for
 - After a lost connection the page reconnects and continues where it stopped. Text typed
   meanwhile is not sent. After a restart of the Mosaico it asks for the new PIN.
 
-**Download text** has an arrival time on each line. **Download raw** is what the target sent.
+**Download text** is the whole recording, with an arrival time on each line, and says where
+output is missing. **Download raw** is only what was received from the target. When the
+recording is nearly full, raw leaves out the oldest part, up to 768 KiB of the memory, so that
+new output does not overtake the download. If that happens all the same, or somebody clears the
+recording meanwhile, the page says that the download was interrupted: try again.
 
 ## Limits of the recording
 
@@ -121,7 +125,8 @@ The PIN is new at every start of the Mosaico. Five wrong PINs lock the login for
 - It has room for 4 MiB, or 2 MiB if less memory is free. Then the oldest output is dropped.
   Many small pieces need more room than their text. At a steady 921600 baud, 4 MiB last
   well under a minute; an ordinary boot log fits many times.
-- The terminal on the page keeps 20,000 lines. The downloads have all that is recorded.
+- The terminal on the page keeps 20,000 lines. `Download text` has all that is still
+  recorded.
 - What you type is recorded only if the target echoes it.
 
 **`data lost N times` counts occurrences, not bytes.** The hardware reports that it could

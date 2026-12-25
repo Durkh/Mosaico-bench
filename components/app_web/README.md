@@ -38,8 +38,16 @@ Other methods get 405, bodies over 128 bytes 413.
 
 `raw` holds the received bytes only. `text` starts each line with a timestamp
 such as `[    0.412345] ` and shows events and dropped output as `-- text --` on
-lines of their own. A download ends where the record ended when it began; clearing
-the record ends it early.
+lines of their own. A download ends where the record ended when it began. It is cut off,
+which browsers report as an interrupted download, if that end is cleared or overwritten
+before it was sent.
+
+A raw file cannot mark a hole, so it is also cut off when new output overwrites what it
+still has to send. To make that unlikely it needs 768 KiB of the ring that can be
+overwritten first, and leaves out as much of the oldest output as is missing from that:
+nothing until the ring is that close to full, then up to 768 KiB. That is enough for a send
+that blocks for 5 s, the longest that the server allows, at 921600 baud. A client that
+reads more slowly than the target prints for long enough is still cut off.
 
 ## WebSocket
 
@@ -185,7 +193,7 @@ Plain ES modules in `web/`, with no build step besides compression.
 - **Own lines** (events, dropped output, restarts) wait for the end of an escape
   sequence, and while a full-screen program runs appear as a message instead and in
   the terminal afterwards.
-- The terminal keeps 20,000 lines; the downloads have everything.
+- The terminal keeps 20,000 lines; the text download has everything still recorded.
 - Preferences are kept in the browser, the PIN is not.
 
 `embed_gz.py` compresses `web/**/*.{html,css,js,svg}` at build time, with a fixed
@@ -200,8 +208,8 @@ later) tests the modules, and the page in headless Chrome against
 `node tests/web/mock_device.mjs` and open the address it prints. A change to the
 contract above has to be made in the mock too.
 
-The wire format, message checks and download text are host tested (`tests/host`);
-cJSON comes from `managed_components`, so configure the firmware first. The tasks
+The wire format, message checks and the downloads are host tested (`tests/host`);
+cJSON comes from `managed_components`, so configure the firmware first. The other tasks
 need the device. Checks to do there:
 
 - Stop one viewer from reading at 90 KB/s: the others continue, typing stays quick,

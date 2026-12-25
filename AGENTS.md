@@ -1,7 +1,7 @@
 # Application development
 
 Read the owning component and its README before editing. Keep `main` as the
-device composition root and `app_hello` portable between device and PC.
+device composition root and `app_panel` portable between device and PC.
 
 For Wi-Fi credentials and other user-provisioned shared configuration, default
 to Vibe Mode's shared information through the public `mosaico_shared_get()` API.
@@ -18,7 +18,7 @@ from a read failure, write back defaults or create a second persistent copy.
 Clear temporary credential buffers after use. Store application-owned state
 separately from shared configuration.
 
-Hello World demonstrates reading configuration. Add connection lifecycle and
+Startup demonstrates reading configuration. Add connection lifecycle and
 retry behavior in a device networking component when the application needs it;
 use `WIFI_STORAGE_RAM` for credentials obtained from shared information. The PC
 backend has no device NVS; supply explicit test values at the platform boundary

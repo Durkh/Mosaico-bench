@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "app_config.h"
 #include "app_display.h"
-#include "app_hello.h"
 #include "esp_iris.h"
 #include "esp_log.h"
 #include "iris_ota_support.h"
@@ -13,10 +12,9 @@
 
 static const char *TAG = "bench_companion";
 
-/* The composition root retains owned handles, never controller internals. */
+/* The composition root retains owned handles. */
 static struct {
     esp_gsp_handle_t ui;
-    app_hello_handle_t controller;
 } application;
 
 void app_main(void)
@@ -56,8 +54,5 @@ void app_main(void)
     ESP_ERROR_CHECK(iris_screen_mirror_init());
     ESP_ERROR_CHECK(esp_gsp_esp_lcd_start(&config, &display, &application.ui));
     ESP_ERROR_CHECK(iris_screen_mirror_attach(application.ui));
-    ESP_ERROR_CHECK(app_hello_create(application.ui, &application.controller));
-    /* GSP retains the callback context. Device UI/controller live until reboot;
-     * teardown requires quiescing GSP before app_hello_destroy(), then closing UI. */
-    ESP_LOGI(TAG, "GSP Hello World ready");
+    ESP_LOGI(TAG, "Display ready");
 }

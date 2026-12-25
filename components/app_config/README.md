@@ -25,7 +25,7 @@ other storage errors. Every failure clears a non-NULL output in full.
 Successful reads describe saved configuration, not current network connectivity.
 
 The device entry point demonstrates loading and checking the result after
-Recovery starts. Missing or invalid configuration leaves Hello World's UI
+Recovery starts. Missing or invalid configuration leaves the UI
 available. It logs status only and clears its temporary snapshot with
 `mbedtls_platform_zeroize()`. A future networking component can consume this
 snapshot before it is cleared, copy the validated byte lengths into ESP-IDF's

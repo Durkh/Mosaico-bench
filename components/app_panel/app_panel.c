@@ -1,0 +1,874 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "app_panel.h"
+
+#include <inttypes.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "app_text.h"
+#define GSP_BUNDLE_ENABLE_RAW_IDS 1 /* The tables below address elements by bind. */
+#include "bundle_gsp.h"
+
+#define TICK_MS          50
+#define STATUS_TICKS     (500 / TICK_MS)
+#define ALERT_TICKS      (2000 / TICK_MS)
+#define REQUEST_TICKS    (3000 / TICK_MS) /* Longer than a settings change can take. */
+#define ENTRIES_PER_TICK 64
+#define FLUSH_TIMEOUT_MS 1000
+
+/* Too far behind, the view jumps to a remembered entry near the newest one. */
+#define SKIP_BEHIND  (256u * 1024u)
+#define SKIP_KEEP    (8u * 1024u) /* Kept before the newest entry: well over one screen. */
+#define MARK_SPACING (4u * 1024u)
+#define MARKS        4
+
+#define ROWS       14
+#define COLS       41
+#define TEXT_SIZE  64
+#define BLOCK_CHAR "\xe2\x96\x88" /* U+2588, the cursor. */
+
+#define QR_PIXELS      259 /* Side of the image in the scene. */
+#define QR_MARGIN      4   /* Modules. */
+#define QR_MAX_MODULES 57  /* Version 10: over 200 characters, 3 pixels per module. */
+#define QR_TEXT_SIZE   256
+
+#define KEY_ENTER  0x0D
+#define KEY_CTRL_C 0x03
+
+typedef enum { VIEW_OUTPUT, VIEW_SERIAL, VIEW_CONNECT, VIEW_WIRING } view_t;
+
+typedef enum {
+    TEXT_ROW_FIRST,
+    TEXT_OUTPUT_TITLE = TEXT_ROW_FIRST + ROWS,
+    TEXT_OUTPUT_NOTE,
+    TEXT_OUTPUT_ALERT,
+    TEXT_SERIAL_TITLE,
+    TEXT_SERIAL_NOTE,
+    TEXT_SERIAL_ALERT,
+    TEXT_NET_TITLE,
+    TEXT_NET_NOTE,
+    TEXT_NET_NAME,
+    TEXT_NET_LINE_0,
+    TEXT_NET_LINE_1,
+    TEXT_NET_LINE_2,
+    TEXT_NET_HEADING,
+    TEXT_NET_CAPTION_0,
+    TEXT_NET_VALUE_0,
+    TEXT_NET_ADDRESS_LONG,
+    TEXT_NET_CAPTION_1,
+    TEXT_NET_PASSWORD,
+    TEXT_NET_PIN,
+    TEXT_STEP,
+    TEXT_QR_NOTE,
+    TEXT_COUNT
+} text_id_t;
+
+static const uint16_t TEXT_BINDS[TEXT_COUNT] = {
+    GSP_PANEL_BIND_ROW_0, GSP_PANEL_BIND_ROW_1, GSP_PANEL_BIND_ROW_2, GSP_PANEL_BIND_ROW_3,
+    GSP_PANEL_BIND_ROW_4, GSP_PANEL_BIND_ROW_5, GSP_PANEL_BIND_ROW_6, GSP_PANEL_BIND_ROW_7,
+    GSP_PANEL_BIND_ROW_8, GSP_PANEL_BIND_ROW_9, GSP_PANEL_BIND_ROW_10, GSP_PANEL_BIND_ROW_11,
+    GSP_PANEL_BIND_ROW_12, GSP_PANEL_BIND_ROW_13,
+    [TEXT_OUTPUT_TITLE] = GSP_PANEL_BIND_OUTPUT_TITLE,
+    [TEXT_OUTPUT_NOTE] = GSP_PANEL_BIND_OUTPUT_NOTE,
+    [TEXT_OUTPUT_ALERT] = GSP_PANEL_BIND_OUTPUT_ALERT,
+    [TEXT_SERIAL_TITLE] = GSP_PANEL_BIND_SERIAL_TITLE,
+    [TEXT_SERIAL_NOTE] = GSP_PANEL_BIND_SERIAL_NOTE,
+    [TEXT_SERIAL_ALERT] = GSP_PANEL_BIND_SERIAL_ALERT,
+    [TEXT_NET_TITLE] = GSP_PANEL_BIND_NET_TITLE,
+    [TEXT_NET_NOTE] = GSP_PANEL_BIND_NET_NOTE,
+    [TEXT_NET_NAME] = GSP_PANEL_BIND_NET_NAME,
+    [TEXT_NET_LINE_0] = GSP_PANEL_BIND_NET_LINE_0,
+    [TEXT_NET_LINE_1] = GSP_PANEL_BIND_NET_LINE_1,
+    [TEXT_NET_LINE_2] = GSP_PANEL_BIND_NET_LINE_2,
+    [TEXT_NET_HEADING] = GSP_PANEL_BIND_NET_HEADING,
+    [TEXT_NET_CAPTION_0] = GSP_PANEL_BIND_NET_CAPTION_0,
+    [TEXT_NET_VALUE_0] = GSP_PANEL_BIND_NET_VALUE_0,
+    [TEXT_NET_ADDRESS_LONG] = GSP_PANEL_BIND_NET_ADDRESS_LONG,
+    [TEXT_NET_CAPTION_1] = GSP_PANEL_BIND_NET_CAPTION_1,
+    [TEXT_NET_PASSWORD] = GSP_PANEL_BIND_NET_PASSWORD,
+    [TEXT_NET_PIN] = GSP_PANEL_BIND_NET_PIN,
+    [TEXT_STEP] = GSP_PANEL_BIND_STEP_TEXT,
+    [TEXT_QR_NOTE] = GSP_PANEL_BIND_QR_NOTE,
+};
+
+#define BAUD_KEYS 9
+static const struct {
+    uint32_t baud;
+    uint16_t bind;
+} BAUD_MARKS[BAUD_KEYS] = {
+    { 9600, GSP_PANEL_BIND_ON_BAUD_9600 },
+    { 19200, GSP_PANEL_BIND_ON_BAUD_19200 },
+    { 38400, GSP_PANEL_BIND_ON_BAUD_38400 },
+    { 57600, GSP_PANEL_BIND_ON_BAUD_57600 },
+    { 115200, GSP_PANEL_BIND_ON_BAUD_115200 },
+    { 230400, GSP_PANEL_BIND_ON_BAUD_230400 },
+    { 460800, GSP_PANEL_BIND_ON_BAUD_460800 },
+    { 921600, GSP_PANEL_BIND_ON_BAUD_921600 },
+    { 1500000, GSP_PANEL_BIND_ON_BAUD_1500000 },
+};
+
+typedef enum {
+    MARK_VIEW_OUTPUT,
+    MARK_VIEW_SERIAL,
+    MARK_VIEW_CONNECT,
+    MARK_VIEW_WIRING,
+    MARK_TABS,
+    MARK_PAUSED,
+    MARK_RX_LIVE,
+    MARK_RX_ACTIVE,
+    MARK_NET_RETRY,
+    MARK_NET_MESSAGE,
+    MARK_NET_DETAILS,
+    MARK_NET_STEP,
+    MARK_QR_BOX,
+    MARK_DATA_7,
+    MARK_DATA_8,
+    MARK_PARITY_NONE,
+    MARK_PARITY_EVEN,
+    MARK_PARITY_ODD,
+    MARK_STOP_1,
+    MARK_STOP_2,
+    MARK_BAUD_FIRST,
+    MARK_COUNT = MARK_BAUD_FIRST + BAUD_KEYS
+} mark_id_t;
+
+static const uint16_t MARK_BINDS[MARK_BAUD_FIRST] = {
+    [MARK_VIEW_OUTPUT] = GSP_PANEL_BIND_VIEW_OUTPUT,
+    [MARK_VIEW_SERIAL] = GSP_PANEL_BIND_VIEW_SERIAL,
+    [MARK_VIEW_CONNECT] = GSP_PANEL_BIND_VIEW_CONNECT,
+    [MARK_VIEW_WIRING] = GSP_PANEL_BIND_VIEW_WIRING,
+    [MARK_TABS] = GSP_PANEL_BIND_TABS,
+    [MARK_PAUSED] = GSP_PANEL_BIND_PAUSED,
+    [MARK_RX_LIVE] = GSP_PANEL_BIND_RX_LIVE,
+    [MARK_RX_ACTIVE] = GSP_PANEL_BIND_RX_ACTIVE,
+    [MARK_NET_RETRY] = GSP_PANEL_BIND_NET_RETRY,
+    [MARK_NET_MESSAGE] = GSP_PANEL_BIND_NET_MESSAGE,
+    [MARK_NET_DETAILS] = GSP_PANEL_BIND_NET_DETAILS,
+    [MARK_NET_STEP] = GSP_PANEL_BIND_NET_STEP,
+    [MARK_QR_BOX] = GSP_PANEL_BIND_QR_BOX,
+    [MARK_DATA_7] = GSP_PANEL_BIND_ON_DATA_BITS_7,
+    [MARK_DATA_8] = GSP_PANEL_BIND_ON_DATA_BITS_8,
+    [MARK_PARITY_NONE] = GSP_PANEL_BIND_ON_PARITY_NONE,
+    [MARK_PARITY_EVEN] = GSP_PANEL_BIND_ON_PARITY_EVEN,
+    [MARK_PARITY_ODD] = GSP_PANEL_BIND_ON_PARITY_ODD,
+    [MARK_STOP_1] = GSP_PANEL_BIND_ON_STOP_BITS_1,
+    [MARK_STOP_2] = GSP_PANEL_BIND_ON_STOP_BITS_2,
+};
+
+typedef enum { SHOWN_UNKNOWN, SHOWN_NO, SHOWN_YES } shown_t;
+
+/* What one label should show and what GSP last accepted for it. */
+typedef struct {
+    char wanted[TEXT_SIZE];
+    char shown[TEXT_SIZE];
+    bool known; /* shown is valid. */
+} text_slot_t;
+
+typedef struct {
+    const char *text; /* A literal, or NULL. */
+    uint8_t ticks;
+} alert_t;
+
+typedef enum {
+    QR_IDLE,    /* No image was submitted for qr_text. */
+    QR_BUSY,    /* GSP is decoding it. */
+    QR_READY,
+    QR_FAILED,
+} qr_state_t;
+
+struct app_panel {
+    esp_gsp_handle_t ui;
+    app_panel_ports_t ports;
+    void *timer;
+
+    view_t view;
+    text_slot_t texts[TEXT_COUNT];
+    bool wanted[MARK_COUNT];
+    shown_t shown[MARK_COUNT];
+    alert_t output_alert, serial_alert;
+
+    app_text_handle_t text;
+    uint64_t cursor;
+    uint64_t marks[MARKS]; /* Entry positions seen as the newest one, oldest first. */
+    uint8_t mark_count;
+    bool paused;
+    app_record_entry_t entry;
+    uint8_t payload[APP_RECORD_MAX_PAYLOAD + 1]; /* One more to end an event's text. */
+
+    app_panel_status_t status;
+    uint64_t seen_rx_bytes;
+    uint8_t status_ticks;           /* Until the next refresh. */
+    app_uart_settings_t requested;  /* Valid while request_ticks is not zero. */
+    uint8_t request_ticks;
+
+    app_net_state_t net_state;
+    bool page_step;                 /* Own network: showing step 2. */
+    char qr_wanted[QR_TEXT_SIZE];   /* May hold a password, like texts and status. */
+    char qr_text[QR_TEXT_SIZE];     /* What qr_state is about. */
+    atomic_int qr_state;            /* qr_state_t; completion may come from another task. */
+    uint8_t modules[QR_MAX_MODULES * QR_MAX_MODULES];
+};
+
+/* ---- Showing: callers set what they want; sync_ui() sends the differences. ---- */
+
+/* The fonts hold ASCII only: other characters show as '?'. */
+static void want_text(struct app_panel *panel, text_id_t id, const char *text)
+{
+    char *out = panel->texts[id].wanted;
+    size_t len = 0;
+    for (; *text != '\0' && len < TEXT_SIZE - 1; text++) {
+        const uint8_t byte = (uint8_t)*text;
+        if ((byte & 0xC0) != 0x80) { /* Not a UTF-8 continuation byte. */
+            out[len++] = byte >= 0x20 && byte <= 0x7E ? (char)byte : '?';
+        }
+    }
+    out[len] = '\0';
+}
+
+/* A failed update, such as a full command queue, is repeated on the next tick. */
+static void sync_ui(struct app_panel *panel)
+{
+    for (size_t i = 0; i < TEXT_COUNT; i++) {
+        text_slot_t *slot = &panel->texts[i];
+        if ((!slot->known || strcmp(slot->wanted, slot->shown) != 0) &&
+                esp_gsp_set_text(panel->ui, TEXT_BINDS[i], slot->wanted) == ESP_GSP_OK) {
+            memcpy(slot->shown, slot->wanted, sizeof(slot->shown));
+            slot->known = true;
+        }
+    }
+    for (size_t i = 0; i < MARK_COUNT; i++) {
+        const shown_t wanted = panel->wanted[i] ? SHOWN_YES : SHOWN_NO;
+        const uint16_t bind = i < MARK_BAUD_FIRST ? MARK_BINDS[i]
+                              : BAUD_MARKS[i - MARK_BAUD_FIRST].bind;
+        if (panel->shown[i] != wanted &&
+                esp_gsp_set_visible(panel->ui, bind, panel->wanted[i]) == ESP_GSP_OK) {
+            panel->shown[i] = wanted;
+        }
+    }
+}
+
+static void raise_alert(alert_t *alert, const char *text)
+{
+    alert->text = text;
+    alert->ticks = ALERT_TICKS;
+}
+
+static void age_alert(alert_t *alert)
+{
+    if (alert->ticks > 0 && --alert->ticks == 0) {
+        alert->text = NULL;
+    }
+}
+
+/* An alert takes the place of the line below the title. */
+static void want_note(struct app_panel *panel, text_id_t note_id, text_id_t alert_id,
+                      const alert_t *alert, const char *note)
+{
+    want_text(panel, note_id, alert->text ? "" : note);
+    want_text(panel, alert_id, alert->text ? alert->text : "");
+}
+
+/* ---- Output ---- */
+
+/* The newest position always starts an entry, so it can be read from later. */
+static void remember_position(struct app_panel *panel)
+{
+    const uint64_t head = app_record_stats(panel->ports.record).head;
+    if (panel->mark_count > 0 && head - panel->marks[panel->mark_count - 1] < MARK_SPACING) {
+        return;
+    }
+    if (panel->mark_count == MARKS) {
+        memmove(panel->marks, panel->marks + 1, (MARKS - 1) * sizeof(panel->marks[0]));
+        panel->mark_count--;
+    }
+    panel->marks[panel->mark_count++] = head;
+}
+
+static void skip_if_far_behind(struct app_panel *panel)
+{
+    const uint64_t head = app_record_stats(panel->ports.record).head;
+    if (head - panel->cursor <= SKIP_BEHIND) {
+        return;
+    }
+    for (size_t i = panel->mark_count; i-- > 0;) {
+        const uint64_t mark = panel->marks[i];
+        if (mark > panel->cursor && head - mark >= SKIP_KEEP) {
+            panel->cursor = mark;
+            app_text_clear(panel->text); /* What it shows does not continue here. */
+            app_text_notice(panel->text, "skipped to recent output");
+            raise_alert(&panel->output_alert, "Skipped to recent output");
+            return;
+        }
+    }
+}
+
+static void show_entry(struct app_panel *panel)
+{
+    const app_record_entry_t *entry = &panel->entry;
+    if (entry->flags & APP_RECORD_FLAG_CLEARED) {
+        app_text_clear(panel->text);
+    }
+    if (entry->flags & APP_RECORD_FLAG_GAP) {
+        app_text_notice(panel->text, "earlier output was dropped");
+        raise_alert(&panel->output_alert, "Earlier output was dropped");
+    }
+    if (entry->kind == APP_RECORD_KIND_EVENT) {
+        panel->payload[entry->len] = '\0';
+        app_text_notice(panel->text, (const char *)panel->payload);
+    } else {
+        app_text_feed(panel->text, panel->payload, entry->len);
+    }
+}
+
+static void read_record(struct app_panel *panel)
+{
+    app_record_handle_t record = panel->ports.record;
+    skip_if_far_behind(panel);
+    for (int i = 0; i < ENTRIES_PER_TICK; i++) {
+        if (app_record_read(record, panel->cursor, &panel->entry, panel->payload,
+                            APP_RECORD_MAX_PAYLOAD) != ESP_OK) {
+            /* A clear with nothing after it has no entry to report it. */
+            const app_record_stats_t stats = app_record_stats(record);
+            if (stats.tail == stats.head && panel->cursor < stats.head) {
+                app_text_clear(panel->text);
+                panel->cursor = stats.head;
+            }
+            return;
+        }
+        show_entry(panel);
+        panel->cursor = panel->entry.next;
+    }
+}
+
+static void want_rows(struct app_panel *panel)
+{
+    uint16_t cursor_row;
+    uint16_t cursor_col;
+    app_text_cursor(panel->text, &cursor_row, &cursor_col);
+    for (uint16_t row = 0; row < ROWS; row++) {
+        char *out = panel->texts[TEXT_ROW_FIRST + row].wanted;
+        const char *text = app_text_row(panel->text, row);
+        if (row == cursor_row && cursor_col < COLS) {
+            /* The block replaces the character under the cursor, if there is one. */
+            const char *rest = strlen(text) > cursor_col ? text + cursor_col + 1 : "";
+            snprintf(out, TEXT_SIZE, "%-*.*s" BLOCK_CHAR "%s", cursor_col, cursor_col, text, rest);
+        } else {
+            snprintf(out, TEXT_SIZE, "%s", text);
+        }
+    }
+}
+
+static void send_key(struct app_panel *panel, uint8_t key)
+{
+    if (panel->ports.send(panel->ports.ctx, &key, 1) != ESP_OK) {
+        raise_alert(&panel->output_alert, "Busy: not sent");
+    }
+}
+
+/* ---- Status ---- */
+
+/* Three significant digits or more, such as "48.2 KB"; 1 KB is 1000 bytes. */
+static void format_note(struct app_panel *panel, char *out, size_t cap)
+{
+    static const char *const units[] = { "KB", "MB", "GB", "TB" };
+    const uint64_t bytes = panel->status.rx_bytes;
+    int used;
+    if (bytes < 1000) {
+        used = snprintf(out, cap, "%u B received, ", (unsigned)bytes);
+    } else {
+        size_t unit = 0;
+        uint64_t tenths = bytes / 100;
+        while (tenths >= 10000 && unit + 1 < sizeof(units) / sizeof(units[0])) {
+            tenths /= 1000;
+            unit++;
+        }
+        used = snprintf(out, cap, "%" PRIu64 ".%u %s received, ", tenths / 10,
+                        (unsigned)(tenths % 10), units[unit]);
+    }
+    const uint32_t losses = panel->status.overruns;
+    if (losses == 0) {
+        snprintf(out + used, cap - (size_t)used, "no data lost");
+    } else {
+        snprintf(out + used, cap - (size_t)used, "data lost %" PRIu32 " time%s", losses,
+                 losses == 1 ? "" : "s");
+    }
+}
+
+static void want_uart(struct app_panel *panel)
+{
+    const app_uart_settings_t *uart = &panel->status.uart;
+    char title[APP_UART_SETTINGS_TEXT_SIZE] = "";
+    if (app_uart_settings_valid(uart)) {
+        app_uart_settings_format(uart, title);
+    }
+    want_text(panel, TEXT_OUTPUT_TITLE, title);
+    want_text(panel, TEXT_SERIAL_TITLE, title);
+    for (size_t i = 0; i < BAUD_KEYS; i++) {
+        panel->wanted[MARK_BAUD_FIRST + i] = uart->baud == BAUD_MARKS[i].baud;
+    }
+    panel->wanted[MARK_DATA_7] = uart->data_bits == 7;
+    panel->wanted[MARK_DATA_8] = uart->data_bits == 8;
+    panel->wanted[MARK_PARITY_NONE] = uart->parity == 'N';
+    panel->wanted[MARK_PARITY_EVEN] = uart->parity == 'E';
+    panel->wanted[MARK_PARITY_ODD] = uart->parity == 'O';
+    panel->wanted[MARK_STOP_1] = uart->stop_bits == 1;
+    panel->wanted[MARK_STOP_2] = uart->stop_bits == 2;
+}
+
+/* ---- Connection ---- */
+
+/* Only a network that is up has something to scan or type. */
+static bool net_usable(const app_net_info_t *net)
+{
+    return (net->state == APP_NET_JOINED || net->state == APP_NET_OWN) && net->ip[0] != '\0';
+}
+
+static void want_net_message(struct app_panel *panel)
+{
+    const char *title = "Starting Wi-Fi";
+    const char *note = "";
+    const char *lines[3] = { "One moment", "The way to connect appears here soon.", "" };
+    switch (panel->status.net.state) {
+    case APP_NET_JOINING:
+        title = "Connecting";
+        lines[0] = "Joining the saved Wi-Fi";
+        lines[1] = "If it cannot be reached, Mosaico starts its";
+        lines[2] = "own network and shows it here.";
+        break;
+    case APP_NET_RETRYING:
+        title = "Reconnecting";
+        lines[0] = "The saved Wi-Fi was lost";
+        lines[1] = "If it does not come back, Mosaico starts its";
+        lines[2] = "own network and shows it here.";
+        break;
+    case APP_NET_FAILED:
+        title = "No network";
+        note = "Wi-Fi did not start";
+        lines[0] = "The web page is not available";
+        lines[1] = "Serial output still works on this screen.";
+        lines[2] = "Press Retry Wi-Fi to try again.";
+        break;
+    default:
+        break;
+    }
+    want_text(panel, TEXT_NET_TITLE, title);
+    want_text(panel, TEXT_NET_NOTE, note);
+    want_text(panel, TEXT_NET_NAME, note[0] ? "" : panel->status.net.ssid);
+    for (int i = 0; i < 3; i++) {
+        want_text(panel, TEXT_NET_LINE_0 + i, lines[i]);
+    }
+}
+
+static void want_net_details(struct app_panel *panel)
+{
+    const app_net_info_t *net = &panel->status.net;
+    const char *pin = panel->status.pin ? panel->status.pin : "";
+    const bool own = net->state == APP_NET_OWN;
+    const bool join = own && !panel->page_step;
+    const bool long_address = strlen(net->ip) > 13; /* At the larger size. */
+
+    want_text(panel, TEXT_NET_TITLE, own ? "Own network" : "Saved network");
+    want_text(panel, TEXT_NET_NOTE, join ? "No saved Wi-Fi reached" : "");
+    want_text(panel, TEXT_NET_NAME, join ? "" : net->ssid);
+    want_text(panel, TEXT_NET_HEADING, join ? "1. Scan to join the network"
+              : own ? "2. Scan to open the page" : "Scan to open the page");
+    want_text(panel, TEXT_NET_CAPTION_0, join ? "Network" : "Address");
+    want_text(panel, TEXT_NET_VALUE_0, join ? net->ssid : long_address ? "" : net->ip);
+    want_text(panel, TEXT_NET_ADDRESS_LONG, !join && long_address ? net->ip : "");
+    want_text(panel, TEXT_NET_CAPTION_1, join ? "Password" : "PIN");
+    want_text(panel, TEXT_NET_PASSWORD, join ? net->password : "");
+    want_text(panel, TEXT_NET_PIN, join ? "" : pin);
+    want_text(panel, TEXT_STEP, join ? "2. Open page" : "1. Join Wi-Fi");
+
+    const esp_err_t err = join
+                          ? app_net_wifi_qr(net->ssid, net->password, panel->qr_wanted, QR_TEXT_SIZE)
+                          : app_net_page_qr(net->ip, pin, panel->qr_wanted, QR_TEXT_SIZE);
+    if (err != ESP_OK) {
+        panel->qr_wanted[0] = '\0';
+    }
+}
+
+static void want_net(struct app_panel *panel)
+{
+    const app_net_state_t state = panel->status.net.state;
+    if (state != panel->net_state) {
+        panel->net_state = state;
+        panel->page_step = false;
+    }
+    const bool usable = net_usable(&panel->status.net);
+    panel->wanted[MARK_NET_DETAILS] = usable;
+    panel->wanted[MARK_NET_MESSAGE] = !usable;
+    panel->wanted[MARK_NET_STEP] = state == APP_NET_OWN;
+    panel->wanted[MARK_NET_RETRY] = state == APP_NET_OWN || state == APP_NET_FAILED;
+    if (usable) {
+        want_net_details(panel);
+    } else {
+        panel->qr_wanted[0] = '\0';
+        want_net_message(panel);
+    }
+}
+
+/* QOI stream of pure black and white pixels: runs, and steps of one that wrap
+ * between 0 and 255 in all channels. The decoder starts from black. */
+typedef struct {
+    uint8_t *out;
+    size_t len;
+    uint8_t run;
+    bool black;
+} qoi_writer_t;
+
+#define QOI_HEADER_SIZE 14
+#define QOI_END_SIZE    8
+#define QOI_MAX_RUN     62
+#define QOI_RUN         0xC0
+#define QOI_TO_BLACK    0x7F
+#define QOI_TO_WHITE    0x55
+
+static void qoi_end_run(qoi_writer_t *writer)
+{
+    if (writer->run > 0) {
+        writer->out[writer->len++] = (uint8_t)(QOI_RUN | (writer->run - 1));
+        writer->run = 0;
+    }
+}
+
+static void qoi_pixel(qoi_writer_t *writer, bool black)
+{
+    if (black != writer->black) {
+        qoi_end_run(writer);
+        writer->out[writer->len++] = black ? QOI_TO_BLACK : QOI_TO_WHITE;
+        writer->black = black;
+    } else if (++writer->run == QOI_MAX_RUN) {
+        qoi_end_run(writer);
+    }
+}
+
+/* Largest result of qoi_encode_qr(): per line, every module may change color
+ * (one byte) and start a run (another), and long runs are split. */
+static size_t qoi_size_bound(int size)
+{
+    return QOI_HEADER_SIZE + QOI_END_SIZE +
+           QR_PIXELS * (2 * ((size_t)size + 2) + QR_PIXELS / QOI_MAX_RUN + 1);
+}
+
+/* Draws the modules as large as whole pixels allow, centered on white. */
+static size_t qoi_encode_qr(const uint8_t *modules, int size, uint8_t *out)
+{
+    static const uint8_t header[QOI_HEADER_SIZE] = {
+        'q', 'o', 'i', 'f', 0, 0, QR_PIXELS >> 8, QR_PIXELS & 0xFF,
+        0, 0, QR_PIXELS >> 8, QR_PIXELS & 0xFF, 3, 0
+    };
+    static const uint8_t end[QOI_END_SIZE] = { 0, 0, 0, 0, 0, 0, 0, 1 };
+    const int scale = QR_PIXELS / (size + 2 * QR_MARGIN);
+    const int first = (QR_PIXELS - size * scale) / 2;
+    const int last = first + size * scale;
+    qoi_writer_t writer = { .out = out, .len = sizeof(header), .black = true };
+    memcpy(out, header, sizeof(header));
+    for (int y = 0; y < QR_PIXELS; y++) {
+        const uint8_t *line = y >= first && y < last ? modules + (y - first) / scale * size : NULL;
+        for (int x = 0; x < QR_PIXELS; x++) {
+            qoi_pixel(&writer, line && x >= first && x < last && line[(x - first) / scale]);
+        }
+    }
+    qoi_end_run(&writer);
+    memcpy(out + writer.len, end, sizeof(end));
+    return writer.len + sizeof(end);
+}
+
+static void qr_completed(esp_gsp_handle_t ui, uint16_t bind, gsp_err_t status, void *ctx)
+{
+    (void)ui;
+    (void)bind;
+    struct app_panel *panel = ctx;
+    atomic_store(&panel->qr_state, status == GSP_OK ? QR_READY : QR_FAILED);
+}
+
+/* Returns the state after trying to hand the image for qr_text to GSP. */
+static qr_state_t submit_qr(struct app_panel *panel)
+{
+    int size = 0;
+    if (panel->ports.qr(panel->ports.ctx, panel->qr_text, panel->modules,
+                        sizeof(panel->modules), &size) != ESP_OK ||
+            size <= 0 || size > QR_MAX_MODULES) {
+        return QR_FAILED;
+    }
+    uint8_t *image = malloc(qoi_size_bound(size));
+    if (!image) {
+        return QR_FAILED;
+    }
+    const size_t len = qoi_encode_qr(panel->modules, size, image);
+    const esp_gsp_image_options_t options = {
+        .ownership = ESP_GSP_IMAGE_TAKE, /* Freed by GSP once accepted. */
+        .on_complete = qr_completed,
+        .complete_ctx = panel,
+    };
+    atomic_store(&panel->qr_state, QR_BUSY); /* Completion may come before the call returns. */
+    const esp_gsp_err_t err = esp_gsp_set_image_ex(panel->ui, GSP_PANEL_BIND_QR, image, len,
+                              &options);
+    if (err == ESP_GSP_OK) {
+        return atomic_load(&panel->qr_state);
+    }
+    free(image);
+    return err == ESP_GSP_ERR_TIMEOUT ? QR_IDLE : QR_FAILED; /* Queue full: try again. */
+}
+
+/* One image at a time; a code is visible only while its text is the wanted one. */
+static void update_qr(struct app_panel *panel)
+{
+    qr_state_t state = atomic_load(&panel->qr_state);
+    const bool wanted = panel->view == VIEW_CONNECT && panel->qr_wanted[0] != '\0';
+    if (wanted && state != QR_BUSY &&
+            (state == QR_IDLE || strcmp(panel->qr_text, panel->qr_wanted) != 0)) {
+        memcpy(panel->qr_text, panel->qr_wanted, sizeof(panel->qr_text));
+        state = submit_qr(panel);
+        if (state != QR_BUSY && state != QR_READY) {
+            atomic_store(&panel->qr_state, state);
+        }
+    }
+    const bool current = strcmp(panel->qr_text, panel->qr_wanted) == 0;
+    panel->wanted[MARK_QR_BOX] = wanted && current && state == QR_READY;
+    want_text(panel, TEXT_QR_NOTE, panel->qr_wanted[0] == '\0' || (current && state == QR_FAILED)
+              ? "No code: type the details" : "Drawing the code");
+}
+
+/* ---- Event loop ---- */
+
+static bool same_settings(const app_uart_settings_t *a, const app_uart_settings_t *b)
+{
+    return a->baud == b->baud && a->data_bits == b->data_bits && a->parity == b->parity &&
+           a->stop_bits == b->stop_bits;
+}
+
+static void refresh_status(struct app_panel *panel)
+{
+    memset(&panel->status, 0, sizeof(panel->status));
+    panel->ports.status(panel->ports.ctx, &panel->status);
+    panel->status_ticks = STATUS_TICKS;
+    if (same_settings(&panel->requested, &panel->status.uart)) {
+        panel->request_ticks = 0;
+    }
+    want_uart(panel);
+    want_net(panel);
+}
+
+/* Runs after every event and tick, so that an action shows at once. */
+static void update_ui(struct app_panel *panel)
+{
+    char note[TEXT_SIZE];
+    format_note(panel, note, sizeof(note));
+    want_note(panel, TEXT_OUTPUT_NOTE, TEXT_OUTPUT_ALERT, &panel->output_alert, note);
+    want_note(panel, TEXT_SERIAL_NOTE, TEXT_SERIAL_ALERT, &panel->serial_alert,
+              "Changes apply at once");
+    if (panel->view == VIEW_OUTPUT) {
+        want_rows(panel);
+    }
+    panel->wanted[MARK_VIEW_OUTPUT] = panel->view == VIEW_OUTPUT;
+    panel->wanted[MARK_VIEW_SERIAL] = panel->view == VIEW_SERIAL;
+    panel->wanted[MARK_VIEW_CONNECT] = panel->view == VIEW_CONNECT;
+    panel->wanted[MARK_VIEW_WIRING] = panel->view == VIEW_WIRING;
+    panel->wanted[MARK_TABS] = panel->view != VIEW_OUTPUT;
+    panel->wanted[MARK_PAUSED] = panel->paused;
+    panel->wanted[MARK_RX_LIVE] = !panel->paused;
+    update_qr(panel);
+    sync_ui(panel);
+}
+
+static void tick(esp_gsp_handle_t ui, void *ctx)
+{
+    (void)ui;
+    struct app_panel *panel = ctx;
+    remember_position(panel);
+    if (!panel->paused) {
+        read_record(panel);
+    }
+    age_alert(&panel->output_alert);
+    age_alert(&panel->serial_alert);
+    if (panel->request_ticks > 0) {
+        panel->request_ticks--;
+    }
+    if (panel->status_ticks > 0) {
+        panel->status_ticks--;
+    }
+    if (panel->status_ticks == 0) {
+        refresh_status(panel);
+        panel->wanted[MARK_RX_ACTIVE] = panel->status.rx_bytes != panel->seen_rx_bytes;
+        panel->seen_rx_bytes = panel->status.rx_bytes;
+    }
+    update_ui(panel);
+}
+
+/* Changes one setting. While an earlier change is still being applied, it is the
+ * base, or a quick second press would undo the first. */
+static void change_setting(struct app_panel *panel, gsp_panel_action_t action, uint32_t value)
+{
+    if (panel->request_ticks == 0) {
+        panel->requested = panel->status.uart;
+    }
+    app_uart_settings_t *settings = &panel->requested;
+    switch (action) {
+    case GSP_PANEL_ACTION_BAUD:
+        settings->baud = value;
+        break;
+    case GSP_PANEL_ACTION_DATA_BITS:
+        settings->data_bits = (uint8_t)value;
+        break;
+    case GSP_PANEL_ACTION_PARITY:
+        settings->parity = (char)value;
+        break;
+    default:
+        settings->stop_bits = (uint8_t)value;
+        break;
+    }
+    if (panel->ports.apply(panel->ports.ctx, settings) == ESP_OK) {
+        panel->request_ticks = REQUEST_TICKS;
+    } else {
+        panel->request_ticks = 0;
+        raise_alert(&panel->serial_alert, "Busy: not changed");
+    }
+    refresh_status(panel);
+}
+
+static void show_view(struct app_panel *panel, view_t view)
+{
+    panel->view = view;
+    /* Coming back to the view gives a code that could not be drawn another try. */
+    if (atomic_load(&panel->qr_state) == QR_FAILED) {
+        atomic_store(&panel->qr_state, QR_IDLE);
+    }
+}
+
+static void handle_event(esp_gsp_handle_t ui, const esp_gsp_event_t *event, void *ctx)
+{
+    (void)ui;
+    struct app_panel *panel = ctx;
+    gsp_panel_call_event_t call;
+    if (!gsp_panel_event_decode_call(event, &call)) {
+        return;
+    }
+    switch (call.action) {
+    case GSP_PANEL_ACTION_PAUSE:
+        panel->paused = !panel->paused;
+        break;
+    case GSP_PANEL_ACTION_ENTER:
+        send_key(panel, KEY_ENTER);
+        break;
+    case GSP_PANEL_ACTION_CTRL_C:
+        send_key(panel, KEY_CTRL_C);
+        break;
+    case GSP_PANEL_ACTION_SHOW_OUTPUT:
+        show_view(panel, VIEW_OUTPUT);
+        break;
+    case GSP_PANEL_ACTION_SETTINGS:
+    case GSP_PANEL_ACTION_SHOW_SERIAL:
+        show_view(panel, VIEW_SERIAL);
+        break;
+    case GSP_PANEL_ACTION_SHOW_CONNECT:
+        show_view(panel, VIEW_CONNECT);
+        break;
+    case GSP_PANEL_ACTION_SHOW_WIRING:
+        show_view(panel, VIEW_WIRING);
+        break;
+    case GSP_PANEL_ACTION_BAUD:
+    case GSP_PANEL_ACTION_DATA_BITS:
+    case GSP_PANEL_ACTION_PARITY:
+    case GSP_PANEL_ACTION_STOP_BITS:
+        change_setting(panel, call.action, call.arg);
+        break;
+    case GSP_PANEL_ACTION_STEP:
+        panel->page_step = !panel->page_step;
+        refresh_status(panel);
+        break;
+    case GSP_PANEL_ACTION_RETRY:
+        panel->ports.retry_wifi(panel->ports.ctx);
+        refresh_status(panel);
+        break;
+    }
+    update_ui(panel);
+}
+
+/* Volatile, so that clearing memory that is about to be freed is not left out. */
+static void wipe(void *data, size_t len)
+{
+    volatile uint8_t *bytes = data;
+    while (len-- > 0) {
+        *bytes++ = 0;
+    }
+}
+
+static void free_panel(struct app_panel *panel)
+{
+    app_text_destroy(&panel->text);
+    wipe(panel, sizeof(*panel));
+    free(panel);
+}
+
+esp_gsp_err_t app_panel_create(esp_gsp_handle_t ui, const app_panel_ports_t *ports,
+                               app_panel_handle_t *out)
+{
+    if (!out) {
+        return ESP_GSP_ERR_INVALID_ARG;
+    }
+    *out = NULL;
+    if (!ui || !ports || !ports->record || !ports->status || !ports->send || !ports->apply ||
+            !ports->retry_wifi || !ports->qr) {
+        return ESP_GSP_ERR_INVALID_ARG;
+    }
+    struct app_panel *panel = calloc(1, sizeof(*panel));
+    if (!panel) {
+        return ESP_GSP_ERR_NO_MEM;
+    }
+    panel->ui = ui;
+    panel->ports = *ports;
+    atomic_init(&panel->qr_state, QR_IDLE);
+    if (app_text_create(COLS, ROWS, &panel->text) != ESP_OK) {
+        free_panel(panel);
+        return ESP_GSP_ERR_NO_MEM;
+    }
+    /* Nothing is shown from here: from now on the UI loop owns the state, and its
+     * first tick fills the screen. */
+    const esp_gsp_err_t err = esp_gsp_on_event(ui, handle_event, panel);
+    if (err != ESP_GSP_OK) {
+        free_panel(panel);
+        return err;
+    }
+    void *timer = esp_gsp_timer_create(ui, TICK_MS, tick, panel);
+    if (!timer) {
+        /* An event may still be on its way to handle_event(), so the memory is
+         * freed only if the callback is known to be gone. */
+        if (esp_gsp_on_event(ui, NULL, NULL) == ESP_GSP_OK &&
+                esp_gsp_flush(ui, FLUSH_TIMEOUT_MS) == ESP_GSP_OK) {
+            free_panel(panel);
+        }
+        return ESP_GSP_ERR_NO_MEM;
+    }
+    panel->timer = timer;
+    *out = panel;
+    return ESP_GSP_OK;
+}
+
+esp_gsp_err_t app_panel_destroy(app_panel_handle_t *handle)
+{
+    if (!handle) {
+        return ESP_GSP_ERR_INVALID_ARG;
+    }
+    struct app_panel *panel = *handle;
+    if (!panel) {
+        return ESP_GSP_OK;
+    }
+    if (atomic_load(&panel->qr_state) == QR_BUSY) {
+        return ESP_GSP_ERR_INVALID_STATE; /* GSP will still call qr_completed(). */
+    }
+    esp_gsp_err_t err = esp_gsp_on_event(panel->ui, NULL, NULL);
+    if (err == ESP_GSP_OK && panel->timer) {
+        err = esp_gsp_timer_delete(panel->ui, panel->timer);
+    }
+    if (err != ESP_GSP_OK) {
+        return err;
+    }
+    free_panel(panel);
+    *handle = NULL;
+    return ESP_GSP_OK;
+}

@@ -1,0 +1,40 @@
+cmake_minimum_required(VERSION 3.20)
+project(panel_backend LANGUAGES C)
+
+set(COMPONENTS_DIR "${CMAKE_CURRENT_LIST_DIR}/../..")
+set(PROJECT_ROOT "${COMPONENTS_DIR}/..")
+set(MANAGED_DIR "${PROJECT_ROOT}/managed_components")
+
+if(NOT ESP_GSP_COMPONENT_DIR AND DEFINED ENV{ESP_GSP_COMPONENT_DIR})
+    set(ESP_GSP_COMPONENT_DIR "$ENV{ESP_GSP_COMPONENT_DIR}")
+endif()
+if(NOT ESP_GSP_COMPONENT_DIR)
+    get_filename_component(ESP_GSP_COMPONENT_DIR "${MANAGED_DIR}/espressif__esp-gsp" ABSOLUTE)
+endif()
+if(NOT EXISTS "${ESP_GSP_COMPONENT_DIR}/tools/sim_bridge/CMakeLists.txt")
+    message(FATAL_ERROR
+        "Install espressif/esp-gsp first, or set ESP_GSP_COMPONENT_DIR")
+endif()
+if(NOT EXISTS "${MANAGED_DIR}/espressif__qrcode/qrcodegen.c")
+    message(FATAL_ERROR "espressif/qrcode is missing: configure or build the firmware first")
+endif()
+
+add_subdirectory("${ESP_GSP_COMPONENT_DIR}/tools/sim_bridge" sim_bridge)
+gsp_add_backend(panel_backend
+    SOURCES
+        ../app_panel.c
+        platform_pc.c
+        "${COMPONENTS_DIR}/app_net/app_net_qr.c"
+        "${COMPONENTS_DIR}/app_record/app_record.c"
+        "${COMPONENTS_DIR}/app_text/app_text.c"
+        "${COMPONENTS_DIR}/app_uart/app_uart_settings.c"
+        "${MANAGED_DIR}/espressif__qrcode/qrcodegen.c"
+    INCLUDE_DIRECTORIES
+        ../include
+        "${COMPONENTS_DIR}/app_net/include"
+        "${COMPONENTS_DIR}/app_record/include"
+        "${COMPONENTS_DIR}/app_text/include"
+        "${COMPONENTS_DIR}/app_uart/include"
+        "${PROJECT_ROOT}/tests/host/shim" # esp_err.h
+        "${MANAGED_DIR}/espressif__qrcode"
+    SCENES ../ui/main.json)

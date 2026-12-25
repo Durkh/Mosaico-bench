@@ -34,9 +34,10 @@ struct app_text {
     char cells[];      /* rows strings of cols + 1 bytes, NUL-filled past their text. */
 };
 
-static char *row_cells(struct app_text *view, uint16_t row)
+/* Index in cells of a row's first character. */
+static size_t row_start(const struct app_text *view, uint16_t row)
 {
-    return view->cells + (size_t)((view->first + row) % view->rows) * (view->cols + 1u);
+    return (size_t)((view->first + row) % view->rows) * (view->cols + 1u);
 }
 
 static void new_row(struct app_text *view)
@@ -46,7 +47,7 @@ static void new_row(struct app_text *view)
     } else {
         view->first = (uint16_t)((view->first + 1) % view->rows);
     }
-    memset(row_cells(view, view->row), 0, view->cols + 1u);
+    memset(view->cells + row_start(view, view->row), 0, view->cols + 1u);
     view->col = 0;
     view->len = 0;
 }
@@ -56,7 +57,7 @@ static void put_char(struct app_text *view, char c)
     if (view->col == view->cols) {
         new_row(view);
     }
-    char *cells = row_cells(view, view->row);
+    char *cells = view->cells + row_start(view, view->row);
     if (view->col > view->len) { /* A tab moved past the end of the text. */
         memset(cells + view->len, ' ', (size_t)(view->col - view->len));
     }
@@ -70,7 +71,7 @@ static void put_char(struct app_text *view, char c)
 static void erase_to_end(struct app_text *view)
 {
     if (view->col < view->len) {
-        memset(row_cells(view, view->row) + view->col, 0, (size_t)(view->len - view->col));
+        memset(view->cells + row_start(view, view->row) + view->col, 0, (size_t)(view->len - view->col));
         view->len = view->col;
     }
 }
@@ -254,7 +255,7 @@ const char *app_text_row(app_text_handle_t text_view, uint16_t row)
     if (text_view == NULL || row >= text_view->rows) {
         return "";
     }
-    return row_cells(text_view, row);
+    return text_view->cells + row_start(text_view, row);
 }
 
 void app_text_cursor(app_text_handle_t text_view, uint16_t *row, uint16_t *col)

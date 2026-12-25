@@ -18,6 +18,8 @@ void app_text_feed(app_text_handle_t text_view, const uint8_t *data, size_t len)
 void app_text_notice(app_text_handle_t text_view, const char *text); /* own row, shown as "-- text --" */
 /* 0 = top; NUL-terminated ASCII; "" if unused. Valid until the next call that changes the view. */
 const char *app_text_row(app_text_handle_t text_view, uint16_t row);
+/* Where the next character goes, 0,0 = top left; col equals cols while a full row waits to wrap. */
+void app_text_cursor(app_text_handle_t text_view, uint16_t *row, uint16_t *col);
 void app_text_clear(app_text_handle_t text_view);
 void app_text_destroy(app_text_handle_t *text_view);
 

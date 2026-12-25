@@ -180,6 +180,35 @@ static void test_notice_ends_sequences(void)
     }
 }
 
+static void check_cursor(app_text_handle_t view, uint16_t expected_row, uint16_t expected_col)
+{
+    uint16_t row = UINT16_MAX;
+    uint16_t col = UINT16_MAX;
+    app_text_cursor(view, &row, &col);
+    CHECK(row == expected_row);
+    CHECK(col == expected_col);
+}
+
+static void test_cursor_position(void)
+{
+    app_text_handle_t view = create_view();
+    check_cursor(view, 0, 0);
+    FEED(view, "$ ls");
+    check_cursor(view, 0, 4);
+    FEED(view, "\b\b");
+    check_cursor(view, 0, 2);
+    FEED(view, "\r\n\n");
+    check_cursor(view, 2, 0);
+    FEED(view, "\n0123456789"); /* Full row: the wrap waits for the next character. */
+    check_cursor(view, 2, COLS);
+    app_text_notice(view, "gap");
+    check_cursor(view, 2, 0);
+    app_text_clear(view);
+    check_cursor(view, 0, 0);
+    app_text_destroy(&view);
+    check_cursor(NULL, 0, 0);
+}
+
 static void test_clear(void)
 {
     app_text_handle_t view = create_view();
@@ -225,6 +254,7 @@ int main(void)
     RUN_TEST(test_non_ascii_and_controls);
     RUN_TEST(test_notice);
     RUN_TEST(test_notice_ends_sequences);
+    RUN_TEST(test_cursor_position);
     RUN_TEST(test_clear);
     RUN_TEST(test_invalid_arguments);
     return 0;

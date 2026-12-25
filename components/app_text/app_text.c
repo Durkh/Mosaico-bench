@@ -257,6 +257,12 @@ const char *app_text_row(app_text_handle_t text_view, uint16_t row)
     return row_cells(text_view, row);
 }
 
+void app_text_cursor(app_text_handle_t text_view, uint16_t *row, uint16_t *col)
+{
+    *row = text_view != NULL ? text_view->row : 0;
+    *col = text_view != NULL ? text_view->col : 0;
+}
+
 void app_text_clear(app_text_handle_t text_view)
 {
     if (text_view == NULL) {

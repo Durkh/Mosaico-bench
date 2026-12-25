@@ -45,4 +45,5 @@ valid until the next `feed`, `notice`, `clear` or `destroy`.
   starts on the next row. Non-printable bytes in `text` show as `?`. An unfinished
   escape sequence or character ends there: what follows is read as plain text, so
   data lost in the middle of a sequence does not hide later output.
+- `cursor` tells where the next character goes, so that the screen can draw it.
 - `clear` empties the rows and resets everything.

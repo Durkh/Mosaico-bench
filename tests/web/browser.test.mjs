@@ -618,6 +618,16 @@ test("a malformed entry ends the connection, visibly", async () => {
   finish();
 });
 
+test("a malformed message during a paste leaves the amount not sent visible", async () => {
+  await openPage({ prepare: (mock) => { mock.shell = false; } });
+  device.replies = ["none"];
+  await page.paste("0123456789".repeat(300));
+  await until("the wait", () => device.replies.length === 0);
+  device.sendFrame("{");
+  await page.notice(/^Connection interrupted: up to 3\.0 KB not sent$/);
+  finish();
+});
+
 test("typing while disconnected is refused and never sent later", async () => {
   await openPage();
   await page.shows("Welcome to Buildroot\n#");

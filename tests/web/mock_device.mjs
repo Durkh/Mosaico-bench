@@ -75,7 +75,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 export class MockDevice {
   received = [];          /* Every chunk accepted for the UART. */
-  replies = [];           /* Scripted outcomes for the next chunks: "busy" or "uart". */
+  replies = [];           /* Scripted outcomes for the next chunks: "busy", "uart" or "none". */
   busy = false;           /* Answer every chunk with "busy". */
   shell = true;           /* Echo and answer like a shell. */
   failCommands = false;   /* Refuse settings changes and breaks. */
@@ -343,7 +343,8 @@ export class MockDevice {
     }
     if (binary) {
       if (data.length < 1 || data.length > MAX_BINARY) return refuse("bad_request");
-      viewer.replies.push(this.#transmit(Buffer.from(data)));
+      const reply = this.#transmit(Buffer.from(data));
+      if (reply) viewer.replies.push(reply);
     } else {
       this.#command(viewer, JSON.parse(data));
     }
@@ -352,6 +353,7 @@ export class MockDevice {
 
   #transmit(bytes) {
     const outcome = this.replies.shift() ?? (this.busy ? "busy" : "sent");
+    if (outcome === "none") return null; /* The connection ends before the reply. */
     if (outcome === "busy") return { t: "busy" };
     if (outcome === "uart") return { t: "error", code: "uart" };
     this.received.push(bytes);

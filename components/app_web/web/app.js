@@ -183,7 +183,9 @@ const sender = new Sender((bytes) => connection.send(bytes), (...args) => setTim
 });
 
 function receive(message) {
-  sender.onReply(message);
+  /* From the connection itself, not a reply. The sender has to keep its amount for
+   * the report of the interruption, which follows at once. */
+  if (message.code !== "bad_data") sender.onReply(message);
   if (message.t === "hello") {
     if (message.restarted) note("Mosaico restarted");
   } else if (message.t === "status") {

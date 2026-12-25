@@ -253,6 +253,15 @@ function finish() {
   assert.deepEqual([...hosts], [device.host], "requests leave the device");
 }
 
+for (const size of [DESKTOP, PHONE]) {
+  test(`PIN dialog fits without horizontal scrolling at ${size.width}px`, async () => {
+    device = await new MockDevice().listen();
+    page = await Page.open(size, device.origin);
+    await until("the login", () => page.run(`document.querySelector("#login")?.open`));
+    assert.ok(await page.run(`document.querySelector("#login").scrollWidth <= document.querySelector("#login").clientWidth`));
+  });
+}
+
 test("a wrong PIN is refused, the right one opens the terminal", async () => {
   device = await new MockDevice().listen();
   page = await Page.open(DESKTOP, device.origin);

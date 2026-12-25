@@ -247,7 +247,7 @@ dialog::backdrop { background: rgb(0 0 0 / 75%); }
 dialog form { display: grid; gap: 12px; }
 dialog p { color: var(--muted); }
 dialog p.error { min-height: 1.45em; color: var(--warn); }
-#pin { min-height: 56px; font: 600 28px var(--mono); letter-spacing: .15em; }
+#pin { min-width: 0; min-height: 56px; font: 600 28px var(--mono); letter-spacing: .15em; }
 #pin::placeholder { font: 400 17px system-ui, sans-serif; letter-spacing: 0; }
 
 /* --- Narrow screens: tools on a row of their own, settings as a bottom sheet --- */

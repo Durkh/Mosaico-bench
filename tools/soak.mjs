@@ -4,7 +4,7 @@
  * and this receives it as a browser would. It ends with 0 if every line that arrived in
  * the given time followed the one before, and with 1 at the first line that is missing or
  * altered, gap in the record, increase of the overrun counter, silence or lost
- * connection. --stall adds a second viewer that never reads. */
+ * connection. At the end it also fails if lines had stopped arriving or were too slow. --stall adds a second viewer that never reads. */
 import { existsSync } from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
@@ -16,9 +16,11 @@ import { FLAG_CLEARED, FLAG_GAP, KIND_EVENT, decodeEntry } from "../components/a
 const USAGE = `Usage: node tools/soak.mjs --url http://IP --pin PIN [options]
   --minutes N   how long to check, counted from the first line (default 10)
   --stall       also keep a second viewer connected that never reads
-  --silence N   fail after N seconds without a new line (default 10)`;
+  --silence N   fail after N seconds without a new line (default 10)
+  --min-rate N  fail if fewer than N bytes per second arrived on average`;
 const LINE = /^\d{8}$/;
 const MAX_LINE = 200;         /* Longer than any line; ends the wait for a line feed. */
+const END_SILENCE_MS = 2000;  /* The last line may be this old at the end, or --silence. */
 const START_LIMIT_S = 60;     /* For the first line to arrive. */
 const REQUEST_LIMIT_MS = 10_000;
 /* The device drops a stalled viewer after 5 to 6 s, which a client that does not read
@@ -35,15 +37,19 @@ function readOptions() {
       pin: { type: "string" },
       minutes: { type: "string", default: "10" },
       silence: { type: "string", default: "10" },
+      "min-rate": { type: "string", default: "0" },
       stall: { type: "boolean", default: false },
     },
   });
   const minutes = Number(values.minutes);
   const silence = Number(values.silence);
-  if (!values.url || !values.pin || !(minutes > 0) || !(silence > 0)) throw new TypeError("missing or invalid option");
+  const minRate = Number(values["min-rate"]);
+  if (!values.url || !values.pin || !(minutes > 0) || !(silence > 0) || !(minRate >= 0)) throw new TypeError("missing or invalid option");
   const { host, protocol } = new URL(values.url);
   if (protocol !== "http:") throw new TypeError("the URL must start with http://");
-  return { host, pin: values.pin, durationMs: minutes * 60_000, silenceMs: silence * 1000, stall: values.stall };
+  return {
+    host, pin: values.pin, durationMs: minutes * 60_000, silenceMs: silence * 1000, minRate, stall: values.stall,
+  };
 }
 
 function loadWebSocket() {
@@ -171,8 +177,26 @@ class Soak {
         throw new Failure(`overruns went from ${this.#overruns} to ${message.overruns}`);
       }
       /* Ends at a status, so that the counter covers the whole time. */
-      if (this.#startedAt && performance.now() - this.#startedAt >= this.#options.durationMs) this.#finish();
+      if (this.#startedAt && performance.now() - this.#startedAt >= this.#options.durationMs) {
+        this.#checkEnd();
+        this.#finish();
+      }
     }
+  }
+
+  #checkEnd() {
+    const { silenceMs, minRate } = this.#options;
+    const silentMs = performance.now() - this.#lastLineAt;
+    if (silentMs > Math.min(silenceMs, END_SILENCE_MS)) {
+      throw new Failure(`no new line for the last ${(silentMs / 1000).toFixed(1)} s`);
+    }
+    const rate = this.#rate();
+    if (rate < minRate) throw new Failure(`only ${Math.floor(rate)} bytes/s, less than ${minRate}`);
+  }
+
+  /* Bytes per second since the first line. */
+  #rate() {
+    return this.#startedAt ? this.#bytes * 1000 / (performance.now() - this.#startedAt) : 0;
   }
 
   #takeEntry({ kind, flags, next, data }) {
@@ -201,9 +225,8 @@ class Soak {
 
   summary() {
     const seconds = this.#startedAt ? (performance.now() - this.#startedAt) / 1000 : 0;
-    const rate = seconds ? this.#bytes / seconds / 1000 : 0;
     const { baud, overruns, line_errors: lineErrors } = this.#status;
-    return `${this.#checker.lines} lines in ${seconds.toFixed(0)} s, ${rate.toFixed(1)} KB/s at ${baud} baud, ` +
+    return `${this.#checker.lines} lines in ${seconds.toFixed(0)} s, ${(this.#rate() / 1000).toFixed(1)} KB/s at ${baud} baud, ` +
       `${overruns} overruns and ${lineErrors} line errors since the device started`;
   }
 }

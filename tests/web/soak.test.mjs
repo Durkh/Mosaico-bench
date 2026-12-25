@@ -109,14 +109,30 @@ test("a target that stops fails", () => fails({
   disturb: (device, count) => (count > 20 ? "" : undefined), args: ["--silence", "1"],
 }, /^FAIL: no new line for 1 s/m));
 
+/* Shorter than --silence, so only the check at the end can see it. */
+test("a target that stops shortly before the end fails", () => fails({
+  minutes: 0.07, disturb: (device, count) => (count > 50 ? "" : undefined),
+}, /^FAIL: no new line for the last \d\.\d s/m));
+
+test("a rate below --min-rate fails", () => fails({
+  minutes: 0.03, args: ["--min-rate", "200000"],
+}, /^FAIL: only \d+ bytes\/s, less than 200000/m));
+
+test("a rate above --min-rate passes", async () => {
+  const { code, output } = await soak({ args: ["--min-rate", "20000"] });
+  assert.equal(code, 0, output);
+});
+
 test("a lost connection fails", () => fails({
   disturb: at(20, (text, device) => { device.dropConnections(); }),
 }, /^FAIL: the connection was closed/m));
 
 test("a wrong PIN fails", () => fails({ pin: "111111" }, /^FAIL: login refused/m));
 
-test("missing options are a usage error", async () => {
-  const { code, output } = await soak({ args: ["--minutes", "0"] });
-  assert.equal(code, 2);
-  assert.match(output, /Usage/);
+test("invalid options are a usage error", async () => {
+  for (const args of [["--minutes", "0"], ["--min-rate", "fast"], ["--min-rate", "-1"]]) {
+    const { code, output } = await soak({ args });
+    assert.equal(code, 2, output);
+    assert.match(output, /Usage/);
+  }
 });

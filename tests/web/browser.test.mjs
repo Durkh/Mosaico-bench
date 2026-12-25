@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, test } from "node:test";
@@ -607,6 +608,24 @@ test("line mode answers live queries, but not old ones", async () => {
   finish();
 });
 
+/* A program that ends without turning them off would leave its shell with "^[[I". */
+test("the terminal's focus is never reported to the target", async () => {
+  await openPage({ prepare: (mock) => { mock.shell = false; } });
+  await page.shows("Welcome to Buildroot");
+  device.print("\x1b[?1004hreports on");
+  await page.shows("reports on");
+  for (const mode of ["key", "line"]) {
+    await page.click(`[data-value="${mode}"]`);
+    for (let i = 0; i < 2; i++) {
+      await page.run(`document.querySelector(".xterm-helper-textarea").focus()`);
+      await page.run(`document.querySelector(".xterm-helper-textarea").blur()`);
+    }
+    await pause(200);
+    assert.equal(received(), "", mode);
+  }
+  finish();
+});
+
 test("a malformed entry ends the connection, visibly", async () => {
   await openPage({ prepare: (mock) => { mock.shell = false; } });
   await page.shows("Welcome to Buildroot");
@@ -756,6 +775,21 @@ test("downloads save the recording, one at a time", async () => {
 });
 
 /* The device ends the connection when it cannot send all of what it began. */
+test("a wrong address is answered with a hint", async () => {
+  await openPage();
+  const { status, text } = await new Promise((resolve, reject) => {
+    http.get(device.origin, { headers: { Host: "mosaico.example" } }, async (response) => {
+      let text = "";
+      for await (const part of response) text += part;
+      resolve({ status: response.statusCode, text });
+    }).on("error", reject);
+  });
+  assert.equal(status, 403);
+  assert.match(text, /^Open the address shown on the Mosaico/);
+  assert.ok(!text.includes("example"));
+  finish();
+});
+
 test("a download that was cut off is reported and not saved", async () => {
   await openPage();
   await page.shows("Welcome to Buildroot");

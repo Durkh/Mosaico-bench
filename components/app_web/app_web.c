@@ -155,6 +155,11 @@ static bool has_session(httpd_req_t *req)
     return ok;
 }
 
+/* Somebody may have typed a name, or an address that has changed since. */
+static const char STATUS_WRONG_HOST[] = STATUS_FORBIDDEN;
+static const char WRONG_HOST_TEXT[] =
+    "Open the address shown on the Mosaico: press Settings, then Connect.\n";
+
 /* The status to refuse a request with, or NULL to go on. */
 static const char *find_refusal(httpd_req_t *req, unsigned needs)
 {
@@ -163,7 +168,7 @@ static const char *find_refusal(httpd_req_t *req, unsigned needs)
     }
     char host[HOST_SIZE];
     if (!get_header(req, "Host", host, sizeof(host)) || !host_is_device(host)) {
-        return STATUS_FORBIDDEN;
+        return STATUS_WRONG_HOST;
     }
     char origin[ORIGIN_SIZE];
     if ((needs & NEEDS_ORIGIN) && (!get_header(req, "Origin", origin, sizeof(origin)) ||
@@ -183,7 +188,12 @@ static esp_err_t respond(httpd_req_t *req, const char *status)
     const bool keep = req->content_len <= APP_WEB_MAX_LOGIN;
     httpd_resp_set_status(req, status);
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
-    const esp_err_t err = httpd_resp_send(req, NULL, 0);
+    const char *text = NULL;
+    if (status == STATUS_WRONG_HOST) {
+        httpd_resp_set_type(req, "text/plain");
+        text = WRONG_HOST_TEXT;
+    }
+    const esp_err_t err = httpd_resp_send(req, text, text ? HTTPD_RESP_USE_STRLEN : 0);
     return keep ? err : ESP_FAIL;
 }
 

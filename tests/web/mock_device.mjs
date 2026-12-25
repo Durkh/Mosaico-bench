@@ -237,6 +237,10 @@ export class MockDevice {
   }
 
   async #handle(request, response) {
+    if (request.headers.host !== this.host) {
+      response.writeHead(403, { "Content-Type": "text/plain" });
+      return response.end("Open the address shown on the Mosaico: press Settings, then Connect.\n");
+    }
     const url = new URL(request.url, this.origin);
     const respond = (status, headers = {}) => response.writeHead(status, { "Cache-Control": "no-cache", ...headers }).end();
     if (url.pathname === "/api/login" && request.method === "POST") {

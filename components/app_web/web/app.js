@@ -28,7 +28,9 @@ const WARN_COLOR = "#F2C94C";
 const NOT_CONNECTED = "Not connected: nothing was sent";
 const LOST = "Connection lost. Reconnecting; typing is not sent.";
 const LINK_TEXT = { login: "PIN needed", connecting: "Connecting", open: "Connected", lost: "Reconnecting" };
-/* Reports of the terminal gaining or losing focus, which the target can ask for. */
+/* Reports of the terminal gaining or losing focus, which the target can ask for. They are
+ * never sent: a program that ends without turning them off leaves them to its shell, where
+ * every click on the page would type into the prompt. */
 const FOCUS_REPORTS = ["\x1b[I", "\x1b[O"];
 
 const $ = (id) => document.getElementById(id);
@@ -277,9 +279,9 @@ function sendAnswer(text) {
 }
 
 term.onData((data) => {
+  if (FOCUS_REPORTS.includes(data)) return;
   if (feed.isAnswer(data)) sendAnswer(data);
   else if (prefs.mode === "line") return; /* Typed into the line field instead. */
-  else if (FOCUS_REPORTS.includes(data)) sendAnswer(data);
   else sendInput(encodeTyped(data, prefs.ending), echoText(data));
 });
 term.onBinary((data) => {

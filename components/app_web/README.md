@@ -24,7 +24,8 @@ the HTTP server.
 
 Every request must name the device's current address as `Host`. A missing,
 oversized or wrong `Host` or `Origin` is answered with 403, a missing or invalid
-session with 401. The order is host, origin, session.
+session with 401. The order is host, origin, session. Refusals have no body, except that
+for the host one line of plain text says to open the address shown on the Mosaico.
 
 | Request | Needs | Result |
 | --- | --- | --- |
@@ -186,7 +187,8 @@ Plain ES modules in `web/`, with no build step besides compression.
   the like. The page answers only while it shows new output: an answer to a replayed
   query would be typed into whatever runs now. New is what lies beyond `head` of
   `hello`, once xterm.js has parsed all of the history, in key and line mode alike.
-  With several viewers, only the page that has the focus answers.
+  With several viewers, only the page that has the focus answers. Reports of the terminal
+  gaining or losing the focus are never sent, even if a program asks for them.
 - **Clearing** resets the terminal, including the modes a running program has set. A
   full-screen program then has to redraw its screen.
 - **Links** in the output are shown but lead nowhere.

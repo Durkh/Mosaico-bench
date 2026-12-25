@@ -2,6 +2,9 @@
 /* tools/soak.mjs has to notice every kind of loss, so each is made to happen here. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -128,6 +131,66 @@ test("a lost connection fails", () => fails({
 }, /^FAIL: the connection was closed/m));
 
 test("a wrong PIN fails", () => fails({ pin: "111111" }, /^FAIL: login refused/m));
+
+test("settings are saved again and again, and left as they were", async () => {
+  let device;
+  const seen = new Set();
+  const { code, output } = await soak({
+    minutes: 0.08, args: ["--save-settings"],
+    disturb: (mock) => { device = mock; seen.add(mock.settings.baud); },
+  });
+  assert.equal(code, 0, output);
+  assert.deepEqual([...seen].sort(), [115200, 115201]);
+  assert.equal(device.settings.baud, 115200);
+  assert.match(output, /^\d settings changes$/m);
+  assert.ok(!output.includes("event:"), output);
+});
+
+test("settings that cannot be changed fail", () => fails({
+  disturb: (device) => { device.failCommands = true; }, args: ["--save-settings"],
+}, /^FAIL: refused by the device: uart/m));
+
+/* Runs the tool on a downloaded file. */
+async function checkFile(content) {
+  const directory = await mkdtemp(join(tmpdir(), "soak-"));
+  try {
+    const path = join(directory, "download.bin");
+    await writeFile(path, content);
+    const child = spawn(process.execPath, [SOAK, "--file", path]);
+    let output = "";
+    child.stdout.on("data", (data) => { output += data; });
+    child.stderr.on("data", (data) => { output += data; });
+    return { code: await new Promise((resolve) => child.on("close", resolve)), output };
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+}
+
+const count = (from, lines) => Array.from({ length: lines }, (_, i) => numbered(from + i)).join("");
+
+test("a download without a hole passes, cut anywhere", async () => {
+  const { code, output } = await checkFile(count(500, 30_000).slice(3, -4));
+  assert.equal(code, 0, output);
+  assert.match(output, /^29998 lines without a hole, 00000501 to 00030498, 299993 bytes$/m);
+  assert.match(output, /^PASS$/m);
+});
+
+test("a download with a hole fails", async () => {
+  const text = count(1, 30_000);
+  const hole = await checkFile(text.slice(0, 100_000) + text.slice(133_000));
+  assert.equal(hole.code, 1, hole.output);
+  assert.match(hole.output, /^FAIL: missing lines: 00013301 after 00010000/m);
+  const bytes = await checkFile(text.slice(0, 100_003) + text.slice(133_001));
+  assert.match(bytes.output, /^FAIL: altered line/m);
+});
+
+test("a download without numbered lines fails", async () => {
+  for (const content of ["", "login: \r\n"]) {
+    const { code, output } = await checkFile(content);
+    assert.equal(code, 1, output);
+    assert.match(output, /^FAIL: no numbered line/m);
+  }
+});
 
 test("invalid options are a usage error", async () => {
   for (const args of [["--minutes", "0"], ["--min-rate", "fast"], ["--min-rate", "-1"]]) {

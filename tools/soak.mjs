@@ -4,8 +4,10 @@
  * and this receives it as a browser would. It ends with 0 if every line that arrived in
  * the given time followed the one before, and with 1 at the first line that is missing or
  * altered, gap in the record, increase of the overrun counter, silence or lost
- * connection. At the end it also fails if lines had stopped arriving or were too slow. --stall adds a second viewer that never reads. */
-import { existsSync } from "node:fs";
+ * connection. At the end it also fails if lines had stopped arriving or were too slow.
+ * --stall adds a second viewer that never reads. --file checks a raw download of the same
+ * lines instead, without a device. */
+import { createReadStream, existsSync } from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -17,7 +19,9 @@ const USAGE = `Usage: node tools/soak.mjs --url http://IP --pin PIN [options]
   --minutes N   how long to check, counted from the first line (default 10)
   --stall       also keep a second viewer connected that never reads
   --silence N   fail after N seconds without a new line (default 10)
-  --min-rate N  fail if fewer than N bytes per second arrived on average`;
+  --min-rate N  fail if fewer than N bytes per second arrived on average
+  --save-settings  change the baud rate by 1 and back every 2 s, which writes to flash
+   or: node tools/soak.mjs --file PATH   check a raw download for holes`;
 const LINE = /^\d{8}$/;
 const MAX_LINE = 200;         /* Longer than any line; ends the wait for a line feed. */
 const END_SILENCE_MS = 2000;  /* The last line may be this old at the end, or --silence. */
@@ -27,6 +31,8 @@ const REQUEST_LIMIT_MS = 10_000;
  * cannot see. A new one takes its place, so that one is stalled most of the time. */
 const STALL_RENEW_MS = 10_000;
 const PROGRESS_MS = 60_000;
+const SAVE_MS = 2000;
+const CLOSE_LIMIT_MS = 2000;
 
 class Failure extends Error {}
 
@@ -39,8 +45,11 @@ function readOptions() {
       silence: { type: "string", default: "10" },
       "min-rate": { type: "string", default: "0" },
       stall: { type: "boolean", default: false },
+      "save-settings": { type: "boolean", default: false },
+      file: { type: "string" },
     },
   });
+  if (values.file) return { file: values.file };
   const minutes = Number(values.minutes);
   const silence = Number(values.silence);
   const minRate = Number(values["min-rate"]);
@@ -48,7 +57,8 @@ function readOptions() {
   const { host, protocol } = new URL(values.url);
   if (protocol !== "http:") throw new TypeError("the URL must start with http://");
   return {
-    host, pin: values.pin, durationMs: minutes * 60_000, silenceMs: silence * 1000, minRate, stall: values.stall,
+    host, pin: values.pin, durationMs: minutes * 60_000, silenceMs: silence * 1000, minRate,
+    stall: values.stall, saveSettings: values["save-settings"],
   };
 }
 
@@ -96,6 +106,7 @@ function connect(WebSocket, { host }, cookie) {
  * prompt or the rest of a line, is skipped. */
 class LineChecker {
   lines = 0;
+  first = "";         /* The first and the last number. */
   #expected = null;
   #aligned = false;   /* A line feed was seen, so lines are complete. */
   #rest = "";
@@ -108,12 +119,12 @@ class LineChecker {
       this.#aligned = true;
     }
     if (this.#rest.length > MAX_LINE) {
-      if (this.#expected !== null) throw new Failure(`altered line after ${this.#last()}: no line feed`);
+      if (this.#expected !== null) throw new Failure(`altered line after ${this.last}: no line feed`);
       this.#rest = this.#rest.slice(-MAX_LINE);
     }
   }
 
-  #last() {
+  get last() {
     return String(this.#expected - 1).padStart(8, "0");
   }
 
@@ -122,10 +133,11 @@ class LineChecker {
     if (this.#expected === null) {
       if (number === null) return;
     } else if (number === null) {
-      throw new Failure(`altered line after ${this.#last()}: ${JSON.stringify(line.slice(0, 40))}`);
+      throw new Failure(`altered line after ${this.last}: ${JSON.stringify(line.slice(0, 40))}`);
     } else if (number !== this.#expected) {
-      throw new Failure(`${number > this.#expected ? "missing" : "repeated"} lines: ${line} after ${this.#last()}`);
+      throw new Failure(`${number > this.#expected ? "missing" : "repeated"} lines: ${line} after ${this.last}`);
     }
+    this.first ||= line;
     this.#expected = number + 1;
     this.lines++;
   }
@@ -137,6 +149,8 @@ class Soak {
   #head = Infinity;       /* Up to here the record is older than this run. */
   #overruns = null;
   #status = {};
+  #settings = null;       /* As found. */
+  settingsChanges = 0;
   #bytes = 0;
   #startedAt = 0;         /* When the first line arrived. */
   #lastLineAt = performance.now();
@@ -172,6 +186,7 @@ class Soak {
       throw new Failure(`refused by the device: ${message.code}`);
     } else if (message.t === "status") {
       this.#status = message;
+      this.#settings ??= message;
       this.#overruns ??= message.overruns;
       if (message.overruns > this.#overruns) {
         throw new Failure(`overruns went from ${this.#overruns} to ${message.overruns}`);
@@ -190,6 +205,7 @@ class Soak {
     if (silentMs > Math.min(silenceMs, END_SILENCE_MS)) {
       throw new Failure(`no new line for the last ${(silentMs / 1000).toFixed(1)} s`);
     }
+    if (this.#options.saveSettings && !this.settingsChanges) throw new Failure("the settings never changed");
     const rate = this.#rate();
     if (rate < minRate) throw new Failure(`only ${Math.floor(rate)} bytes/s, less than ${minRate}`);
   }
@@ -204,7 +220,9 @@ class Soak {
     if (flags & FLAG_CLEARED) throw new Failure("the record was cleared during the test");
     if (flags & FLAG_GAP) throw new Failure("GAP: this viewer fell behind and output was dropped");
     if (kind === KIND_EVENT) {
-      console.log(`event: ${Buffer.from(data)}`);
+      const text = String(Buffer.from(data));
+      if (this.#options.saveSettings && text.startsWith("settings: ")) this.settingsChanges++;
+      else console.log(`event: ${text}`);
       return;
     }
     const before = this.#checker.lines;
@@ -213,6 +231,29 @@ class Soak {
     this.#lastLineAt = performance.now();
     if (this.#startedAt) this.#bytes += data.length;
     else this.#startedAt = this.#lastLineAt;
+  }
+
+  /* The device saves its settings whenever they change. One step of the baud rate is far
+   * too small to disturb reception. */
+  changeSettings(socket) {
+    if (!this.#startedAt) return;
+    this.#setBaud(socket, this.#settings.baud + (this.#status.baud === this.#settings.baud ? 1 : 0));
+  }
+
+  /* Leaves the device as it was found, if it can still be reached. */
+  async restoreSettings(socket) {
+    if (!this.#settings || socket.readyState !== socket.OPEN) return;
+    this.#setBaud(socket, this.#settings.baud);
+    await new Promise((resolve) => {
+      setTimeout(resolve, CLOSE_LIMIT_MS);
+      socket.once("close", resolve);
+      socket.close();
+    });
+  }
+
+  #setBaud(socket, baud) {
+    const { data, parity, stop } = this.#settings;
+    socket.send(JSON.stringify({ t: "set", baud, data, parity, stop }));
   }
 
   checkSilence() {
@@ -290,28 +331,44 @@ async function run(options, WebSocket) {
     setInterval(() => soak.checkSilence(), 200),
     setInterval(() => console.log(soak.summary()), PROGRESS_MS),
   ];
+  if (options.saveSettings) timers.push(setInterval(() => soak.changeSettings(socket), SAVE_MS));
   try {
     await soak.finished;
   } finally {
     timers.forEach(clearInterval);
+    if (options.saveSettings) await soak.restoreSettings(socket);
     socket.terminate();
     stalled?.close();
     console.log(soak.summary());
     if (stalled) console.log(`${stalled.count} stalled viewers`);
+    if (options.saveSettings) console.log(`${soak.settingsChanges} settings changes`);
   }
+}
+
+/* The file may begin and end within a line. */
+async function checkFile(path) {
+  const checker = new LineChecker();
+  let bytes = 0;
+  for await (const data of createReadStream(path)) {
+    checker.take(data);
+    bytes += data.length;
+  }
+  if (!checker.lines) throw new Failure("no numbered line in the file");
+  console.log(`${checker.lines} lines without a hole, ${checker.first} to ${checker.last}, ${bytes} bytes`);
 }
 
 let options;
 let WebSocket;
 try {
   options = readOptions();
-  WebSocket = loadWebSocket();
+  if (!options.file) WebSocket = loadWebSocket();
 } catch (error) {
   console.error(`${error.message}\n${USAGE}`);
   process.exit(2);
 }
 try {
-  await run(options, WebSocket);
+  if (options.file) await checkFile(options.file);
+  else await run(options, WebSocket);
   console.log("PASS");
 } catch (error) {
   if (!(error instanceof Failure)) console.error(error);

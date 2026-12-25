@@ -16,6 +16,9 @@
 #define BYTE_SUB 0x1A
 #define BYTE_ESC 0x1B
 
+/* What the CSI parameters read so far ask of a final 'K'. */
+typedef enum { CSI_EMPTY, CSI_ZERO, CSI_OTHER } csi_params_t;
+
 typedef enum { STATE_TEXT, STATE_ESC, STATE_CSI, STATE_OSC, STATE_OSC_ESC, STATE_UTF8 } parser_state_t;
 
 struct app_text {
@@ -25,6 +28,7 @@ struct app_text {
     uint16_t col;    /* Cursor column; cols when the row is full and the wrap is pending. */
     uint16_t len;    /* Characters in the cursor row. */
     parser_state_t state;
+    csi_params_t csi_params;
     uint16_t osc_len;
     uint8_t utf8_left; /* Continuation bytes still expected. */
     char cells[];      /* rows strings of cols + 1 bytes, NUL-filled past their text. */
@@ -58,6 +62,15 @@ static void put_char(struct app_text *view, char c)
     }
     cells[view->col++] = c;
     if (view->col > view->len) {
+        view->len = view->col;
+    }
+}
+
+/* From the cursor to the end of its row; the cursor stays. */
+static void erase_to_end(struct app_text *view)
+{
+    if (view->col < view->len) {
+        memset(row_cells(view, view->row) + view->col, 0, (size_t)(view->len - view->col));
         view->len = view->col;
     }
 }
@@ -112,6 +125,19 @@ static void text_byte(struct app_text *view, uint8_t byte)
     }
 }
 
+/* A parameter, intermediate or final byte of a CSI. Only erase to end of line is honoured. */
+static void csi_byte(struct app_text *view, uint8_t byte)
+{
+    if (byte >= 0x40 && byte <= 0x7E) {
+        if (byte == 'K' && view->csi_params != CSI_OTHER) {
+            erase_to_end(view);
+        }
+        view->state = STATE_TEXT;
+    } else {
+        view->csi_params = byte == '0' && view->csi_params == CSI_EMPTY ? CSI_ZERO : CSI_OTHER;
+    }
+}
+
 /* One byte inside an escape or control sequence. */
 static void sequence_byte(struct app_text *view, uint8_t byte)
 {
@@ -123,11 +149,10 @@ static void sequence_byte(struct app_text *view, uint8_t byte)
         view->state = STATE_TEXT; /* Not part of any sequence: show it. */
         text_byte(view, byte);
     } else if (view->state == STATE_CSI) {
-        if (byte >= 0x40 && byte <= 0x7E) {
-            view->state = STATE_TEXT;
-        }
+        csi_byte(view, byte);
     } else if (byte == '[') {
         view->state = STATE_CSI;
+        view->csi_params = CSI_EMPTY;
     } else if (byte == ']') {
         view->state = STATE_OSC;
         view->osc_len = 0;

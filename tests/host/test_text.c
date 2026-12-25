@@ -100,6 +100,18 @@ static void test_escape_sequences(void)
     CHECK_FEED("\x1b[\xc3\xa9x", "?x", "", "");
 }
 
+static void test_erase_to_end_of_line(void)
+{
+    CHECK_FEED("abc\b\x1b[K", "ab", "", ""); /* What a shell sends to delete a character. */
+    CHECK_FEED("50% done\r100%\x1b[0K", "100%", "", "");
+    CHECK_FEED("abc\r\x1b[2Kx", "xbc", "", "");
+    CHECK_FEED("abc\r\x1b[1K\x1b[J\x1b[?K\x1b[00K\x1b[0;0K\x1b[ Kx", "xbc", "", "");
+    CHECK_FEED("abc\r\x1b[1m\x1b[Kx", "x", "", ""); /* Parameters do not carry over. */
+    CHECK_FEED("abc\b\b\x1b[Kd\r\n\x1b[Ke", "ad", "e", "");
+    CHECK_FEED("ab\t\x1b[Kc", "ab      c", "", "");
+    CHECK_FEED("0123456789\x1b[K", "0123456789", "", "");
+}
+
 static void check_osc(size_t payload_len, const char *expected)
 {
     app_text_handle_t view = create_view();
@@ -193,6 +205,7 @@ int main(void)
     RUN_TEST(test_wrap);
     RUN_TEST(test_cursor_controls);
     RUN_TEST(test_escape_sequences);
+    RUN_TEST(test_erase_to_end_of_line);
     RUN_TEST(test_osc_limit);
     RUN_TEST(test_non_ascii_and_controls);
     RUN_TEST(test_notice);

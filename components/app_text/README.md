@@ -34,9 +34,11 @@ valid until the next `feed`, `notice`, `clear` or `destroy`.
   next multiple of 8, at most to the end of the row.
 - A full row wraps when the next printable character arrives, so a line of
   exactly `cols` characters followed by `\r\n` leaves no empty row.
-- ANSI escape, CSI and OSC sequences are removed, not interpreted (colors, cursor
-  movement and erase have no effect). `CAN` or `SUB` cancels a sequence. An OSC
-  longer than 256 bytes is abandoned and what follows is shown as text.
+- `CSI K` and `CSI 0K` erase from the cursor to the end of the row (shells send
+  `\b ESC[K` to delete a character). Every other ANSI escape, CSI and OSC
+  sequence is removed without effect, including colors, cursor movement and the
+  other erases (`1K`, `2K`, `J`). `CAN` or `SUB` cancels a sequence. An OSC longer
+  than 256 bytes is abandoned and what follows is shown as text.
 - Each non-ASCII UTF-8 character, or invalid byte, shows as `?`. Other control
   bytes are ignored.
 - `notice` writes `-- text --` on its own row, cut to `cols`, and later output

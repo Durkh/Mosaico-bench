@@ -30,6 +30,7 @@ add_component_test(uart_events app_uart app_uart_events.c)
 add_component_test(auth app_auth app_auth.c)
 add_component_test(net_policy app_net app_net_policy.c)
 add_component_test(net_qr app_net app_net_qr.c)
+add_component_test(pins app_pins app_pins.c)
 
 # The web protocol also uses two sibling components' public headers and cJSON,
 # which the firmware's component manager downloads.

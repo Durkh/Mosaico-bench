@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Target `esp32s31`; ESP-IDF exactly `7b9cc1ac79f865983f59bb8ff3ff43eb74ff1dbe` (`~/esp/esp-idf-7b9cc1a`). Build only through the `idf-low-noise-build` skill runner; device operations only through `python3 mosaico.py` after loading `mosaico-device-operations`. Never `idf.py flash` or `esptool`.
+- Target `esp32s31`; ESP-IDF exactly `7b9cc1ac79f865983f59bb8ff3ff43eb74ff1dbe` (checked out at `~/esp/esp-idf`; resolve via the build runner's `--idf-path`/`IDF_PATH`/`build/project_description.json` order). Build only through the `idf-low-noise-build` skill runner; device operations only through `python3 mosaico.py` after loading `mosaico-device-operations`. Never `idf.py flash` or `esptool`.
 - Work in the project's own Git repository `projects/Mosaico-bench` (currently on `main`). Start on branch `feat/stage-2`. Paths below are relative to it unless they start with `docs/` or the workspace root.
 - Pin map (decided): I2C SDA GPIO0 / SCL GPIO1; SPI CLK 55, MOSI 53, MISO 19, CS 48 (all H2, `SPI3_HOST` — `SPI2_HOST` is the onboard NAND); ADC ch1 46, ch2 47, optional ch3 48 (ADC1) and ch4 53 (ADC2, Wi-Fi caveat, off by default); PWM/freq/RMT GPIO38; UART 10/11 unchanged. Avoid GPIO58/59, 33/34, 39/14, 49/52/54/37/40, 60 entirely.
 - Shared pool {GPIO53, GPIO48} is granted exclusively; SPI takes it from a running ADC, which degrades to 46/47 and re-acquires automatically when SPI stops.
@@ -425,14 +425,14 @@ esp_err_t app_spi_jedec(uint8_t out[3]);
 esp_err_t app_spi_read(uint32_t addr, uint8_t *out, size_t len);
 esp_err_t app_spi_program(uint32_t addr, const uint8_t *data, size_t len); /* explicit; no implicit erase */
 esp_err_t app_spi_erase_sector(uint32_t addr);
-esp_err_t app_spi_erase_chip(void);      /* caller must have confirmation; slow, destructive */
+esp_err_t app_spi_erase_chip(bool confirmed); /* false -> ESP_ERR_INVALID_ARG; slow, destructive */
 esp_err_t app_spi_verify(uint32_t addr, const uint8_t *expect, size_t len, uint32_t *first_bad);
 esp_err_t app_spi_raw(const app_spi_xfer_t *xfer); /* escape hatch */
 void app_spi_snapshot(app_spi_state_t *out);
 ```
 
 - Driver: `spi_master` on `SPI3_HOST`, mode 0, 8-bit lines, CS held per operation (GPIO48 manual CS through the driver's CS pin or manual — builder's choice, documented). Default 10 MHz; 40 MHz allowed with the wiring warning surfaced in web and device UI.
-- Chip erase requires a confirmation flag from the UI layer (web dialog / device modal); the service refuses `erase_chip` without it.
+- Chip erase requires the `confirmed` argument from the UI layer (web dialog / device modal); `erase_chip(false)` refuses with `ESP_ERR_INVALID_ARG`.
 - Every operation recorded (source SPI + op header; read/verify payloads carry the bytes, capped at `APP_RECORD_MAX_PAYLOAD`).
 - Web view: JEDEC readout, hex dump with addresses, operation form (read/program/erase with addr+len), progress + result status, raw transfer. Device scene: ID readout, op soft keys (Start-Stop/ID/Read/Write/Erase/⚙), result lines. Wiring help: 3.3 V only, H2 pinout table from the arbiter grant.
 

@@ -74,7 +74,7 @@ async function connected(options) {
 
 test("opens with an empty boot and cursor 0", async () => {
   const device = await connected();
-  assert.deepEqual(JSON.parse(device.socket().sent[0]), { t: "open", boot: "", cursor: 0 });
+  assert.deepEqual(JSON.parse(device.socket().sent[0]), { t: "open", proto: 2, boot: "", cursor: 0 });
   assert.deepEqual(device.states, ["connecting", "open"]);
 });
 
@@ -86,7 +86,7 @@ test("reopens after a drop with the last boot and cursor", async () => {
   assert.equal(device.states.at(-1), "lost");
   await device.retry();
   device.socket().hello(BOOT_A, true);
-  assert.deepEqual(JSON.parse(device.socket().sent[0]), { t: "open", boot: BOOT_A, cursor: 250 });
+  assert.deepEqual(JSON.parse(device.socket().sent[0]), { t: "open", proto: 2, boot: BOOT_A, cursor: 250 });
   assert.equal(device.states.at(-1), "open");
 });
 
@@ -140,7 +140,7 @@ test("asks for the PIN after a device restart, then starts at 0", async () => {
 
   device.socket().drop();
   await device.retry();
-  assert.deepEqual(JSON.parse(openMessage(device)), { t: "open", boot: BOOT_B, cursor: 0 });
+  assert.deepEqual(JSON.parse(openMessage(device)), { t: "open", proto: 2, boot: BOOT_B, cursor: 0 });
 });
 
 function openMessage(device) {
@@ -151,6 +151,21 @@ function openMessage(device) {
 test("the first hello is not a restart", async () => {
   const device = await connected();
   assert.equal(device.messages[0].restarted, false);
+});
+
+test("the protocol follows the hello: 2 when announced, 1 when absent", async () => {
+  const device = setUp();
+  device.connection.start();
+  await settle();
+  assert.equal(device.connection.proto, 1, "conservative before any hello");
+  device.socket().open();
+  device.socket().text({ t: "hello", boot: BOOT_A, proto: 2, resumed: false, head: 0 });
+  assert.equal(device.connection.proto, 2, "the device announced the tool channels");
+  device.socket().drop();
+  await device.retry();
+  assert.equal(device.connection.proto, 1, "a new socket knows nothing yet");
+  device.socket().hello(BOOT_A, true); /* No proto: a version-1 device. */
+  assert.equal(device.connection.proto, 1, "and the hello keeps it there");
 });
 
 test("reports why a login failed", async () => {
@@ -189,7 +204,7 @@ test("replay starts over at 0 without calling it a restart", async () => {
   device.connection.replay();
   await settle();
   assert.equal(old.closed, true);
-  assert.deepEqual(JSON.parse(openMessage(device)), { t: "open", boot: BOOT_A, cursor: 0 });
+  assert.deepEqual(JSON.parse(openMessage(device)), { t: "open", proto: 2, boot: BOOT_A, cursor: 0 });
   device.socket().text({ t: "hello", boot: BOOT_A, resumed: true, head: 100 });
   assert.equal(device.messages.at(-1).restarted, false);
 });
@@ -261,7 +276,7 @@ test("a malformed entry counts as a lost connection, with a growing delay", asyn
     assert.deepEqual(device.messages.at(-1), { t: "error", code: "bad_data" });
     delays.push(await device.retry());
     device.socket().hello(BOOT_A, true, 200);
-    assert.deepEqual(JSON.parse(device.socket().sent[0]), { t: "open", boot: BOOT_A, cursor: 100 });
+    assert.deepEqual(JSON.parse(device.socket().sent[0]), { t: "open", proto: 2, boot: BOOT_A, cursor: 100 });
   }
   assert.deepEqual(delays, [500, 1000, 2000]);
   device.socket().binary(entry(200));

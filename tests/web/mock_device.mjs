@@ -41,6 +41,20 @@ const EVENT = 1;
 const GAP = 1;
 const CLEARED = 2;
 
+/* The protocol the device announces, and the arbiter's pin map, as
+ * components/app_pins/app_pins.c. UART always runs; the ADC's optional pins are
+ * taken by whatever runs first, and an ADC that finds them taken starts degraded
+ * instead of asking. */
+const PROTO_VERSION = 2;
+const TOOL_ORDER = ["uart", "i2c", "spi", "adc", "pwm"];
+const TOOL_MAPS = {
+  uart: { required: [10, 11], optional: [] },
+  i2c: { required: [0, 1], optional: [] },
+  spi: { required: [55, 53, 19, 48], optional: [] },
+  adc: { required: [46, 47], optional: [48, 53] },
+  pwm: { required: [38], optional: [] },
+};
+
 const PROMPT = "# ";
 const BOOT_LOG = [
   [0.000, "U-Boot 2024.01 (May 14 2024 - 09:12:31 +0000)"],
@@ -80,6 +94,7 @@ export class MockDevice {
   shell = true;           /* Echo and answer like a shell. */
   failCommands = false;   /* Refuse settings changes and breaks. */
   breaks = 0;
+  toolMessages = [];      /* Every tool and confirm message the device received. */
   downloadGate = null;    /* A promise that a download waits for before it ends. */
   cutDownload = false;    /* End a download without completing it. */
   onOpen = null;          /* Called after a viewer was opened, before it gets anything. */
@@ -90,6 +105,8 @@ export class MockDevice {
   #viewers = new Set();
   #line = "";
   #downloading = false;
+  #pins = new Map();      /* tool -> {running, pins, degraded}; the arbiter's grants. */
+  #pendings = new Map();  /* tool -> {viewer, id} of a start that waits for a confirm. */
 
   constructor() {
     this.#server = http.createServer((request, response) => {
@@ -127,6 +144,20 @@ export class MockDevice {
 
   get viewers() {
     return this.#viewers.size;
+  }
+
+  /* The grants the status would carry right now, in the rail order. */
+  get tools() {
+    return TOOL_ORDER.map((tool) => {
+      const state = this.#pins.get(tool);
+      return { tool, running: state.running, pins: [...state.pins], degraded: state.degraded };
+    });
+  }
+
+  /* A notice from a tool, as the device sends it to every viewer. */
+  toolEvent(tool, text) {
+    const message = JSON.stringify({ t: "tool_event", tool, text });
+    for (const viewer of this.#viewers) viewer.socket.send(message);
   }
 
   print(data, timeUs = this.now()) {
@@ -195,6 +226,13 @@ export class MockDevice {
     this.#wrongPins = 0;
     this.#lockedUntil = 0;
     this.settings = { baud: 115200, data: 8, parity: "N", stop: 1 };
+    /* The arbiter starts over too: only the UART runs, with its own pins. */
+    this.#pins = new Map(TOOL_ORDER.map((tool) => [tool, {
+      running: tool === "uart",
+      pins: tool === "uart" ? [...TOOL_MAPS.uart.required] : [],
+      degraded: false,
+    }]));
+    this.#pendings = new Map();
     this.stats = { rx: 0, tx: 0, overruns: 0, line_errors: 0, dropped: 0 };
     this.#startedAt = performance.now();
     if (!bootLog) return;
@@ -297,19 +335,34 @@ export class MockDevice {
   }
 
   async #download(format, response, respond) {
-    if (format !== "raw" && format !== "text") return respond(400);
+    if (format !== "raw" && format !== "text" && format !== "csv") return respond(400);
     if (this.#downloading) return respond(503);
     this.#downloading = true;
     response.once("close", () => { this.#downloading = false; });
-    const parts = this.#entries.filter(({ kind }) => format === "text" || kind === IN).map(({ data }) => data);
+    /* The recording is snapshotted before a gated download waits. */
+    const parts = format === "csv" ? null
+      : this.#entries.filter(({ kind }) => format === "text" || kind === IN).map(({ data }) => data);
     await this.downloadGate;
+    let data;
+    let type;
+    let name;
+    if (format === "csv") {
+      /* A stand-in for the last ADC capture: the device renders the capture
+       * record (app_record_render_csv); the shell only needs the path. */
+      data = Buffer.from("# rate 1000\n# trigger level 2048 rising\n0,1024,2048\n1,1080,2110\n");
+      type = "text/csv; charset=utf-8";
+      name = "mosaico-record.csv";
+    } else {
+      data = Buffer.concat(parts);
+      type = format === "text" ? "text/plain; charset=utf-8" : "application/octet-stream";
+      name = `mosaico-uart.${format === "text" ? "txt" : "bin"}`;
+    }
     response.writeHead(200, {
-      "Content-Type": format === "text" ? "text/plain; charset=utf-8" : "application/octet-stream",
-      "Content-Disposition": `attachment; filename="mosaico-uart.${format === "text" ? "txt" : "bin"}"`,
+      "Content-Type": type,
+      "Content-Disposition": `attachment; filename="${name}"`,
       "Cache-Control": "no-cache",
       "X-Content-Type-Options": "nosniff",
     });
-    const data = Buffer.concat(parts);
     if (!this.cutDownload) return response.end(data);
     return response.write(data.subarray(0, data.length / 2), () => response.destroy());
   }
@@ -323,12 +376,16 @@ export class MockDevice {
       return;
     }
     this.#sockets.handleUpgrade(request, socket, head, (ws) => {
-      const viewer = { socket: ws, cursor: null, replies: [], status: null, statusAt: 0 };
+      const viewer = { socket: ws, cursor: null, proto: 1, replies: [], status: null, statusAt: 0 };
       ws.on("message", (data, binary) => this.#receive(viewer, data, binary));
       ws.on("error", () => {});
       ws.on("close", () => {
         this.#viewers.delete(viewer);
         clearTimeout(viewer.timer);
+        /* Confirmations this viewer asked for die with it. */
+        for (const [tool, entry] of this.#pendings) {
+          if (entry.viewer === viewer) this.#pendings.delete(tool);
+        }
       });
     });
   }
@@ -341,10 +398,15 @@ export class MockDevice {
     if (viewer.cursor === null) {
       const message = binary ? {} : JSON.parse(data);
       if (message.t !== "open") return refuse("bad_request");
+      /* As in parse_open: absent means 1, and anything but 1 or 2 is refused. */
+      const proto = message.proto === undefined ? 1 : message.proto;
+      if (proto !== 1 && proto !== 2) return refuse("bad_request");
       if (this.#viewers.size >= MAX_VIEWERS) return refuse("full");
+      viewer.proto = proto;
       const resumed = message.boot === this.#boot && message.cursor <= this.#head;
       viewer.cursor = resumed ? message.cursor : 0;
-      viewer.replies.push({ t: "hello", boot: this.#boot, resumed, head: this.#head });
+      /* The hello always announces the device's own protocol version. */
+      viewer.replies.push({ t: "hello", boot: this.#boot, proto: PROTO_VERSION, resumed, head: this.#head });
       this.#viewers.add(viewer);
       this.onOpen?.();
       return this.#stream(viewer);
@@ -382,8 +444,155 @@ export class MockDevice {
       this.breaks++;
     } else if (op === "clear") {
       this.clear();
+    } else if (op === "tool" || op === "confirm") {
+      this.#toolMessage(viewer, message);
     } else {
       viewer.replies.push({ t: "error", code: "bad_request" });
+    }
+  }
+
+  /* --- Tool channels (protocol 2) --- */
+
+  /* The mock answers a tool command at once, so the device's "one command in
+   * flight per viewer" window never overlaps here; the real server queues it. */
+  #toolMessage(viewer, message) {
+    this.toolMessages.push(message);
+    if (viewer.proto < PROTO_VERSION) {
+      /* Tool channels need protocol 2: the stage-1 error reply. */
+      viewer.replies.push({ t: "error", code: "bad_request" });
+      return;
+    }
+    if (message.t === "confirm") return this.#confirmStart(viewer, message);
+    return this.#toolCommand(viewer, message);
+  }
+
+  #toolCommand(viewer, message) {
+    const { tool, cmd } = message;
+    const state = this.#pins.get(tool);
+    if (state === undefined || (cmd !== "start" && cmd !== "stop")) {
+      viewer.replies.push({ t: "tool_result", tool, cmd, ok: false, error: "bad_request" });
+      return;
+    }
+    if (cmd === "stop") {
+      /* The UART always runs, and stopping what is stopped is refused. */
+      if (tool === "uart" || !state.running) {
+        viewer.replies.push({ t: "tool_result", tool, cmd, ok: false, error: "refused" });
+        return;
+      }
+      this.#stopTool(tool);
+      viewer.replies.push({ t: "tool_result", tool, cmd, ok: true, data: null });
+      return;
+    }
+    /* A start while one runs or waits for a confirm is refused. */
+    if (state.running || this.#pendings.has(tool)) {
+      viewer.replies.push({ t: "tool_result", tool, cmd, ok: false, error: "refused" });
+      return;
+    }
+    const conflict = this.#scanConflicts(tool);
+    if (conflict !== null) {
+      /* Only the viewer that asked sees it, and only it may answer. */
+      const id = randomBytes(4).toString("hex");
+      this.#pendings.set(tool, { viewer, id });
+      viewer.replies.push({ t: "confirm", id, tool, pins: conflict.pins, text: conflict.text });
+      return;
+    }
+    state.running = true;
+    this.#grant(tool);
+    viewer.replies.push({ t: "tool_result", tool, cmd, ok: true, data: null });
+  }
+
+  #confirmStart(viewer, message) {
+    let found = null;
+    for (const [tool, entry] of this.#pendings) {
+      if (entry.id === message.id) found = { tool, entry };
+    }
+    /* Wrong session, stale or unknown: the stage-1 error, and the pending start
+     * stays with its own viewer. */
+    if (found === null || found.entry.viewer !== viewer) {
+      viewer.replies.push({ t: "error", code: "bad_request" });
+      return;
+    }
+    this.#pendings.delete(found.tool);
+    const { tool } = found;
+    if (message.accept !== true) {
+      viewer.replies.push({ t: "tool_result", tool, cmd: "start", ok: false, error: "refused" });
+      return;
+    }
+    /* Take the conflicting pins from their holders, grant the requester so the
+     * holders see the pins as taken, then refresh the holders (as app_pins.c
+     * does: an ADC loses its optional pins and turns degraded). */
+    const map = TOOL_MAPS[tool];
+    for (const other of TOOL_ORDER) {
+      const holder = this.#pins.get(other);
+      if (other === tool || !holder.running) continue;
+      for (const pin of [...map.required, ...map.optional]) {
+        const at = holder.pins.indexOf(pin);
+        if (at >= 0) holder.pins.splice(at, 1);
+      }
+    }
+    const state = this.#pins.get(tool);
+    state.running = true;
+    this.#grant(tool);
+    for (const other of TOOL_ORDER) {
+      if (other !== tool && this.#pins.get(other).running) this.#grant(other);
+    }
+    viewer.replies.push({ t: "tool_result", tool, cmd: "start", ok: true, data: null });
+  }
+
+  /* The pins of tool's set held by other running tools, or null when free.
+   * ADC's optional pins held by SPI are not a conflict: ADC starts degraded. */
+  #scanConflicts(tool) {
+    const map = TOOL_MAPS[tool];
+    const holders = [];
+    const pins = [];
+    for (const other of TOOL_ORDER) {
+      const holder = this.#pins.get(other);
+      if (other === tool || !holder.running) continue;
+      const held = [];
+      for (const pin of [...map.required, ...map.optional]) {
+        if (!holder.pins.includes(pin)) continue;
+        if (tool === "adc" && other === "spi" && map.optional.includes(pin)) continue;
+        held.push(pin);
+      }
+      if (held.length > 0) {
+        holders.push(other.toUpperCase());
+        pins.push(...held.sort((a, b) => a - b));
+      }
+    }
+    if (holders.length === 0) return null;
+    return {
+      pins,
+      text: `GPIO${pins.join("/")} are used by ${holders.join(", ")}. ` +
+            "Remove anything wired to them, then confirm.",
+    };
+  }
+
+  /* Rebuilds a running tool's grant from its map: required pins always, an
+   * optional pin only while free, ascending. */
+  #grant(tool) {
+    const map = TOOL_MAPS[tool];
+    const state = this.#pins.get(tool);
+    const pins = [...map.required];
+    let degraded = false;
+    for (const pin of map.optional) {
+      const free = TOOL_ORDER.every((other) => other === tool ||
+        !this.#pins.get(other).running || !this.#pins.get(other).pins.includes(pin));
+      if (free) pins.push(pin);
+      else degraded = true;
+    }
+    state.pins = pins.sort((a, b) => a - b);
+    state.degraded = degraded;
+  }
+
+  /* Stopping a tool re-acquires: the tools left running pick up any optional
+   * pin that just became free. */
+  #stopTool(tool) {
+    const state = this.#pins.get(tool);
+    state.running = false;
+    state.pins = [];
+    state.degraded = false;
+    for (const other of TOOL_ORDER) {
+      if (other !== tool && this.#pins.get(other).running) this.#grant(other);
     }
   }
 
@@ -407,11 +616,12 @@ export class MockDevice {
   #stream(viewer) {
     const send = (data) => viewer.socket.send(data);
     for (const reply of viewer.replies.splice(0)) send(JSON.stringify(reply));
-    const shown = { ...this.settings, viewers: this.#viewers.size };
+    const tools = this.tools;
+    const shown = { ...this.settings, viewers: this.#viewers.size, tools };
     if (performance.now() - viewer.statusAt >= STATUS_MS || !same(shown, viewer.status)) {
       viewer.status = shown;
       viewer.statusAt = performance.now();
-      send(JSON.stringify({ t: "status", ...this.settings, ...this.stats, viewers: this.#viewers.size }));
+      send(JSON.stringify({ t: "status", ...this.settings, ...this.stats, viewers: this.#viewers.size, tools }));
     }
     for (let i = 0; i < this.entriesPerTurn; i++) {
       const entry = this.#read(viewer.cursor);

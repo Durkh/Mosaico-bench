@@ -959,3 +959,162 @@ test("an empty record offers the wiring help", async () => {
   await until("no hint", async () => !await page.visible("#empty"));
   finish();
 });
+
+/* --- The suite shell: the rail, the stub views, the confirmations --- */
+
+const selected = () => page.run(`document.querySelector('.rail-item[aria-current="true"]')?.dataset.tool ?? null`);
+const marker = (id) => page.run(`document.querySelector('#rail-list [data-tool="${id}"]').getAttribute("data-running")`);
+const grantOf = (tool) => device.tools.find((entry) => entry.tool === tool);
+
+test("the rail switches views and never starts a tool", async () => {
+  await openPage();
+  await page.shows("Welcome to Buildroot");
+  assert.equal(await selected(), "uart");
+  for (const id of ["i2c", "spi", "adc", "pwm"]) {
+    await page.click(`#rail-list [data-tool="${id}"]`);
+    assert.equal(await page.visible(`#view-${id}`), true, `the ${id} view shows`);
+    assert.equal(await page.visible("#view-uart"), false, "the terminal hides");
+    assert.equal(await selected(), id);
+    /* The stub carries the name, the run state, the start button and the placeholder. */
+    assert.equal(await page.text(`#view-${id} .tool-name`), id.toUpperCase());
+    assert.equal(await page.text(`[data-run="${id}"]`), "stopped");
+    assert.equal(await page.text(`[data-run-button="${id}"]`), "Start");
+    assert.match(await page.text(`#view-${id} .stub-body`), /arrives with its own task/);
+  }
+  assert.deepEqual(device.toolMessages, [], "switching views sends no tool command");
+  await page.click('#rail-list [data-tool="uart"]');
+  assert.equal(await page.visible("#view-uart"), true);
+  assert.equal(await selected(), "uart");
+  await page.shows("Welcome to Buildroot");
+  assert.deepEqual(device.toolMessages, []);
+  finish();
+});
+
+test("run markers and the wiring tables follow the grants", async () => {
+  await openPage();
+  await until("the status", async () => await page.text("#format") === "115200 8N1");
+  /* UART runs from the start, and its marker shows whatever view is selected. */
+  assert.equal(await marker("uart"), "true");
+  assert.equal(await marker("spi"), "false");
+
+  /* SPI starts without asking: nothing holds its pins yet. */
+  await page.click('#rail-list [data-tool="spi"]');
+  await page.click('[data-run-button="spi"]');
+  await until("the SPI marker", async () => await marker("spi") === "true");
+  assert.equal(await page.text('[data-run="spi"]'), "running");
+  assert.equal(await page.text('[data-run-button="spi"]'), "Stop");
+
+  /* The ADC now starts degraded: SPI holds its optional pins 48 and 53. */
+  await page.click('#rail-list [data-tool="adc"]');
+  await page.click('[data-run-button="adc"]');
+  await until("the degraded ADC", () => {
+    const adc = grantOf("adc");
+    return adc.running && adc.degraded && adc.pins.join() === "46,47";
+  });
+  await until("the ADC marker", async () => await marker("adc") === "true");
+
+  /* The wiring tables show the grants, the degradations and the pins. */
+  await page.click("#settings");
+  const rows = await page.run(`[...document.querySelectorAll("#pin-table-body tr")].map((row) =>
+    [...row.children].map((cell) => cell.innerText.replace(/\\s+/g, " ").trim()))`);
+  assert.deepEqual(rows, [
+    ["UART", "10, 11", "running"],
+    ["I2C", "—", "stopped"],
+    ["SPI", "19, 48, 53, 55", "running"],
+    ["ADC", "46, 47", "running degraded"],
+    ["PWM", "—", "stopped"],
+  ]);
+  finish();
+});
+
+test("a pin conflict asks the viewer that asked, and accepts or cancels", async () => {
+  await openPage();
+  await until("the status", async () => await page.text("#format") === "115200 8N1");
+  /* The ADC takes the optional pins 48 and 53 while nothing else holds them. */
+  await page.click('#rail-list [data-tool="adc"]');
+  await page.click('[data-run-button="adc"]');
+  await until("the ADC grant", () => grantOf("adc").running);
+  assert.equal(await page.run(`document.querySelector("#confirm-tool").open`), false, "no conflict, no dialog");
+
+  /* SPI needs 48 and 53, which the ADC holds: it must confirm. */
+  await page.click('#rail-list [data-tool="spi"]');
+  await page.click('[data-run-button="spi"]');
+  await until("the dialog", () => page.run(`document.querySelector("#confirm-tool").open`));
+  assert.match(await page.text("#confirm-tool-text"),
+    /GPIO48\/53 are used by ADC\. Remove anything wired to them, then confirm\./);
+  assert.equal(await page.text("#confirm-tool-pins"), "48, 53");
+
+  /* Cancel refuses the start, and nothing runs. */
+  await page.click('#confirm-tool button[value="cancel"]');
+  await page.notice(/refused the SPI command/);
+  await until("SPI not running", () => !grantOf("spi").running);
+  assert.equal(await page.run(`document.querySelector("#confirm-tool").open`), false);
+  assert.equal(await page.text('[data-run="spi"]'), "stopped");
+
+  /* Asking again brings the dialog back; this time accept. */
+  await page.click('[data-run-button="spi"]');
+  await until("the dialog", () => page.run(`document.querySelector("#confirm-tool").open`));
+  await page.click('#confirm-tool button[value="accept"]');
+  await until("the SPI grant", () => grantOf("spi").running);
+  /* The ADC turned degraded when SPI took its optional pins back. */
+  await until("the degraded ADC", () => {
+    const adc = grantOf("adc");
+    return adc.running && adc.degraded && adc.pins.join() === "46,47";
+  });
+  await until("the ADC marker", async () => await marker("adc") === "true");
+  finish();
+});
+
+test("the shared slide-over opens from any view, and the CSV follows a capture", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "mosaico-csv-"));
+  try {
+    await openPage();
+    await until("the status", async () => await page.text("#format") === "115200 8N1");
+    assert.equal(await page.run(`document.querySelector("#download-csv").hidden`), true, "no capture yet");
+    /* Open it from a stub view: the rail keeps working with the panel open. */
+    await page.click('#rail-list [data-tool="adc"]');
+    await page.click("#settings");
+    assert.equal(await page.visible("#panel"), true);
+    assert.equal(await page.run(`document.querySelector("#settings").getAttribute("aria-expanded")`), "true");
+    for (const id of ["i2c", "spi", "uart"]) {
+      await page.click(`#rail-list [data-tool="${id}"]`);
+      assert.equal(await page.visible("#panel"), true, `still open on ${id}`);
+      assert.equal(await page.visible("#serial"), true);
+      assert.equal(await page.visible("#record"), true);
+      assert.equal(await page.visible("#wiring"), true);
+      assert.equal(await page.text("#panel-link"), "Connected");
+    }
+    /* A capture notice makes the CSV download appear, and it downloads. */
+    device.toolEvent("adc", "capture ready");
+    await until("the CSV button", async () => await page.visible("#download-csv"));
+    await devtools.send("Browser.setDownloadBehavior",
+      { behavior: "allow", browserContextId: page.contextId, downloadPath: directory });
+    await page.click("#download-csv");
+    const csv = await until("the CSV file", async () => {
+      const data = await readFile(join(directory, "mosaico-record.csv")).catch(() => null);
+      return data?.includes("# rate 1000") ? data : null;
+    });
+    assert.ok(csv.toString().includes("0,1024,2048"));
+    /* The Close button and Escape both shut it. */
+    await page.click("#close");
+    assert.equal(await page.visible("#panel"), false);
+    assert.equal(await page.run(`document.querySelector("#settings").getAttribute("aria-expanded")`), "false");
+    await page.click("#settings");
+    await page.press("Escape", { keyCode: 27 });
+    assert.equal(await page.visible("#panel"), false);
+    finish();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("reduced motion disables the shell's transitions", async () => {
+  await openPage();
+  await page.send("Emulation.setEmulatedMedia",
+    { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  await pause(100);
+  const motion = await page.run(`[getComputedStyle(document.querySelector(".rail-item")).transitionDuration,
+    getComputedStyle(document.querySelector("#panel")).animationDuration]`);
+  assert.deepEqual(motion, ["0s", "0s"], "nothing moves under reduced motion");
+  finish();
+});

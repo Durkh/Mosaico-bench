@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#000000">
-<title>Mosaico serial terminal</title>
+<title>Mosaico bench</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="vendor/xterm.css">
 <link rel="stylesheet" href="app.css">
@@ -13,51 +13,84 @@
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<h1 class="unseen">Mosaico serial terminal</h1>
+<h1 class="unseen">Mosaico bench</h1>
 <noscript>This page needs JavaScript.</noscript>
 
-<header>
-  <div class="readout">
-    <p class="format" id="format">Serial port</p>
-    <p class="counts" id="counts">No data yet</p>
-  </div>
-  <p class="link" id="link" role="status" data-state="connecting">Connecting</p>
-  <p class="lamps" aria-hidden="true">
-    <span class="lamp rx" id="lamp-rx">RX</span>
-    <span class="lamp tx" id="lamp-tx">TX</span>
-  </p>
-  <div class="tools">
-    <div class="segments" role="group" aria-label="Typing">
-      <button type="button" data-pref="mode" data-value="key" title="Send each key as it is pressed">Key</button>
-      <button type="button" data-pref="mode" data-value="line" title="Edit a line, then send it with Enter">Line</button>
-    </div>
-    <button type="button" id="break" title="Hold the target's receive line low for 250 ms">Break</button>
-    <button type="button" id="clear">Clear</button>
-    <button type="button" id="settings" aria-expanded="false" aria-controls="panel">Settings</button>
-  </div>
-</header>
+<div id="app">
+  <nav id="rail" aria-label="Tools">
+    <ul id="rail-list"><!-- Built by app.js from the tool registry. --></ul>
+    <button type="button" id="settings" class="rail-item rail-gear" aria-expanded="false" aria-controls="panel" title="Settings">
+      <svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3.4"/><path d="M12 3.5v2.8M12 17.7v2.8M3.5 12h2.8M17.7 12h2.8M6 6l2 2M16 16l2 2M18 6l-2 2M8 16l-2 2"/></svg>
+      <span class="unseen">Settings</span>
+    </button>
+  </nav>
 
-<main>
-  <section class="stage" aria-label="Target output">
-    <div id="terminal"></div>
-    <div class="empty" id="empty" hidden>
-      <p>Nothing received from the target yet.</p>
-      <button type="button" id="show-wiring">Check the wiring</button>
-    </div>
+  <main id="views">
+    <section class="tool-view active" id="view-uart" data-tool="uart" aria-label="UART terminal">
+      <header>
+        <div class="readout">
+          <p class="format" id="format">Serial port</p>
+          <p class="counts" id="counts">No data yet</p>
+        </div>
+        <p class="link" id="link" role="status" data-state="connecting">Connecting</p>
+        <p class="lamps" aria-hidden="true">
+          <span class="lamp rx" id="lamp-rx">RX</span>
+          <span class="lamp tx" id="lamp-tx">TX</span>
+        </p>
+        <div class="tools">
+          <div class="segments" role="group" aria-label="Typing">
+            <button type="button" data-pref="mode" data-value="key" title="Send each key as it is pressed">Key</button>
+            <button type="button" data-pref="mode" data-value="line" title="Edit a line, then send it with Enter">Line</button>
+          </div>
+          <button type="button" id="break" title="Hold the target's receive line low for 250 ms">Break</button>
+          <button type="button" id="clear">Clear</button>
+        </div>
+      </header>
+
+      <section class="stage" aria-label="Target output">
+        <div id="terminal"></div>
+        <div class="empty" id="empty" hidden>
+          <p>Nothing received from the target yet.</p>
+          <button type="button" id="show-wiring">Check the wiring</button>
+        </div>
+        <button type="button" class="latest" id="latest" hidden>Jump to latest</button>
+      </section>
+
+      <footer>
+        <form class="line" id="line" hidden>
+          <label class="unseen" for="line-text">Line to send</label>
+          <textarea id="line-text" rows="1" enterkeyhint="send" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Type a line, Enter sends it"></textarea>
+          <button type="submit">Send</button>
+        </form>
+        <div class="keys" role="group" aria-label="Keys">
+          <button type="button" data-key="ctrl-c">Ctrl-C</button>
+          <button type="button" data-key="esc">Esc</button>
+          <button type="button" data-key="tab">Tab</button>
+          <button type="button" data-key="left" aria-label="Left">←</button>
+          <button type="button" data-key="down" aria-label="Down">↓</button>
+          <button type="button" data-key="up" aria-label="Up">↑</button>
+          <button type="button" data-key="right" aria-label="Right">→</button>
+        </div>
+      </footer>
+    </section>
+    <!-- The other tool views are appended by app.js from the tool registry. -->
+
+    <!-- The notices belong to the suite, not one view: a tool failure or a
+         dropped connection must show whatever view is selected. -->
     <div class="notices">
       <p class="notice" id="lost" hidden>Connection lost. Reconnecting; typing is not sent.</p>
       <p class="notice" id="sending" hidden><span id="sending-text"></span>
         <button type="button" id="cancel">Cancel</button></p>
       <p class="notice" id="notice" role="alert" hidden></p>
     </div>
-    <button type="button" class="latest" id="latest" hidden>Jump to latest</button>
-  </section>
+  </main>
 
-  <aside id="panel" aria-label="Settings" tabindex="-1" hidden>
+  <aside id="panel" aria-label="Suite settings" tabindex="-1" hidden>
     <div class="panel-head">
-      <h2>Settings</h2>
+      <h2>Suite settings</h2>
       <button type="button" id="close">Close</button>
     </div>
+    <p class="panel-state"><span class="link" id="panel-link" data-state="connecting">Connecting</span></p>
 
     <section id="serial">
       <h3>Serial port</h3>
@@ -114,15 +147,16 @@
         Ctrl+Shift+C to copy.</p>
     </section>
 
-    <section>
+    <section id="record">
       <h3>Recording</h3>
       <div class="pair">
         <button type="button" data-download="raw">Download raw</button>
         <button type="button" data-download="text">Download text</button>
       </div>
+      <button type="button" id="download-csv" data-download="csv" hidden>Download CSV</button>
       <p class="hint">Text is the whole recording, with arrival times, and says where output is
         missing. Raw is only what was received from the target. When the recording is nearly full,
-        raw leaves out the oldest part.</p>
+        raw leaves out the oldest part. The CSV holds the last ADC capture, once there is one.</p>
       <dl id="counters">
         <dt>Received</dt><dd id="count-rx">0 B</dd>
         <dt>Sent</dt><dd id="count-tx">0 B</dd>
@@ -135,6 +169,15 @@
 
     <section id="wiring">
       <h3>Wiring</h3>
+      <table class="pins" id="pin-table">
+        <caption class="unseen">The pins each tool holds, as the Mosaico grants them</caption>
+        <thead>
+          <tr><th scope="col">Tool</th><th scope="col">Pins</th><th scope="col">State</th></tr>
+        </thead>
+        <tbody id="pin-table-body"></tbody>
+      </table>
+      <p class="hint" id="pins-note" hidden>The Mosaico did not report tool pins.</p>
+      <h4>UART</h4>
       <ul class="wires">
         <li class="rx">Target TX → right header pin 6 (GPIO11)</li>
         <li class="ground">Target GND → pin 20</li>
@@ -148,24 +191,7 @@
         target.</p>
     </section>
   </aside>
-</main>
-
-<footer>
-  <form class="line" id="line" hidden>
-    <label class="unseen" for="line-text">Line to send</label>
-    <textarea id="line-text" rows="1" enterkeyhint="send" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Type a line, Enter sends it"></textarea>
-    <button type="submit">Send</button>
-  </form>
-  <div class="keys" role="group" aria-label="Keys">
-    <button type="button" data-key="ctrl-c">Ctrl-C</button>
-    <button type="button" data-key="esc">Esc</button>
-    <button type="button" data-key="tab">Tab</button>
-    <button type="button" data-key="left" aria-label="Left">←</button>
-    <button type="button" data-key="down" aria-label="Down">↓</button>
-    <button type="button" data-key="up" aria-label="Up">↑</button>
-    <button type="button" data-key="right" aria-label="Right">→</button>
-  </div>
-</footer>
+</div>
 
 <dialog id="login" aria-labelledby="login-title">
   <form id="login-form" novalidate>
@@ -185,6 +211,18 @@
     <div class="pair">
       <button value="cancel" autofocus>Keep it</button>
       <button value="clear" class="primary">Clear</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="confirm-tool" aria-labelledby="confirm-tool-title" aria-describedby="confirm-tool-text">
+  <form method="dialog">
+    <h2 id="confirm-tool-title">Confirm the start</h2>
+    <p id="confirm-tool-text"></p>
+    <p class="pins-line" id="confirm-tool-pins-line"><span>Pins</span> <code id="confirm-tool-pins"></code></p>
+    <div class="pair">
+      <button value="cancel" autofocus>Cancel</button>
+      <button value="accept" class="primary">Accept</button>
     </div>
   </form>
 </dialog>

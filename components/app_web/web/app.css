@@ -18,6 +18,7 @@
   --mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
   --height: 36px;
   --gap: 8px;
+  --motion: 140ms; /* The shell's subtle transitions; reduced motion switches them off below. */
 }
 
 * { box-sizing: border-box; margin: 0; }
@@ -89,7 +90,7 @@ header {
   border-bottom: 1px solid var(--line);
 }
 .readout { min-width: 0; }
-.format { font: 600 19px/1.25 var(--mono); }
+.format { font: 600 19px/1.25 var(--mono); font-variant-numeric: tabular-nums; }
 .counts { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .counts[data-lost] { color: var(--warn); }
 
@@ -114,7 +115,9 @@ header {
 /* --- Terminal --- */
 
 main { flex: 1; min-height: 0; display: flex; }
-.stage { flex: 1; min-width: 0; position: relative; padding: 8px 0 6px 16px; }
+/* min-height: 0: inside a tool view the stage is a column item, and without it
+ * the terminal's content height would keep the footer below the fold. */
+.stage { flex: 1; min-width: 0; min-height: 0; position: relative; padding: 8px 0 6px 16px; }
 #terminal { height: 100%; touch-action: pinch-zoom; }
 #terminal .xterm-helper-textarea { font-size: 16px; } /* Below that, iOS zooms in. */
 
@@ -217,6 +220,123 @@ dd { text-align: right; font-variant-numeric: tabular-nums; }
 #wiring p { color: var(--muted); font-size: 14px; }
 #wiring .caution { color: var(--tx); font-size: inherit; font-weight: 600; }
 
+/* --- Suite shell: the rail, the tool views and the slide-over --- */
+
+#app { flex: 1; min-height: 0; display: flex; min-width: 0; }
+
+#rail {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 92px;
+  padding: 10px 8px;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+}
+#rail-list { flex: 1; display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.rail-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 100%;
+  min-height: 56px;
+  padding: 6px 2px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  transition: background var(--motion) ease, color var(--motion) ease;
+}
+.rail-item[aria-current="true"] { background: var(--key); color: var(--text); }
+/* The accent tick marks the selected tool: identity, not a new colour. */
+.rail-item[aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 22%;
+  bottom: 22%;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--tx);
+}
+/* The run marker shows a running tool whatever the selection. */
+.rail-item[data-running="true"]::after {
+  content: "";
+  position: absolute;
+  top: 7px;
+  right: 9px;
+  width: 7px;
+  height: 7px;
+  border-radius: 4px;
+  background: var(--tx);
+}
+.rail-icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.rail-label { font-size: 12px; font-weight: 600; }
+.rail-gear { margin-top: auto; }
+
+/* #views anchors the shared notices above whichever tool view is active. */
+#views { position: relative; min-width: 0; }
+.tool-view { display: none; }
+.tool-view.active { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
+.tool-name { font-size: 19px; line-height: 1.25; font-weight: 600; }
+.run-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  color: var(--muted);
+  font: 600 14px var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.run-state::before { content: ""; width: 10px; height: 10px; border-radius: 5px; background: var(--line); }
+.run-state[data-running="true"] { color: var(--tx); }
+.run-state[data-running="true"]::before { background: var(--tx); }
+
+.stub-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  color: var(--muted);
+  text-align: center;
+}
+.tool-event { color: var(--text); font-family: var(--mono); font-size: 13px; }
+
+.panel-state { padding-top: 12px; }
+.panel-state .link { margin-left: 0; }
+
+table.pins { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.pins th, table.pins td { padding: 5px 6px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+table.pins thead th { color: var(--muted); font-size: 12px; font-weight: 600; }
+table.pins td:nth-child(2) { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+#wiring h4 { font-size: 14px; }
+.badge {
+  display: inline-block;
+  padding: 0 7px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.pins-line { display: flex; align-items: baseline; gap: 8px; }
+.pins-line code { color: var(--text); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+/* Subtle motion for the slide-over, off under prefers-reduced-motion below. The
+ * fade is opacity-only so the panel never sticks out sideways while it settles. */
+aside:not([hidden]) { animation: panel-in var(--motion) ease; }
+@keyframes panel-in { from { opacity: 0; } }
+@keyframes sheet-in { from { opacity: 0; transform: translateY(12px); } }
+
 /* --- Footer --- */
 
 footer { flex: none; }
@@ -253,6 +373,14 @@ dialog p.error { min-height: 1.45em; color: var(--warn); }
 /* --- Narrow screens: tools on a row of their own, settings as a bottom sheet --- */
 
 @media (max-width: 699px) {
+  /* The rail collapses to compact icon+label items; the touch targets stay at
+   * least 44 px, which sets how narrow the rail and the key gaps can be. */
+  #rail { width: 50px; padding: 8px 2px; gap: 2px; }
+  #rail-list { gap: 2px; }
+  .rail-item { min-height: 48px; padding: 4px 0; }
+  .rail-icon { width: 18px; height: 18px; }
+  .rail-label { font-size: 10px; }
+  .rail-item[data-running="true"]::after { top: 5px; right: 6px; width: 6px; height: 6px; }
   header { flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px; }
   .readout { flex: 1; }
   .link { margin-left: 0; }
@@ -261,6 +389,8 @@ dialog p.error { min-height: 1.45em; color: var(--warn); }
   .tools button { padding: 0 10px; }
   .stage { padding: 6px 0 4px 8px; }
   .keys, .line { padding: 6px 8px; }
+  /* The rail takes 50 px, so the seven keys keep their 44 px with tighter gaps. */
+  .keys { gap: 4px; padding: 6px 3px; }
   .notices { left: 8px; right: 8px; }
   /* Over the header, since the sheet can leave no room below it. */
   body:has(#panel:not([hidden])) .notices { position: fixed; z-index: 40; top: calc(var(--app-top, 0px) + env(safe-area-inset-top) + 6px); }
@@ -275,6 +405,7 @@ dialog p.error { min-height: 1.45em; color: var(--warn); }
     border-radius: 18px 18px 0 0;
     padding-bottom: calc(24px + env(safe-area-inset-bottom));
   }
+  aside:not([hidden]) { animation-name: sheet-in; }
 }
 @media (max-width: 379px) {
   .lamps { display: none; }

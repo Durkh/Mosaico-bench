@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-/* Puts the page together: terminal, controls and the connection to the device. */
+/* Puts the page together: the tool rail and its views, the terminal, the shared
+ * slide-over and the connection to the device. */
 
 import { Connection } from "./connection.js";
 import { echoText, encodeLine, encodeTyped, keyBytes } from "./input.js";
+import { createPanels } from "./panels.js";
 import { FLAG_CLEARED, FLAG_GAP, KIND_EVENT } from "./protocol.js";
+import { createRailState, railRunning, railSelect } from "./rail.js";
 import { Sender } from "./sender.js";
 import { addTouchScrolling, TerminalFeed } from "./terminal.js";
 import { formatStamp, Timestamper } from "./timestamps.js";
+import { TOOL_IDS, confirmCommand, createToolState, handleServerMessage, toolCommand } from "./tools.js";
 import { FitAddon } from "./vendor/addon-fit.js";
 import { Terminal } from "./vendor/xterm.js";
 
@@ -32,6 +36,16 @@ const LINK_TEXT = { login: "PIN needed", connecting: "Connecting", open: "Connec
  * never sent: a program that ends without turning them off leaves them to its shell, where
  * every click on the page would type into the prompt. */
 const FOCUS_REPORTS = ["\x1b[I", "\x1b[O"];
+
+/* The rail and the stub views name and draw the tools; the registry owns the order. */
+const TOOL_NAMES = { uart: "UART", i2c: "I2C", spi: "SPI", adc: "ADC", pwm: "PWM" };
+const TOOL_ICONS = {
+  uart: '<path d="M3 12h3l2-6 4 12 2-6h7"/>',
+  i2c: '<path d="M4 8h16M4 16h16"/><circle cx="9" cy="8" r="1.6"/><circle cx="15" cy="16" r="1.6"/>',
+  spi: '<path d="M3 15h4V7h4v8h4V7h6"/>',
+  adc: '<path d="M3 18h4v-4h5v-4h5V6h4"/>',
+  pwm: '<path d="M3 16h3V8h6v8h6V8h3"/>',
+};
 
 const $ = (id) => document.getElementById(id);
 const narrow = matchMedia("(max-width: 699px)");
@@ -184,17 +198,41 @@ const sender = new Sender((bytes) => connection.send(bytes), (...args) => setTim
   onCancelled: (unsent) => notify(`Cancelled: ${formatBytes(unsent)} not sent`),
 });
 
+/* The tool channels' state, shaped by tools.js as the messages arrive. The rail's
+ * selection is view-only: it never starts or stops a tool. */
+const toolState = createToolState();
+let rail = createRailState({ tools: TOOL_IDS });
+
 function receive(message) {
   /* From the connection itself, not a reply. The sender has to keep its amount for
    * the report of the interruption, which follows at once. */
   if (message.code !== "bad_data") sender.onReply(message);
+  /* The tool channels shape their own state from every message; the stage-1
+   * messages pass through unchanged. */
+  handleServerMessage(toolState, message);
   if (message.t === "hello") {
     if (message.restarted) note("Mosaico restarted");
   } else if (message.t === "status") {
     showStatus(message);
   } else if (message.t === "error") {
     showError(message);
+  } else if (message.t === "confirm") {
+    renderConfirm();
+  } else if (message.t === "tool_result") {
+    if (message.ok === false) notify(toolResultText(message));
+    renderConfirm();
+    renderTools();
+  } else if (message.t === "tool_event") {
+    renderToolEvent(message);
+    panels.showCaptures(toolState.captures);
   }
+}
+
+function toolResultText(message) {
+  const name = TOOL_NAMES[message.tool] ?? message.tool ?? "tool";
+  if (message.error === "refused") return `The Mosaico refused the ${name} command.`;
+  if (message.error === "bad_request") return `The Mosaico could not read the ${name} command.`;
+  return `The ${name} command failed.`;
 }
 
 function showError({ code, op }) {
@@ -214,6 +252,9 @@ function showError({ code, op }) {
 function showState(state) {
   $("link").textContent = LINK_TEXT[state];
   $("link").dataset.state = state;
+  /* The slide-over shares the connection state with the view it came from. */
+  $("panel-link").textContent = LINK_TEXT[state];
+  $("panel-link").dataset.state = state;
   $("lost").hidden = state !== "lost";
   $("lost").textContent = lostReason;
   if (state !== "open") {
@@ -228,7 +269,8 @@ function showState(state) {
   }
   if (state === "open") {
     lostReason = LOST;
-    if (!touch.matches && $("panel").hidden) focusInput();
+    /* Only the UART view has a place to type into. */
+    if (!touch.matches && $("panel").hidden && rail.selected === "uart") focusInput();
   }
   showEmpty();
 }
@@ -246,6 +288,9 @@ function showStatus(message) {
   $("count-errors").textContent = lineErrors;
   $("count-dropped").textContent = formatBytes(dropped);
   $("count-viewers").textContent = `${viewers} of ${MAX_VIEWERS}`;
+  /* The wiring tables and the run markers show what the device granted. */
+  panels.showWiring(message.tools);
+  renderTools();
   showSettings();
   showEmpty();
 }
@@ -418,19 +463,145 @@ $("timestamps").addEventListener("change", (event) => {
   connection.replay();
 });
 
-function togglePanel(open) {
-  $("panel").hidden = !open;
-  $("settings").setAttribute("aria-expanded", open);
-  if (open) $("panel").focus();
-  else $("settings").focus();
-}
-$("settings").addEventListener("click", () => togglePanel($("panel").hidden));
-$("close").addEventListener("click", () => togglePanel(false));
-$("panel").addEventListener("keydown", (event) => event.key === "Escape" && togglePanel(false));
+/* The shared slide-over: settings, record and wiring in one panel (panels.js owns
+ * its open/closed state, the close button and Escape). */
+const panels = createPanels({ panel: $("panel"), settingsButton: $("settings"), closeButton: $("close") });
+$("settings").addEventListener("click", () => panels.toggle());
 $("show-wiring").addEventListener("click", () => {
-  togglePanel(true);
+  panels.open();
   $("wiring").scrollIntoView();
 });
+
+/* --- The tool rail and the tool views --- */
+
+function buildRail() {
+  const list = $("rail-list");
+  for (const id of TOOL_IDS) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "rail-item";
+    button.dataset.tool = id;
+    button.title = TOOL_NAMES[id];
+    button.innerHTML =
+      `<svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${TOOL_ICONS[id]}</svg>` +
+      `<span class="rail-label">${TOOL_NAMES[id]}</span>`;
+    button.addEventListener("click", () => selectTool(id));
+    item.append(button);
+    list.append(item);
+  }
+}
+
+/* The tool views other than UART ship as stubs: name, run state, start/stop and a
+ * placeholder until their own tasks fill them (Tasks 7–10). */
+function buildStubViews() {
+  const views = $("views");
+  for (const id of TOOL_IDS) {
+    if (id === "uart") continue; /* The UART view is the terminal, already in the page. */
+    const view = document.createElement("section");
+    view.className = "tool-view tool-stub";
+    view.id = `view-${id}`;
+    view.dataset.tool = id;
+    view.setAttribute("aria-label", `${TOOL_NAMES[id]} tool`);
+    view.innerHTML = `
+      <header>
+        <h2 class="tool-name">${TOOL_NAMES[id]}</h2>
+        <p class="run-state" data-run="${id}" data-running="false">stopped</p>
+        <div class="tools">
+          <button type="button" class="primary" data-run-button="${id}">Start</button>
+        </div>
+      </header>
+      <div class="stub-body">
+        <p>The ${TOOL_NAMES[id]} view arrives with its own task; the start and stop
+        controls are here in the meantime.</p>
+        <p class="tool-event" data-event="${id}" hidden></p>
+      </div>`;
+    views.append(view);
+    view.querySelector("[data-run-button]").addEventListener("click", () => runTool(id));
+  }
+}
+
+function selectTool(id) {
+  if (rail.selected === id) return;
+  /* A new state: the selection is the viewer's own choice and never touches the
+   * run state, so switching views sends no tool command. */
+  rail = railSelect(rail, id);
+  renderRail();
+  renderViews();
+  if (id === "uart" && connection.state === "open" && $("panel").hidden && !touch.matches) focusInput();
+}
+
+function renderRail() {
+  for (const button of $("rail-list").querySelectorAll("[data-tool]")) {
+    button.setAttribute("aria-current", String(button.dataset.tool === rail.selected));
+  }
+}
+
+function renderViews() {
+  for (const view of $("views").querySelectorAll(".tool-view")) {
+    view.classList.toggle("active", view.dataset.tool === rail.selected);
+  }
+}
+
+/* The run markers and the stub controls follow the device's grants. */
+function renderTools() {
+  for (const id of TOOL_IDS) {
+    const running = toolState.grants[id]?.running === true;
+    const railButton = $("rail-list").querySelector(`[data-tool="${id}"]`);
+    if (railButton) railButton.setAttribute("data-running", String(running));
+    const runState = document.querySelector(`[data-run="${id}"]`);
+    if (!runState) continue; /* UART runs on its own and has no stub view. */
+    runState.dataset.running = String(running);
+    runState.textContent = running ? "running" : "stopped";
+    const button = document.querySelector(`[data-run-button="${id}"]`);
+    button.textContent = running ? "Stop" : "Start";
+    button.setAttribute("aria-pressed", String(running));
+  }
+}
+
+function runTool(id) {
+  /* The tool channels only exist once the device's hello announced protocol 2. */
+  if (connection.proto < 2) {
+    notify("The Mosaico speaks protocol 1, which has no tool channels");
+    return;
+  }
+  const running = toolState.grants[id]?.running === true;
+  try {
+    if (!connection.command(toolCommand(id, running ? "stop" : "start"))) notify(NOT_CONNECTED);
+  } catch {
+    /* TOOL_IDS only holds tools with a channel. */
+  }
+}
+
+/* A pin-reassignment confirmation, sent only to the viewer that asked for the
+ * start. Accept or Cancel answers it; any other end leaves it to the device. */
+function renderConfirm() {
+  const confirm = toolState.confirmId ? toolState.confirms[toolState.confirmId] : null;
+  if (!confirm) {
+    if ($("confirm-tool").open) $("confirm-tool").close("cancel");
+    return;
+  }
+  $("confirm-tool-text").textContent = confirm.text ||
+    `Starting ${TOOL_NAMES[confirm.tool] ?? confirm.tool} needs your confirmation.`;
+  $("confirm-tool-pins").textContent = confirm.pins.join(", ") || "—";
+  $("confirm-tool-pins-line").hidden = confirm.pins.length === 0;
+  if (!$("confirm-tool").open) $("confirm-tool").showModal();
+}
+
+$("confirm-tool").addEventListener("close", () => {
+  const id = toolState.confirmId;
+  /* The device may already have settled it; then there is nothing to answer. */
+  if (!id || !toolState.confirms[id]) return;
+  const accept = $("confirm-tool").returnValue === "accept";
+  if (!connection.command(confirmCommand(id, accept))) notify(NOT_CONNECTED);
+});
+
+function renderToolEvent(message) {
+  const holder = document.querySelector(`[data-event="${message.tool}"]`);
+  if (!holder) return;
+  holder.textContent = message.text;
+  holder.hidden = false;
+}
 
 $("break").addEventListener("click", () => {
   if (!connection.command({ t: "break" })) notify(NOT_CONNECTED);
@@ -528,7 +699,8 @@ async function download(format) {
   } else {
     const link = document.createElement("a");
     link.href = URL.createObjectURL(data);
-    link.download = format === "text" ? "mosaico-uart.txt" : "mosaico-uart.bin";
+    link.download = format === "text" ? "mosaico-uart.txt"
+      : format === "csv" ? "mosaico-record.csv" : "mosaico-uart.bin";
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
   }
@@ -621,5 +793,11 @@ if (window.visualViewport) {
 }
 
 window.addEventListener("hashchange", () => location.hash.startsWith("#pin=") && enter());
+buildRail();
+renderRail();
+buildStubViews();
+renderViews();
+renderTools();
+panels.showCaptures(toolState.captures);
 showPrefs();
 enter();

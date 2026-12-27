@@ -2,7 +2,11 @@
 /* Keeps one WebSocket to the device open and resumes where the last one stopped.
  *
  * States: "login" (a PIN is needed), "connecting", "open", "lost" (retrying). Only
- * "open" accepts input; nothing is kept for later. */
+ * "open" accepts input; nothing is kept for later.
+ *
+ * Every open announces protocol 2; the hello the device answers with settles it
+ * ("proto"), and a hello without one means the device speaks protocol 1, so the
+ * tool channels stay off until it says otherwise. */
 
 import { decodeEntry } from "./protocol.js";
 
@@ -30,6 +34,7 @@ export class Connection {
   #cursor = 0;
   #unreadable = false; /* The last connection ended with a malformed message. */
   #head = 0;          /* Where the record ended when this connection was opened. */
+  #proto = 1;         /* What the device's hello said; 1 until it announces more. */
 
   /* onEntry(entry, live): live is false for output from before this connection was
    * opened. onMessage gets every text message; "hello" has "restarted" added, and
@@ -46,6 +51,12 @@ export class Connection {
 
   get state() {
     return this.#state;
+  }
+
+  /* The protocol the device announced: 2 with the tool channels, 1 without.
+   * Conservative until a hello says otherwise, so tool commands wait for it. */
+  get proto() {
+    return this.#proto;
   }
 
   /* Whether output from before this connection was opened may still arrive. */
@@ -153,7 +164,10 @@ export class Connection {
     const socket = new this.#WebSocketImpl(this.#url);
     this.#socket = socket;
     socket.binaryType = "arraybuffer";
-    socket.onopen = () => socket.send(JSON.stringify({ t: "open", boot: this.#boot, cursor: this.#cursor }));
+    /* A new socket knows nothing yet: the tool channels stay off until the
+     * device's hello announces protocol 2. */
+    this.#proto = 1;
+    socket.onopen = () => socket.send(JSON.stringify({ t: "open", proto: 2, boot: this.#boot, cursor: this.#cursor }));
     socket.onmessage = ({ data }) => this.#receive(data);
     socket.onclose = () => this.#lose();
   }
@@ -190,6 +204,8 @@ export class Connection {
     message.restarted = this.#boot !== "" && !message.resumed;
     this.#boot = message.boot;
     this.#head = message.head;
+    /* The negotiation: a hello without proto means the device speaks 1. */
+    this.#proto = typeof message.proto === "number" ? message.proto : 1;
     if (!message.resumed) this.#cursor = 0;
     /* The same malformed entry may come again, so then hello is not a success yet. */
     if (!this.#unreadable) this.#failures = 0;

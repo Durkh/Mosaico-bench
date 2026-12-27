@@ -9,6 +9,7 @@
 #include "app_uart.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -32,9 +33,11 @@
 #define MAX_JSON_FRAME      (APP_WEB_FRAME_HEADER + APP_WEB_JSON_SIZE)
 #define MAX_CONTROL_FRAME   (APP_WEB_FRAME_HEADER + APP_WEB_MAX_CONTROL)
 
-/* Everything but entries always fits into an empty batch, with room for an entry. */
-_Static_assert(2 * MAX_JSON_FRAME + REPLY_SLOTS * MAX_REPLY_FRAME + 2 * MAX_CONTROL_FRAME +
-               MAX_ENTRY_FRAME <= BATCH_SIZE, "batch too small");
+/* hello, status and one tool frame, plus every reply slot and both control
+ * frames, always fit into an empty batch. Entries go in only while one would
+ * still fit, and a tool command adds at most one more JSON frame per cycle. */
+_Static_assert(3 * MAX_JSON_FRAME + REPLY_SLOTS * MAX_REPLY_FRAME +
+               2 * MAX_CONTROL_FRAME <= BATCH_SIZE, "batch too small");
 _Static_assert(pdMS_TO_TICKS(POLL_MS) > 0, "a waiting viewer would spin");
 
 static const char *TAG = "app_web";
@@ -50,6 +53,13 @@ struct app_web_viewer {
     uint64_t cursor;
     uint64_t head;                  /* Of the record when the viewer was opened. */
     bool resumed;
+    uint8_t proto;                  /* From open; the tool channels need 2. */
+
+    /* Tool handoff: the server task writes tool_cmd only while tool_ready is
+     * false, then stores tool_ready; the viewer task reads both once tool_ready
+     * is set and clears it after running the command. */
+    atomic_bool tool_ready;
+    app_web_message_t tool_cmd;
 
     /* Guarded by s_lock. */
     uint32_t generation;            /* Counts closes; tells late commands apart. */
@@ -67,20 +77,32 @@ struct app_web_viewer {
     app_web_status_t status;        /* As last sent. */
     TickType_t status_at;
     char json[APP_WEB_JSON_SIZE];
+    char tool_data[APP_WEB_TOOL_DATA_SIZE]; /* The last op handler's "data". */
 };
 
+/* Only what the worker task needs of a command: not the whole message, so the
+ * queue and the stack copy stay small. */
 typedef struct {
     app_web_viewer_t *viewer;
     uint32_t generation;
-    app_web_message_t message;
+    bool set;
+    app_uart_settings_t settings;
 } command_t;
 
 typedef struct {
     app_record_handle_t record;
     const char *boot;
+    const app_web_tool_t *tools;    /* Borrowed; NULL with ntools 0. */
+    size_t ntools;
     QueueHandle_t commands;
     TaskHandle_t worker;
     unsigned open_viewers;          /* Guarded by s_lock. */
+    /* Pending confirmations, at most one per tool, guarded by s_lock: the
+     * viewer that requested the start and the id it must answer with. */
+    struct {
+        app_web_viewer_t *viewer;
+        uint8_t id[4];
+    } pending[APP_PIN_TOOL_COUNT];
     app_web_viewer_t viewers[MAX_VIEWERS];
 } service_t;
 
@@ -187,16 +209,34 @@ static bool same_settings(const app_uart_settings_t *a, const app_uart_settings_
            a->stop_bits == b->stop_bits;
 }
 
-/* Counters alone do not count as a change: they can change all the time. */
+/* Field by field: the structs have padding, and only the granted pins count. */
+static bool same_grants(const app_pins_grant_t *a, const app_pins_grant_t *b, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        const uint8_t npins = a[i].npins < sizeof(a[i].pins) ? a[i].npins : sizeof(a[i].pins);
+        if (a[i].tool != b[i].tool || a[i].running != b[i].running ||
+                a[i].degraded != b[i].degraded || a[i].npins != b[i].npins ||
+                memcmp(a[i].pins, b[i].pins, npins) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Counters alone do not count as a change: they can change all the time. A pin
+ * grant or a pending confirmation is one: the status shows it at once. */
 static void add_status_when_due(app_web_viewer_t *viewer, bool first)
 {
     const app_uart_settings_t settings = app_uart_get_settings();
+    app_pins_grant_t tools[APP_PIN_TOOL_COUNT];
+    const size_t ntools = app_pins_snapshot(tools, APP_PIN_TOOL_COUNT);
     portENTER_CRITICAL(&s_lock);
     const unsigned open_viewers = s_service->open_viewers;
     portEXIT_CRITICAL(&s_lock);
     const TickType_t now = xTaskGetTickCount();
     if (!first && now - viewer->status_at < pdMS_TO_TICKS(STATUS_MS) &&
-            open_viewers == viewer->status.viewers &&
+            open_viewers == viewer->status.viewers && ntools == viewer->status.ntools &&
+            same_grants(tools, viewer->status.tools, ntools) &&
             same_settings(&settings, &viewer->status.settings)) {
         return;
     }
@@ -206,6 +246,8 @@ static void add_status_when_due(app_web_viewer_t *viewer, bool first)
         .dropped = app_record_stats(s_service->record).dropped_bytes,
         .viewers = open_viewers,
     };
+    memcpy(viewer->status.tools, tools, ntools * sizeof(tools[0]));
+    viewer->status.ntools = ntools;
     viewer->status_at = now;
     const size_t len = app_web_format_status(&viewer->status, viewer->json);
     add_frame(viewer, APP_WEB_OP_TEXT, viewer->json, len);
@@ -255,6 +297,200 @@ static bool send_batch(app_web_viewer_t *viewer)
     return ok;
 }
 
+/* --- Tool channels: the viewer task runs one command at a time --- */
+
+/* The registered tool for an arbiter tool, or NULL when it has none. */
+static const app_web_tool_t *find_tool(app_pin_tool_t tool)
+{
+    const char *name = app_pins_tool_name(tool);
+    for (size_t i = 0; name != NULL && i < s_service->ntools; i++) {
+        if (strcmp(s_service->tools[i].name, name) == 0) {
+            return &s_service->tools[i];
+        }
+    }
+    return NULL;
+}
+
+/* Adds the one tool_result a command answers with. Viewer task only. */
+static void send_tool_result(app_web_viewer_t *viewer, app_pin_tool_t tool, const char *cmd,
+                             bool ok, const char *data, const char *error, uint16_t code)
+{
+    const size_t len = app_web_format_tool_result(app_pins_tool_name(tool), cmd, ok, data, error,
+                                                  code, viewer->json);
+    add_frame(viewer, APP_WEB_OP_TEXT, viewer->json, len);
+}
+
+static void tool_start(app_web_viewer_t *viewer, app_pin_tool_t pin_tool,
+                       const app_web_tool_t *tool)
+{
+    app_pins_conflict_t conflicts[APP_PIN_TOOL_COUNT];
+    size_t nconflicts = 0;
+    switch (app_pins_start(pin_tool, conflicts, APP_PIN_TOOL_COUNT, &nconflicts)) {
+    case APP_PINS_START_OK: {
+        const esp_err_t err = tool->start(tool->ctx);
+        if (err != ESP_OK) {
+            (void)app_pins_stop(pin_tool); /* The grant follows the tool, not the other way. */
+            send_tool_result(viewer, pin_tool, "start", false, NULL, "tool", (uint16_t)err);
+            return;
+        }
+        send_tool_result(viewer, pin_tool, "start", true, NULL, NULL, 0);
+        return;
+    }
+    case APP_PINS_START_NEED_CONFIRM: {
+        uint8_t id[4];
+        const uint32_t random = esp_random();
+        id[0] = (uint8_t)random;
+        id[1] = (uint8_t)(random >> 8);
+        id[2] = (uint8_t)(random >> 16);
+        id[3] = (uint8_t)(random >> 24);
+        portENTER_CRITICAL(&s_lock);
+        const bool taken = s_service->pending[pin_tool].viewer != NULL;
+        if (!taken) {
+            s_service->pending[pin_tool].viewer = viewer;
+            memcpy(s_service->pending[pin_tool].id, id, sizeof(id));
+        }
+        portEXIT_CRITICAL(&s_lock);
+        if (taken) {
+            /* Cannot happen: app_pins refuses a start while one is pending. */
+            (void)app_pins_cancel(pin_tool);
+            send_tool_result(viewer, pin_tool, "start", false, NULL, "refused", 0);
+            return;
+        }
+        /* Only the viewer that asked sees it, and only it may answer. */
+        const size_t len =
+            app_web_format_confirm(id, pin_tool, conflicts, nconflicts, viewer->json);
+        add_frame(viewer, APP_WEB_OP_TEXT, viewer->json, len);
+        return;
+    }
+    default: /* APP_PINS_START_REFUSED */
+        send_tool_result(viewer, pin_tool, "start", false, NULL, "refused", 0);
+        return;
+    }
+}
+
+static void tool_stop(app_web_viewer_t *viewer, app_pin_tool_t pin_tool,
+                      const app_web_tool_t *tool)
+{
+    const esp_err_t err = app_pins_stop(pin_tool);
+    if (err == ESP_ERR_INVALID_STATE) {
+        send_tool_result(viewer, pin_tool, "stop", false, NULL, "refused", 0);
+        return;
+    }
+    if (err != ESP_OK) {
+        send_tool_result(viewer, pin_tool, "stop", false, NULL, "tool", (uint16_t)err);
+        return;
+    }
+    const esp_err_t herr = tool->stop(tool->ctx);
+    if (herr != ESP_OK) {
+        /* The grant is already released; the tool may need a restart. */
+        ESP_LOGW(TAG, "stop of %s failed: %s", app_pins_tool_name(pin_tool),
+                 esp_err_to_name(herr));
+        send_tool_result(viewer, pin_tool, "stop", false, NULL, "tool", (uint16_t)herr);
+        return;
+    }
+    send_tool_result(viewer, pin_tool, "stop", true, NULL, NULL, 0);
+}
+
+static void tool_op(app_web_viewer_t *viewer, const app_web_message_t *message,
+                    const app_web_tool_t *tool)
+{
+    if (tool->op == NULL) {
+        send_tool_result(viewer, message->tool, message->cmd, false, NULL, "bad_request", 0);
+        return;
+    }
+    viewer->tool_data[APP_WEB_TOOL_DATA_SIZE - 1] = '\0';
+    const esp_err_t err = tool->op(message->cmd, message->args, tool->ctx, viewer->tool_data,
+                                   APP_WEB_TOOL_DATA_SIZE);
+    if (err == ESP_OK) {
+        send_tool_result(viewer, message->tool, message->cmd, true, viewer->tool_data, NULL, 0);
+    } else if (err == ESP_ERR_NOT_FOUND) {
+        send_tool_result(viewer, message->tool, message->cmd, false, NULL, "bad_request", 0);
+    } else {
+        send_tool_result(viewer, message->tool, message->cmd, false, NULL, "tool", (uint16_t)err);
+    }
+}
+
+/* A confirm answer: only the viewer that requested the pending start, and only
+ * while that start is still pending, may run it. */
+static void run_confirm(app_web_viewer_t *viewer, const app_web_message_t *message)
+{
+    int slot = -1;
+    portENTER_CRITICAL(&s_lock);
+    for (size_t i = 0; i < APP_PIN_TOOL_COUNT && slot < 0; i++) {
+        if (s_service->pending[i].viewer != NULL &&
+                memcmp(s_service->pending[i].id, message->confirm_id,
+                       sizeof(message->confirm_id)) == 0) {
+            slot = (int)i;
+        }
+    }
+    const bool owned = slot >= 0 && s_service->pending[slot].viewer == viewer;
+    if (owned) {
+        s_service->pending[slot].viewer = NULL;
+        memset(s_service->pending[slot].id, 0, sizeof(s_service->pending[slot].id));
+    }
+    portEXIT_CRITICAL(&s_lock);
+    if (!owned) {
+        /* Wrong session, stale or unknown: the stage-1 error, and a pending
+         * start stays with its own viewer. */
+        if (app_web_viewer_reserve_reply(viewer)) {
+            app_web_viewer_reply(viewer, (app_web_reply_t) {
+                .code = APP_WEB_REPLY_BAD_REQUEST
+            });
+        }
+        return;
+    }
+    const app_pin_tool_t pin_tool = (app_pin_tool_t)slot;
+    if (!message->accept) {
+        (void)app_pins_cancel(pin_tool);
+        send_tool_result(viewer, pin_tool, "start", false, NULL, "refused", 0);
+        return;
+    }
+    const esp_err_t err = app_pins_confirm(pin_tool);
+    const app_web_tool_t *tool = err == ESP_OK ? find_tool(pin_tool) : NULL;
+    if (err != ESP_OK || tool == NULL) {
+        /* The pending start went away another way; nothing was granted. */
+        send_tool_result(viewer, pin_tool, "start", false, NULL, "refused", 0);
+        return;
+    }
+    const esp_err_t herr = tool->start(tool->ctx);
+    if (herr != ESP_OK) {
+        (void)app_pins_stop(pin_tool); /* Roll back the grant the confirm made. */
+        send_tool_result(viewer, pin_tool, "start", false, NULL, "tool", (uint16_t)herr);
+        return;
+    }
+    send_tool_result(viewer, pin_tool, "start", true, NULL, NULL, 0);
+}
+
+static void run_tool_command(app_web_viewer_t *viewer, const app_web_message_t *message)
+{
+    if (message->type == APP_WEB_MSG_CONFIRM) {
+        run_confirm(viewer, message);
+        return;
+    }
+    const app_web_tool_t *tool = find_tool(message->tool);
+    if (tool == NULL) {
+        send_tool_result(viewer, message->tool, message->cmd, false, NULL, "bad_request", 0);
+        return;
+    }
+    if (strcmp(message->cmd, "start") == 0) {
+        tool_start(viewer, message->tool, tool);
+    } else if (strcmp(message->cmd, "stop") == 0) {
+        tool_stop(viewer, message->tool, tool);
+    } else {
+        tool_op(viewer, message, tool);
+    }
+}
+
+/* Runs the one tool command a viewer may have at a time, if any. Viewer task
+ * only; the server task cannot write tool_cmd while tool_ready is set. */
+static void take_tool_command(app_web_viewer_t *viewer)
+{
+    if (atomic_load(&viewer->tool_ready)) {
+        run_tool_command(viewer, &viewer->tool_cmd);
+        atomic_store(&viewer->tool_ready, false);
+    }
+}
+
 /* Returns when the socket is no longer used, but still open. */
 static void stream(app_web_viewer_t *viewer)
 {
@@ -272,6 +508,7 @@ static void stream(app_web_viewer_t *viewer)
             (void)send_batch(viewer);
             return;
         }
+        take_tool_command(viewer);
         add_status_when_due(viewer, first);
         first = false;
         const bool more = add_entries(viewer);
@@ -305,9 +542,8 @@ static void worker_task(void *arg)
     while (true) {
         command_t command;
         xQueueReceive(service->commands, &command, portMAX_DELAY);
-        const bool set = command.message.type == APP_WEB_MSG_SET;
-        const esp_err_t err = set ? app_uart_apply(&command.message.settings) :
-                              app_uart_send_break();
+        const bool set = command.set;
+        const esp_err_t err = set ? app_uart_apply(&command.settings) : app_uart_send_break();
         const app_web_reply_t failure = {
             .code = !set ? APP_WEB_REPLY_UART_BREAK : err == ESP_ERR_INVALID_ARG ?
             APP_WEB_REPLY_BAD_SETTINGS : APP_WEB_REPLY_UART_SET,
@@ -325,7 +561,10 @@ bool app_web_viewer_command(app_web_viewer_t *viewer, const app_web_message_t *c
         return false;
     }
     const command_t item = {
-        .viewer = viewer, .generation = viewer->generation, .message = *command,
+        .viewer = viewer,
+        .generation = viewer->generation,
+        .set = command->type == APP_WEB_MSG_SET,
+        .settings = command->settings,
     };
     if (xQueueSend(s_service->commands, &item, 0) != pdTRUE) {
         app_web_viewer_reply(viewer, (app_web_reply_t) {
@@ -366,6 +605,7 @@ app_web_viewer_t *app_web_viewer_open(httpd_handle_t server, int fd,
     viewer->head = app_record_stats(s_service->record).head;
     viewer->resumed = strcmp(open->boot, s_service->boot) == 0 && open->cursor <= viewer->head;
     viewer->cursor = viewer->resumed ? open->cursor : 0;
+    viewer->proto = open->proto;
     atomic_store(&viewer->stop, false);
     portENTER_CRITICAL(&s_lock);
     s_service->open_viewers++;
@@ -392,8 +632,57 @@ void app_web_viewer_close(app_web_viewer_t *viewer)
     viewer->reserved_replies = 0;
     viewer->pong_pending = false;
     s_service->open_viewers--;
+    /* Confirmations this viewer asked for die with it. */
+    app_pin_tool_t abandoned[APP_PIN_TOOL_COUNT];
+    size_t nabandoned = 0;
+    for (size_t i = 0; i < APP_PIN_TOOL_COUNT; i++) {
+        if (s_service->pending[i].viewer == viewer) {
+            abandoned[nabandoned++] = (app_pin_tool_t)i;
+            s_service->pending[i].viewer = NULL;
+            memset(s_service->pending[i].id, 0, sizeof(s_service->pending[i].id));
+        }
+    }
     portEXIT_CRITICAL(&s_lock);
     viewer->fd = -1;
+    atomic_store(&viewer->tool_ready, false);
+    for (size_t i = 0; i < nabandoned; i++) {
+        (void)app_pins_cancel(abandoned[i]);
+    }
+}
+
+bool app_web_viewer_tool(app_web_viewer_t *viewer, const app_web_message_t *message)
+{
+    if (viewer->proto < APP_WEB_PROTO_VERSION) {
+        /* Tool channels need protocol 2: the stage-1 error reply. */
+        if (!app_web_viewer_reserve_reply(viewer)) {
+            return false;
+        }
+        app_web_viewer_reply(viewer, (app_web_reply_t) {
+            .code = APP_WEB_REPLY_BAD_REQUEST
+        });
+        return true;
+    }
+    if (atomic_load(&viewer->tool_ready)) {
+        return false; /* One tool command at a time; the caller closes the viewer. */
+    }
+    viewer->tool_cmd = *message;
+    atomic_store(&viewer->tool_ready, true);
+    xTaskNotifyGive(viewer->task);
+    return true;
+}
+
+void app_web_pins_changed(void)
+{
+    if (!s_service) {
+        return;
+    }
+    /* A viewer that closed meanwhile just wakes for nothing; one that opened
+     * late sees the change within the poll anyway. */
+    for (size_t i = 0; i < MAX_VIEWERS; i++) {
+        if (s_service->viewers[i].fd >= 0) {
+            xTaskNotifyGive(s_service->viewers[i].task);
+        }
+    }
 }
 
 void app_web_viewers_keep(httpd_handle_t server)
@@ -417,7 +706,8 @@ static bool create_viewer(app_web_viewer_t *viewer)
                        &viewer->task) == pdPASS;
 }
 
-esp_err_t app_web_viewers_create(app_record_handle_t record, const char *boot)
+esp_err_t app_web_viewers_create(app_record_handle_t record, const char *boot,
+                                 const app_web_tool_t *tools, size_t ntools)
 {
     service_t *service = calloc(1, sizeof(*service));
     if (!service) {
@@ -425,6 +715,8 @@ esp_err_t app_web_viewers_create(app_record_handle_t record, const char *boot)
     }
     service->record = record;
     service->boot = boot;
+    service->tools = tools;
+    service->ntools = ntools;
     for (size_t i = 0; i < MAX_VIEWERS; i++) {
         service->viewers[i].fd = -1;
     }

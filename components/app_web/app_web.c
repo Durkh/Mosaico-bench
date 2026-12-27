@@ -337,7 +337,7 @@ static esp_err_t refuse_connection(httpd_req_t *req, app_web_reply_code_t code)
     /* The input is not needed any more, which saves a large buffer on the stack. */
     char *text = s_web->input;
     const size_t len = app_web_format_reply(&reply, text);
-    uint8_t *frame = (uint8_t *)text + APP_WEB_JSON_SIZE;
+    uint8_t *frame = (uint8_t *)text + APP_WEB_REPLY_SIZE;
     size_t frame_len = app_web_encode_frame(APP_WEB_OP_TEXT, len, frame);
     memcpy(frame + frame_len, text, len);
     frame_len += len;
@@ -345,7 +345,7 @@ static esp_err_t refuse_connection(httpd_req_t *req, app_web_reply_code_t code)
     (void)send(httpd_req_to_sockfd(req), frame, frame_len, MSG_DONTWAIT);
     return ESP_FAIL;
 }
-_Static_assert(2 * (APP_WEB_JSON_SIZE + APP_WEB_FRAME_HEADER) <= APP_WEB_MAX_TEXT,
+_Static_assert(APP_WEB_REPLY_SIZE + 2 * APP_WEB_FRAME_HEADER <= APP_WEB_MAX_TEXT,
                "input buffer too small for a refusal");
 
 /* ESP_FAIL, which closes the viewer, if the reply cannot be queued. */
@@ -402,6 +402,10 @@ static esp_err_t handle_text(app_web_viewer_t *viewer, size_t len)
         return app_web_viewer_command(viewer, &message) ? ESP_OK : ESP_FAIL;
     case APP_WEB_MSG_CLEAR:
         return clear_record();
+    case APP_WEB_MSG_TOOL:
+    case APP_WEB_MSG_CONFIRM:
+        /* The viewer task runs the tool; false means one is already in flight. */
+        return app_web_viewer_tool(viewer, &message) ? ESP_OK : ESP_FAIL;
     case APP_WEB_MSG_OPEN:
         break; /* Only valid as the first message. */
     }
@@ -590,6 +594,11 @@ esp_err_t app_web_start(const app_web_config_t *config)
     if (!config || !config->record || !config->auth) {
         return ESP_ERR_INVALID_ARG;
     }
+    for (size_t i = 0; i < config->ntools; i++) {
+        if (!config->tools[i].name || !config->tools[i].start || !config->tools[i].stop) {
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
     if (s_web) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -601,7 +610,8 @@ esp_err_t app_web_start(const app_web_config_t *config)
     web->auth = config->auth;
     create_boot_id(web->boot);
     s_web = web;
-    esp_err_t err = app_web_viewers_create(web->record, web->boot);
+    esp_err_t err =
+        app_web_viewers_create(web->record, web->boot, config->tools, config->ntools);
     if (err == ESP_OK) {
         err = app_web_download_create(web->record);
     }

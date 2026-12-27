@@ -42,10 +42,11 @@ endif()
 add_library(cjson STATIC "${CJSON_DIR}/cJSON.c")
 target_include_directories(cjson SYSTEM PUBLIC "${CJSON_DIR}")
 target_link_libraries(cjson PUBLIC m)
-add_component_test(web_proto app_web app_web_proto.c)
+add_component_test(web_proto app_web app_web_proto.c ../app_pins/app_pins.c)
 target_include_directories(test_web_proto PRIVATE
     "${COMPONENTS_DIR}/app_record/include"
-    "${COMPONENTS_DIR}/app_uart/include")
+    "${COMPONENTS_DIR}/app_uart/include"
+    "${COMPONENTS_DIR}/app_pins/include")
 target_link_libraries(test_web_proto PRIVATE cjson)
 
 # Files that use ESP-IDF's drivers are compiled against the declarations in
@@ -66,10 +67,11 @@ function(add_driver_test name component)
 endfunction()
 
 add_driver_test(web_download app_web app_web_download.c app_web_proto.c
-    ../app_record/app_record.c ../app_record/app_record_tools.c)
+    ../app_record/app_record.c ../app_record/app_record_tools.c ../app_pins/app_pins.c)
 target_include_directories(test_web_download PRIVATE
     "${COMPONENTS_DIR}/app_record/include"
-    "${COMPONENTS_DIR}/app_uart/include")
+    "${COMPONENTS_DIR}/app_uart/include"
+    "${COMPONENTS_DIR}/app_pins/include")
 target_link_libraries(test_web_download PRIVATE cjson)
 
 add_driver_test(uart app_uart app_uart.c app_uart_events.c app_uart_settings.c)

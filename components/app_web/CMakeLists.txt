@@ -2,8 +2,8 @@ idf_component_register(SRCS "app_web.c" "app_web_viewer.c" "app_web_download.c" 
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "private"
     REQUIRES app_auth app_record esp_common
-    PRIV_REQUIRES app_net app_uart esp_http_server esp_hw_support esp_timer espressif__cjson heap log
-        lwip mbedtls)
+    PRIV_REQUIRES app_net app_pins app_uart esp_http_server esp_hw_support esp_timer
+        espressif__cjson heap log lwip mbedtls)
 
 # Page files are compressed into a header; see embed_gz.py for the known types.
 set(web_dir "${CMAKE_CURRENT_LIST_DIR}/web")

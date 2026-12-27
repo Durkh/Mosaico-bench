@@ -1,24 +1,31 @@
 # app_web
 
 The web server: it serves the page, guards it with `app_auth`, and streams the
-record to up to 4 browsers while accepting typed input. It depends on
-`app_record`, `app_uart`, `app_auth`, `app_net` (the device address),
+record to up to 4 browsers while accepting typed input and the device's
+measurement tools. It depends on `app_record`, `app_uart`, `app_pins` (the pin
+arbiter of the tools), `app_auth`, `app_net` (the device address),
 `esp_http_server`, lwIP sockets, `esp_timer`, Mbed TLS zeroization and cJSON.
 
 ## Usage
 
 ```c
-/* app_uart_start(record) and app_net_start() come first; auth and record were
- * created with lock and unlock. */
-const app_web_config_t config = { .record = record, .auth = auth };
+/* app_uart_start(record), app_pins_create() and app_net_start() come first;
+ * auth and record were created with lock and unlock. */
+static const app_web_tool_t tools[] = {
+    { .name = "i2c", .start = i2c_start, .stop = i2c_stop, .op = i2c_op, .ctx = &i2c },
+    /* One entry per tool the device has; see Tool channels. */
+};
+const app_web_config_t config = { .record = record, .auth = auth,
+                                  .tools = tools, .ntools = 1 };
 ESP_ERROR_CHECK(app_web_start(&config));
 ```
 
 A singleton on port 80 that lives until reboot; there is no stop. Call
-`app_web_start` once, from one task. It borrows both handles. A failed start
-releases everything and may be retried. `ESP_ERR_INVALID_STATE` means already
-started, `ESP_ERR_INVALID_ARG` a missing handle; other errors come from memory or
-the HTTP server.
+`app_web_start` once, from one task. It borrows both handles and the tool table,
+which must outlive the server. A failed start releases everything and may be
+retried. `ESP_ERR_INVALID_STATE` means already started, `ESP_ERR_INVALID_ARG` a
+missing handle or an incomplete tool entry; other errors come from memory or the
+HTTP server.
 
 ## HTTP
 
@@ -55,26 +62,40 @@ reads more slowly than the target prints for long enough is still cut off.
 Client text frames, at most 1024 bytes, one flat JSON object each:
 
 ```text
-{"t":"open","boot":"<id or empty>","cursor":N}   first message, once
+{"t":"open","proto":2,"boot":"<id or empty>","cursor":N}   first message, once
 {"t":"set","baud":115200,"data":8,"parity":"N","stop":1}
 {"t":"break"}  {"t":"clear"}
+{"t":"tool","tool":"i2c|spi|adc|pwm","cmd":"start|stop|<tool-op>","args":{...}}
+{"t":"confirm","id":"<8 hex>","accept":true|false}
 ```
+
+`proto` is optional and absent means 1; anything above 2 is refused with
+`bad_request`. `tool` and `confirm` need version 2: a version-1 client that
+sends them gets the stage-1 `error` reply. `args` is an object or array, or
+absent, and reaches the handler as normalized text; only `args` may nest.
 
 Client binary frames: 1 to 512 bytes for the UART.
 
 Server text frames:
 
 ```text
-{"t":"hello","boot":"<16 hex>","resumed":true|false,"head":N}   first message
+{"t":"hello","boot":"<16 hex>","proto":2,"resumed":true|false,"head":N}
 {"t":"status","baud":..,"data":..,"parity":"N","stop":1,"rx":..,"tx":..,
- "overruns":..,"line_errors":..,"dropped":..,"viewers":..}
+ "overruns":..,"line_errors":..,"dropped":..,"viewers":..,
+ "tools":[{"tool":"i2c","running":true,"pins":[0,1],"degraded":false}, ...]}
 {"t":"sent","n":N}  {"t":"busy"}
 {"t":"error","code":"bad_request"|"bad_settings"|"full"|"uart"}
+{"t":"tool_result","tool":"i2c","cmd":"scan","ok":true,"data":{...}}
+{"t":"tool_event","tool":"adc","text":"capture done"}
+{"t":"confirm","id":"<8 hex>","tool":"spi","pins":[48,53],
+ "text":"GPIO48/53 are used by ADC. Remove anything wired to them, then confirm."}
 ```
 
-Server binary frames, one per record entry: `u8 version=1, u8 source, u8 kind,
-u8 flags, u64le next, i64le time_us, payload`. The values are those of
-`app_record`; `next` is the cursor to resume from.
+Server binary frames carry record entries, one per entry: `u8 version=1, u8
+source, u8 kind, u8 flags, u64le next, i64le time_us, payload`. The values are
+those of `app_record`; `next` is the cursor to resume from. Capture chunks of a
+running tool travel the same way: `u8 type=3, u16le seq, payload`, the payload
+opaque to this component.
 
 - `boot` is random per start. With a matching `boot` and a cursor the record has
   reached, the stream continues there; otherwise it starts at 0 with
@@ -82,8 +103,8 @@ u8 flags, u64le next, i64le time_us, payload`. The values are those of
 - `head` is where the record ended when the viewer was opened. Entries with
   `next` up to `head` are history, all others arrived afterwards. If the stream
   starts at `head`, there is no history.
-- `status` is sent every second, and at once when the settings or the number of
-  viewers change. Changed counters wait for the next one.
+- `status` is sent every second, and at once when the settings, the number of
+  viewers or a tool's pin grant change. Changed counters wait for the next one.
 - **Each binary frame gets exactly one reply, in order**: `sent`, `busy` (nothing
   was queued; retry later) or `error`. A reply is never dropped: its place is
   reserved before the data goes to the UART, and a viewer with 16 replies pending
@@ -99,12 +120,68 @@ u8 flags, u64le next, i64le time_us, payload`. The values are those of
   connection before the client has read the reason.
 - A fifth viewer gets `full` and is closed.
 
+## Tool channels
+
+Protocol v2 lets a viewer run the device's measurement tools over the
+WebSocket. Registration is by config at start, with no runtime mutator: the
+`tools` table of the config is borrowed and must outlive the server, and
+`NULL` with `ntools` 0 leaves the channels off. The wire knows the names
+`i2c`, `spi`, `adc` and `pwm`; a command to a tool the device did not register
+answers `bad_request`. Each entry needs `name`, `start` and `stop`; `op` may be
+`NULL` when the tool has no extra commands.
+
+```c
+typedef struct {
+    const char *name; /* "i2c", "spi", "adc" or "pwm". */
+    esp_err_t (*start)(void *ctx);
+    esp_err_t (*stop)(void *ctx);
+    esp_err_t (*op)(const char *cmd, const char *args, void *ctx,
+                    char *data, size_t cap);
+    void *ctx;
+} app_web_tool_t;
+```
+
+The handlers run on the requesting viewer's task, never on the HTTP server
+task, so they may block. A slow op, an SPI chip erase say, stalls that viewer's
+own stream while it runs; the other viewers continue.
+
+- `start` and `stop` arbitrate the pins themselves through `app_pins`: the
+  server takes the grant first and calls the handler only after it is in
+  place, rolling it back with `app_pins_stop` when the handler fails. A start
+  of a tool that already runs or has a pending start is `refused`; a `stop` of
+  a tool that does not run is `refused` too. A start that finds pins held by a
+  running tool becomes the pending confirmation below.
+- `op` receives the `cmd` and the normalized `args` text (`""` when absent) and
+  writes the JSON `data` value of the result into `data`, NUL-terminated, at
+  most `cap` (512) bytes; writing nothing means `null`. `ESP_ERR_NOT_FOUND`
+  answers `bad_request`; any other failure answers `tool` with its `esp_err`
+  code as hex without a prefix, as the record op headers do. The args values
+  are scalars; the args container itself does not nest deeper.
+- Each tool command gets exactly one `tool_result`, and a viewer runs one at a
+  time: a second command while one is in flight closes the connection, as the
+  reply overflow does.
+
+A pending confirmation lives in the viewer that asked for the start: only that
+viewer receives its `confirm` message, and only that viewer's reply with the
+given id may confirm or cancel it. Any other or later reply gets the stage-1
+`error` `bad_request` and changes nothing. The pending start dies with the
+viewer that asked: closing it cancels through `app_pins`.
+
+`app_web_pins_changed()` wakes every viewer, so that the next `status` shows a
+pin change at once; the `app_pins` changed callback should call it. Viewers
+compare their snapshots within about 10 ms anyway, so it only makes the
+broadcast immediate.
+
+A tool's own notices go out as `tool_event` text frames, and captured samples
+as binary frames of type 3; this component frames and sends them, the tools
+fill them.
+
 ## Tasks
 
 | Task | Work | Priority |
 | --- | --- | --- |
 | HTTP server | All requests and incoming frames, opening and closing viewers | 5 |
-| `web_viewer`, 4 | Everything sent to one viewer | 4 |
+| `web_viewer`, 4 | Everything sent to one viewer, and the tool commands it asked for | 4 |
 | `web_worker` | `app_uart_apply()` and `app_uart_send_break()`, which can take a little over 3 s | 4 |
 | `web_download` | One download | 3 |
 
@@ -140,8 +217,9 @@ never calls the HTTP server, so the server task can wait for it.
    viewer to stop and waits up to 20 ms. A healthy viewer sends its last replies and
    a close frame and is finished. Otherwise its send is blocked: the callback shuts
    the socket down, which aborts that send at once and makes later ones fail, and
-   waits for the task. Only then is the descriptor closed. A stalled viewer thus
-   holds the server task for about 20 ms, once.
+   waits for the task. Only then is the descriptor closed. A pending confirmation
+   the viewer asked for is canceled here. A stalled viewer thus holds the server
+   task for about 20 ms, once.
 5. **Slot reuse.** Closing empties the reply queue and changes the slot's
    generation, so the result of a command still running on the worker is discarded.
 6. **Descriptor reuse.** A descriptor is closed after its viewer or download has

@@ -84,6 +84,64 @@ static void test_parse_open(void)
     CHECK(message.boot[0] == '\0' && message.cursor == 0);
 }
 
+/* proto is optional: absent means 1; anything above the server's version is refused. */
+static void test_parse_open_proto(void)
+{
+    app_web_message_t message;
+    CHECK(parse("{\"t\":\"open\",\"proto\":2,\"boot\":\"\",\"cursor\":0}", &message));
+    CHECK(message.type == APP_WEB_MSG_OPEN && message.proto == 2);
+    CHECK(parse("{\"t\":\"open\",\"boot\":\"\",\"cursor\":0}", &message));
+    CHECK(message.proto == 1);
+    CHECK(parse("{\"t\":\"open\",\"proto\":1,\"boot\":\"\",\"cursor\":0}", &message));
+    CHECK(message.proto == 1);
+    check_rejected("{\"t\":\"open\",\"proto\":3,\"boot\":\"\",\"cursor\":0}");
+    check_rejected("{\"t\":\"open\",\"proto\":0,\"boot\":\"\",\"cursor\":0}");
+    check_rejected("{\"t\":\"open\",\"proto\":\"2\",\"boot\":\"\",\"cursor\":0}");
+    check_rejected("{\"t\":\"open\",\"proto\":2.5,\"boot\":\"\",\"cursor\":0}");
+    check_rejected("{\"t\":\"open\",\"proto\":-1,\"boot\":\"\",\"cursor\":0}");
+}
+
+static void test_parse_tool(void)
+{
+    app_web_message_t message;
+    CHECK(parse("{\"t\":\"tool\",\"tool\":\"i2c\",\"cmd\":\"scan\"}", &message));
+    CHECK(message.type == APP_WEB_MSG_TOOL && message.tool == APP_PIN_TOOL_I2C);
+    CHECK(strcmp(message.cmd, "scan") == 0 && message.args[0] == '\0');
+    CHECK(parse("{\"t\":\"tool\",\"tool\":\"spi\",\"cmd\":\"read\",\"args\":{\"addr\":80}}",
+                &message));
+    CHECK(message.tool == APP_PIN_TOOL_SPI && strcmp(message.cmd, "read") == 0);
+    CHECK(strstr(message.args, "\"addr\":80") != NULL);
+    CHECK(parse("{\"t\":\"tool\",\"tool\":\"adc\",\"cmd\":\"arm\",\"args\":[1,2]}", &message));
+    CHECK(message.tool == APP_PIN_TOOL_ADC && message.args[0] == '[');
+    check_rejected("{\"t\":\"tool\",\"tool\":\"uart\",\"cmd\":\"start\"}");
+    check_rejected("{\"t\":\"tool\",\"tool\":\"nope\",\"cmd\":\"start\"}");
+    check_rejected("{\"t\":\"tool\",\"cmd\":\"scan\"}");
+    check_rejected("{\"t\":\"tool\",\"tool\":\"i2c\"}");
+    check_rejected("{\"t\":\"tool\",\"tool\":\"i2c\",\"cmd\":\"\"}");
+    check_rejected("{\"t\":\"tool\",\"tool\":\"i2c\",\"cmd\":\"0123456789abcdefg\"}");
+    check_rejected("{\"t\":\"tool\",\"tool\":\"i2c\",\"cmd\":\"scan\",\"args\":5}");
+    check_rejected("{\"t\":\"tool\",\"tool\":\"i2c\",\"cmd\":\"scan\",\"args\":{\"a\":{\"b\":1}}}");
+    check_rejected("{\"t\":\"tool\",\"tool\":\"i2c\",\"cmd\":\"x\",\"junk\":[1]}");
+}
+
+static void test_parse_confirm(void)
+{
+    app_web_message_t message;
+    static const uint8_t id[4] = {0xab, 0x12, 0xcd, 0x34};
+    CHECK(parse("{\"t\":\"confirm\",\"id\":\"ab12cd34\",\"accept\":true}", &message));
+    CHECK(message.type == APP_WEB_MSG_CONFIRM && message.accept);
+    CHECK(memcmp(message.confirm_id, id, sizeof(id)) == 0);
+    CHECK(parse("{\"t\":\"confirm\",\"id\":\"AB12CD34\",\"accept\":false}", &message));
+    CHECK(!message.accept && memcmp(message.confirm_id, id, sizeof(id)) == 0);
+    check_rejected("{\"t\":\"confirm\",\"id\":\"ab12cd3\",\"accept\":true}");
+    check_rejected("{\"t\":\"confirm\",\"id\":\"ab12cd345\",\"accept\":true}");
+    check_rejected("{\"t\":\"confirm\",\"id\":\"ab12cd3g\",\"accept\":true}");
+    check_rejected("{\"t\":\"confirm\",\"id\":12345678,\"accept\":true}");
+    check_rejected("{\"t\":\"confirm\",\"accept\":true}");
+    check_rejected("{\"t\":\"confirm\",\"id\":\"ab12cd34\"}");
+    check_rejected("{\"t\":\"confirm\",\"id\":\"ab12cd34\",\"accept\":\"yes\"}");
+}
+
 static void test_parse_commands(void)
 {
     app_web_message_t message;
@@ -183,10 +241,10 @@ static void test_server_messages(void)
 {
     char out[APP_WEB_JSON_SIZE];
     CHECK(app_web_format_hello("0123456789abcdef", true, 5000000000, out) == strlen(out));
-    CHECK(strcmp(out, "{\"t\":\"hello\",\"boot\":\"0123456789abcdef\",\"resumed\":true,"
-                 "\"head\":5000000000}") == 0);
+    CHECK(strcmp(out, "{\"t\":\"hello\",\"boot\":\"0123456789abcdef\",\"proto\":2,"
+                 "\"resumed\":true,\"head\":5000000000}") == 0);
     app_web_format_hello("0123456789abcdef", false, 0, out);
-    CHECK(strstr(out, "\"resumed\":false,\"head\":0}"));
+    CHECK(strstr(out, "\"proto\":2,\"resumed\":false,\"head\":0}"));
 
     const app_web_status_t status = {
         .settings = { 115200, 8, 'N', 1 },
@@ -196,7 +254,122 @@ static void test_server_messages(void)
     CHECK(app_web_format_status(&status, out) == strlen(out));
     CHECK(strcmp(out, "{\"t\":\"status\",\"baud\":115200,\"data\":8,\"parity\":\"N\",\"stop\":1,"
                  "\"rx\":5000000000,\"tx\":2,\"overruns\":3,\"line_errors\":4,"
-                 "\"dropped\":5,\"viewers\":1}") == 0);
+                 "\"dropped\":5,\"viewers\":1,\"tools\":[]}") == 0);
+}
+
+/* The tools array comes from an app_pins snapshot: a running UART and I2C, a
+ * degraded ADC and two idle tools. */
+static void test_status_tools(void)
+{
+    const app_web_status_t status = {
+        .settings = { 115200, 8, 'N', 1 },
+        .uart = { .rx_bytes = 0, .tx_bytes = 0, .overruns = 0, .line_errors = 0 },
+        .dropped = 0, .viewers = 2, .ntools = APP_PIN_TOOL_COUNT,
+        .tools = {
+            [APP_PIN_TOOL_UART] = {
+                .tool = APP_PIN_TOOL_UART, .running = true, .pins = { 10, 11 }, .npins = 2,
+            },
+            [APP_PIN_TOOL_I2C] = {
+                .tool = APP_PIN_TOOL_I2C, .running = true, .pins = { 0, 1 }, .npins = 2,
+            },
+            [APP_PIN_TOOL_SPI] = { .tool = APP_PIN_TOOL_SPI },
+            [APP_PIN_TOOL_ADC] = {
+                .tool = APP_PIN_TOOL_ADC, .running = true, .degraded = true,
+                .pins = { 46, 47 }, .npins = 2,
+            },
+            [APP_PIN_TOOL_PWM] = { .tool = APP_PIN_TOOL_PWM },
+        },
+    };
+    char out[APP_WEB_JSON_SIZE];
+    CHECK(app_web_format_status(&status, out) == strlen(out));
+    CHECK(strcmp(out, "{\"t\":\"status\",\"baud\":115200,\"data\":8,\"parity\":\"N\",\"stop\":1,"
+                 "\"rx\":0,\"tx\":0,\"overruns\":0,\"line_errors\":0,\"dropped\":0,"
+                 "\"viewers\":2,\"tools\":["
+                 "{\"tool\":\"uart\",\"running\":true,\"pins\":[10,11],\"degraded\":false},"
+                 "{\"tool\":\"i2c\",\"running\":true,\"pins\":[0,1],\"degraded\":false},"
+                 "{\"tool\":\"spi\",\"running\":false,\"pins\":[],\"degraded\":false},"
+                 "{\"tool\":\"adc\",\"running\":true,\"pins\":[46,47],\"degraded\":true},"
+                 "{\"tool\":\"pwm\",\"running\":false,\"pins\":[],\"degraded\":false}]}") == 0);
+}
+
+static void test_format_confirm(void)
+{
+    static const uint8_t id[4] = {0xab, 0x12, 0xcd, 0x34};
+    const app_pins_conflict_t conflicts[1] = {
+        { .tool = APP_PIN_TOOL_ADC, .pins = { 48, 53 }, .npins = 2 },
+    };
+    char out[APP_WEB_JSON_SIZE];
+    CHECK(app_web_format_confirm(id, APP_PIN_TOOL_SPI, conflicts, 1, out) == strlen(out));
+    CHECK(strcmp(out, "{\"t\":\"confirm\",\"id\":\"ab12cd34\",\"tool\":\"spi\",\"pins\":[48,53],"
+                 "\"text\":\"GPIO48/53 are used by ADC. Remove anything wired to them, then "
+                 "confirm.\"}") == 0);
+    /* Two holders name every pin and every tool, in conflict order. */
+    const app_pins_conflict_t two[2] = {
+        { .tool = APP_PIN_TOOL_ADC, .pins = { 48, 53 }, .npins = 2 },
+        { .tool = APP_PIN_TOOL_I2C, .pins = { 0 }, .npins = 1 },
+    };
+    app_web_format_confirm(id, APP_PIN_TOOL_SPI, two, 2, out);
+    CHECK(strstr(out, "\"pins\":[48,53,0]") != NULL);
+    CHECK(strstr(out, "GPIO48/53/0 are used by ADC, I2C.") != NULL);
+}
+
+static void test_format_tool_result(void)
+{
+    char out[APP_WEB_JSON_SIZE];
+    CHECK(app_web_format_tool_result("i2c", "scan", true, "{\"addrs\":[60,80]}", NULL, 0,
+                                     out) == strlen(out));
+    CHECK(strcmp(out, "{\"t\":\"tool_result\",\"tool\":\"i2c\",\"cmd\":\"scan\",\"ok\":true,"
+                 "\"data\":{\"addrs\":[60,80]}}") == 0);
+    /* No data: the field is null. */
+    CHECK(app_web_format_tool_result("i2c", "scan", true, "", NULL, 0, out) == strlen(out));
+    CHECK(strcmp(out, "{\"t\":\"tool_result\",\"tool\":\"i2c\",\"cmd\":\"scan\",\"ok\":true,"
+                 "\"data\":null}") == 0);
+    CHECK(app_web_format_tool_result("i2c", "scan", false, NULL, "bad_request", 0,
+                                     out) == strlen(out));
+    CHECK(strcmp(out, "{\"t\":\"tool_result\",\"tool\":\"i2c\",\"cmd\":\"scan\",\"ok\":false,"
+                 "\"error\":\"bad_request\"}") == 0);
+    CHECK(app_web_format_tool_result("spi", "start", false, NULL, "refused", 0, out) ==
+          strlen(out));
+    CHECK(strcmp(out, "{\"t\":\"tool_result\",\"tool\":\"spi\",\"cmd\":\"start\",\"ok\":false,"
+                 "\"error\":\"refused\"}") == 0);
+    /* A handler error carries its esp_err code as hex without a prefix, as the
+     * record op headers do. */
+    CHECK(app_web_format_tool_result("i2c", "write", false, NULL, "tool", 0x105, out) ==
+          strlen(out));
+    CHECK(strcmp(out, "{\"t\":\"tool_result\",\"tool\":\"i2c\",\"cmd\":\"write\",\"ok\":false,"
+                 "\"error\":\"tool\",\"code\":\"105\"}") == 0);
+}
+
+static void test_format_tool_event(void)
+{
+    char out[APP_WEB_JSON_SIZE];
+    CHECK(app_web_format_tool_event("adc", "capture done", out) == strlen(out));
+    CHECK(strcmp(out, "{\"t\":\"tool_event\",\"tool\":\"adc\",\"text\":\"capture done\"}") == 0);
+}
+
+/* A capture chunk is u8 type=3, u16le seq, then the opaque payload; it travels
+ * inside an ordinary binary frame and reads back the same. */
+static void test_capture_chunk(void)
+{
+    static const uint8_t payload[] = { 0x34, 0x12, 0x00, 0x80, 0x01 };
+    uint8_t chunk[3 + sizeof(payload)];
+    CHECK(app_web_encode_capture_chunk(7, payload, sizeof(payload), chunk) ==
+          3 + sizeof(payload));
+    CHECK(chunk[0] == APP_WEB_BIN_CAPTURE && chunk[0] == 3);
+    CHECK(chunk[1] == 7 && chunk[2] == 0); /* u16le seq */
+    CHECK(memcmp(chunk + 3, payload, sizeof(payload)) == 0);
+
+    uint8_t frame[APP_WEB_FRAME_HEADER + 3 + sizeof(payload)];
+    const size_t header = app_web_encode_frame(APP_WEB_OP_BINARY, sizeof(chunk), frame);
+    memcpy(frame + header, chunk, sizeof(chunk));
+    CHECK(header == 2 && frame[0] == 0x82 && frame[1] == 3 + sizeof(payload));
+    CHECK(frame[header] == 3 && frame[header + 1] == 7);
+    CHECK(memcmp(frame + header + 3, payload, sizeof(payload)) == 0);
+
+    /* The sequence number crosses the byte boundary little-endian. */
+    CHECK(app_web_encode_capture_chunk(0x0100, payload, sizeof(payload), chunk) ==
+          3 + sizeof(payload));
+    CHECK(chunk[1] == 0x00 && chunk[2] == 0x01);
 }
 
 static void test_longest_status_fits(void)
@@ -204,6 +377,10 @@ static void test_longest_status_fits(void)
     app_web_status_t status;
     memset(&status, 0xff, sizeof(status));
     status.settings.parity = 'N';
+    for (size_t i = 0; i < APP_PIN_TOOL_COUNT; i++) {
+        status.tools[i].running = false; /* A valid bool, and the longer word. */
+        status.tools[i].degraded = false;
+    }
     char out[APP_WEB_JSON_SIZE];
     CHECK(app_web_format_status(&status, out) == strlen(out));
     CHECK(out[strlen(out) - 1] == '}');
@@ -278,6 +455,9 @@ int main(void)
     RUN_TEST(test_entry_bytes);
     RUN_TEST(test_frame_header);
     RUN_TEST(test_parse_open);
+    RUN_TEST(test_parse_open_proto);
+    RUN_TEST(test_parse_tool);
+    RUN_TEST(test_parse_confirm);
     RUN_TEST(test_parse_commands);
     RUN_TEST(test_parse_needs_no_terminator);
     RUN_TEST(test_reject_malformed);
@@ -286,6 +466,11 @@ int main(void)
     RUN_TEST(test_reject_nesting);
     RUN_TEST(test_parse_login);
     RUN_TEST(test_server_messages);
+    RUN_TEST(test_status_tools);
+    RUN_TEST(test_format_confirm);
+    RUN_TEST(test_format_tool_result);
+    RUN_TEST(test_format_tool_event);
+    RUN_TEST(test_capture_chunk);
     RUN_TEST(test_longest_status_fits);
     RUN_TEST(test_replies);
     RUN_TEST(test_text_lines);

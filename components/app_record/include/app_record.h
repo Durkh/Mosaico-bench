@@ -15,6 +15,13 @@ extern "C" {
 typedef enum { APP_RECORD_SRC_SYSTEM = 0, APP_RECORD_SRC_UART = 1 } app_record_source_t;
 typedef enum { APP_RECORD_KIND_IN = 0, APP_RECORD_KIND_EVENT = 1 } app_record_kind_t; /* event payload: UTF-8 text */
 
+/* Stage-2 tool sources extend app_record_source_t. Their chunk payload layouts are in
+ * app_record_tools.h; SYSTEM and UART keep the plain byte payloads of stage 1. */
+#define APP_RECORD_SRC_I2C 2
+#define APP_RECORD_SRC_SPI 3
+#define APP_RECORD_SRC_ADC 4
+#define APP_RECORD_SRC_PWM 5
+
 #define APP_RECORD_FLAG_GAP     (1u << 0) /* data before this entry was dropped */
 #define APP_RECORD_FLAG_CLEARED (1u << 1) /* record was cleared since the cursor */
 

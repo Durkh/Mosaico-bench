@@ -24,6 +24,7 @@ function(add_component_test name component)
 endfunction()
 
 add_component_test(record app_record app_record.c)
+add_component_test(record_tools app_record app_record_tools.c)
 add_component_test(text app_text app_text.c)
 add_component_test(uart_settings app_uart app_uart_settings.c)
 add_component_test(uart_events app_uart app_uart_events.c)
@@ -65,7 +66,7 @@ function(add_driver_test name component)
 endfunction()
 
 add_driver_test(web_download app_web app_web_download.c app_web_proto.c
-    ../app_record/app_record.c)
+    ../app_record/app_record.c ../app_record/app_record_tools.c)
 target_include_directories(test_web_download PRIVATE
     "${COMPONENTS_DIR}/app_record/include"
     "${COMPONENTS_DIR}/app_uart/include")

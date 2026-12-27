@@ -2,10 +2,12 @@
 #include "app_web_download.h"
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 
+#include "app_record_tools.h"
 #include "app_web_proto.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -23,6 +25,10 @@
  * gives up. Meanwhile 921600 baud fills 634 KB: 92160 bytes/s, with a header of 24 bytes
  * for as few as 64. The rest is to spare. */
 #define RAW_HEADROOM        (768u * 1024u)
+/* Scratch for one rendered entry: the widest CSV is a single channel of 1016
+ * sample bytes, 508 rows of at most 10 bytes plus the comment lines; the
+ * widest text dump is three characters per payload byte. */
+#define TOOL_RENDER_SIZE    (6u * 1024u)
 
 static const char *TAG = "app_web";
 
@@ -46,6 +52,7 @@ typedef struct {
     bool failed;
     size_t chunk_len;
     uint8_t *chunk;                 /* CHUNK_SIZE bytes, in PSRAM. */
+    char *render;                   /* TOOL_RENDER_SIZE bytes, one rendered entry. */
     uint8_t payload[APP_RECORD_MAX_PAYLOAD];
 } download_t;
 
@@ -90,12 +97,56 @@ static uint64_t first_position(const app_record_stats_t *stats, app_web_download
     return stats->tail + headroom - unused;
 }
 
+/* Tool entries render through app_record_render_text; the stamp comes from
+ * app_web_text_entry, so the file keeps its one shape. */
+static void write_tool_text(download_t *download, const app_record_entry_t *entry,
+                            app_web_text_t *text)
+{
+    app_record_render_text(entry->source, entry->kind, download->payload, entry->len,
+                           download->render, TOOL_RENDER_SIZE);
+    app_record_entry_t tool = *entry;
+    tool.len = (uint16_t)strlen(download->render);
+    app_web_text_entry(text, &tool, (const uint8_t *)download->render, write_out, download);
+}
+
+static const char *const SOURCE_NAMES[] = { "system", "uart", "i2c", "spi", "adc", "pwm" };
+static const char GAP_NOTE[] = "# gap: earlier entries were dropped\n";
+
+/* ADC capture chunks become CSV; everything else is a comment, so a hole in
+ * the data stays visible and never silent. */
+static void write_csv_entry(download_t *download, const app_record_entry_t *entry)
+{
+    if (entry->flags & APP_RECORD_FLAG_GAP) {
+        write_out(download, GAP_NOTE, sizeof(GAP_NOTE) - 1);
+    }
+    if (entry->kind == APP_RECORD_KIND_IN && entry->source == APP_RECORD_SRC_ADC) {
+        const size_t written = app_record_render_csv(download->payload, entry->len,
+                                                     download->render, TOOL_RENDER_SIZE);
+        if (written != (size_t)ESP_ERR_INVALID_SIZE && written != (size_t)ESP_ERR_INVALID_ARG) {
+            write_out(download, download->render, written);
+            return;
+        }
+    }
+    char note[96];
+    const char *name = entry->source < sizeof(SOURCE_NAMES) / sizeof(SOURCE_NAMES[0])
+                               ? SOURCE_NAMES[entry->source]
+                               : "tool";
+    int len = snprintf(note, sizeof(note), "# skipped source %s kind %s %u bytes\n", name,
+                       entry->kind == APP_RECORD_KIND_EVENT ? "event" : "in",
+                       (unsigned)entry->len);
+    if (len < 0 || (size_t)len >= sizeof(note)) {
+        len = (int)sizeof(note) - 1;
+    }
+    write_out(download, note, (size_t)len);
+}
+
 /* Fails the download unless the file has everything from the start to the end of the job,
  * or text that says where it does not. */
 static void write_entries(download_t *download)
 {
     const job_t *job = &download->job;
     const bool raw = job->format == APP_WEB_DOWNLOAD_RAW;
+    const bool csv = job->format == APP_WEB_DOWNLOAD_CSV;
     app_web_text_t text = { 0 };
     app_record_entry_t entry;
     uint64_t cursor = 0;
@@ -115,10 +166,16 @@ static void write_entries(download_t *download)
             continue;
         }
         started = true;
-        if (!raw) {
+        if (raw) {
+            if (entry.kind == APP_RECORD_KIND_IN) {
+                write_out(download, download->payload, entry.len);
+            }
+        } else if (csv) {
+            write_csv_entry(download, &entry);
+        } else if (entry.kind == APP_RECORD_KIND_IN && entry.source >= APP_RECORD_SRC_I2C) {
+            write_tool_text(download, &entry, &text);
+        } else {
             app_web_text_entry(&text, &entry, download->payload, write_out, download);
-        } else if (entry.kind == APP_RECORD_KIND_IN) {
-            write_out(download, download->payload, entry.len);
         }
     }
 }
@@ -126,13 +183,28 @@ static void write_entries(download_t *download)
 static void send_file(download_t *download)
 {
     httpd_req_t *req = download->job.req;
-    const bool text = download->job.format == APP_WEB_DOWNLOAD_TEXT;
+    const char *type;
+    const char *name;
+    switch (download->job.format) {
+    case APP_WEB_DOWNLOAD_CSV:
+        type = "text/csv; charset=utf-8";
+        name = "mosaico-record.csv";
+        break;
+    case APP_WEB_DOWNLOAD_TEXT:
+        type = "text/plain; charset=utf-8";
+        name = "mosaico-uart.txt";
+        break;
+    default:
+        type = "application/octet-stream";
+        name = "mosaico-uart.bin";
+        break;
+    }
+    char disposition[64];
+    snprintf(disposition, sizeof(disposition), "attachment; filename=\"%s\"", name);
     download->failed = false;
     download->chunk_len = 0;
-    httpd_resp_set_type(req, text ? "text/plain; charset=utf-8" : "application/octet-stream");
-    httpd_resp_set_hdr(req, "Content-Disposition", text ?
-                       "attachment; filename=\"mosaico-uart.txt\"" :
-                       "attachment; filename=\"mosaico-uart.bin\"");
+    httpd_resp_set_type(req, type);
+    httpd_resp_set_hdr(req, "Content-Disposition", disposition);
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
     httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
     write_entries(download);
@@ -204,9 +276,10 @@ esp_err_t app_web_download_create(app_record_handle_t record)
     download->record = record;
     download->fd = -1;
     download->chunk = heap_caps_malloc(CHUNK_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    download->render = heap_caps_malloc(TOOL_RENDER_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     download->jobs = xQueueCreate(1, sizeof(job_t));
     download->socket_idle = xSemaphoreCreateBinary();
-    if (!download->chunk || !download->jobs || !download->socket_idle) {
+    if (!download->chunk || !download->render || !download->jobs || !download->socket_idle) {
         return ESP_ERR_NO_MEM;
     }
     xSemaphoreGive(download->socket_idle);
@@ -230,6 +303,7 @@ void app_web_download_destroy(void)
         vQueueDelete(download->jobs);
     }
     heap_caps_free(download->chunk);
+    heap_caps_free(download->render);
     s_download = NULL;
     free(download);
 }

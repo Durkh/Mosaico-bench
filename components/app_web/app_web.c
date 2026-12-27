@@ -274,10 +274,13 @@ static esp_err_t handle_download(httpd_req_t *req)
         return respond(req, STATUS_BAD_REQUEST);
     }
     const bool raw = strcmp(format, "raw") == 0;
-    if (!raw && strcmp(format, "text") != 0) {
+    const bool csv = strcmp(format, "csv") == 0;
+    if (!raw && !csv && strcmp(format, "text") != 0) {
         return respond(req, STATUS_BAD_REQUEST);
     }
-    err = app_web_download_begin(req, raw ? APP_WEB_DOWNLOAD_RAW : APP_WEB_DOWNLOAD_TEXT);
+    const app_web_download_format_t file =
+        raw ? APP_WEB_DOWNLOAD_RAW : (csv ? APP_WEB_DOWNLOAD_CSV : APP_WEB_DOWNLOAD_TEXT);
+    err = app_web_download_begin(req, file);
     return err == ESP_OK ? ESP_OK : respond(req, STATUS_UNAVAILABLE);
 }
 

@@ -45,22 +45,20 @@ void app_tool_op_encode(const app_tool_op_t *op, uint8_t out[8])
     out[0] = op->op;
     put_u16le(out + 1, op->addr);
     put_u16le(out + 3, op->len);
-    out[5] = op->result;
-    out[6] = 0; /* The pad is zero on the wire; the struct's pad is ignored. */
-    out[7] = 0;
+    put_u16le(out + 5, op->result); /* Result LE at 5..6; the pad at 7. */
+    out[7] = 0; /* The pad is zero on the wire; the struct's pad is ignored. */
 }
 
 bool app_tool_op_decode(const uint8_t in[8], app_tool_op_t *out)
 {
-    if (in[6] != 0 || in[7] != 0) {
+    if (in[7] != 0) {
         return false; /* A nonzero pad marks a corrupt chunk. */
     }
     out->op = in[0];
     out->addr = get_u16le(in + 1);
     out->len = get_u16le(in + 3);
-    out->result = in[5];
+    out->result = get_u16le(in + 5);
     out->pad[0] = 0;
-    out->pad[1] = 0;
     return true;
 }
 
@@ -117,8 +115,8 @@ static void tx_byte(text_out_t *t, uint8_t v, const char digits[16])
     tx(t, &digits[v & 15], 1);
 }
 
-/* "0x50": hex without leading zeros, lower case; "0x0" for zero. */
-static void tx_hex(text_out_t *t, uint16_t v)
+/* Lower-case hex, no 0x prefix, no leading zeros: 0x105 -> "105". */
+static void tx_hex_digits(text_out_t *t, uint16_t v)
 {
     char digits[4]; /* At most 0xFFFF. */
     size_t n = 0;
@@ -126,16 +124,22 @@ static void tx_hex(text_out_t *t, uint16_t v)
         digits[n++] = HEX_LOWER[v & 15];
         v >>= 4;
     } while (v != 0);
-    tx_str(t, "0x");
     while (n != 0) {
         tx(t, &digits[--n], 1);
     }
 }
 
-static void tx_err(text_out_t *t, uint8_t result)
+/* "0x50": hex without leading zeros, lower case; "0x0" for zero. */
+static void tx_hex(text_out_t *t, uint16_t v)
+{
+    tx_str(t, "0x");
+    tx_hex_digits(t, v);
+}
+
+static void tx_err(text_out_t *t, uint16_t result)
 {
     tx_str(t, "failed (err ");
-    tx_u32(t, result);
+    tx_hex_digits(t, result); /* Lower-case hex, no 0x prefix: 0x105 -> "105". */
     tx_str(t, ")");
 }
 
@@ -164,7 +168,7 @@ static void render_i2c(text_out_t *t, const uint8_t *payload, size_t len)
         return;
     }
     const uint8_t op = payload[0];
-    const uint8_t result = payload[5];
+    const uint16_t result = get_u16le(payload + 5); /* Result LE at offset 5. */
     const uint8_t *const data = payload + 8;
     const size_t dlen = len - 8;
     if (op == 5) { /* scan: a count byte, then one-byte 7-bit addresses */
@@ -216,7 +220,7 @@ static void render_spi(text_out_t *t, const uint8_t *payload, size_t len)
         return;
     }
     const uint8_t op = payload[0];
-    const uint8_t result = payload[5];
+    const uint16_t result = get_u16le(payload + 5); /* Result LE at offset 5. */
     const uint8_t *const data = payload + 8;
     const size_t dlen = len - 8;
     if (op == 1) { /* jedec: the ID bytes, lower case and unspaced */

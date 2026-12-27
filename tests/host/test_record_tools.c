@@ -10,7 +10,7 @@
 
 /* --- Helpers --- */
 
-static void put_op(uint8_t *payload, uint8_t op, uint16_t addr, uint16_t len, uint8_t result)
+static void put_op(uint8_t *payload, uint8_t op, uint16_t addr, uint16_t len, uint16_t result)
 {
     const app_tool_op_t header = { .op = op, .addr = addr, .len = len, .result = result };
     app_tool_op_encode(&header, payload);
@@ -62,7 +62,7 @@ static void test_op_roundtrip(void)
     app_tool_op_t back;
     CHECK(app_tool_op_decode(wire, &back));
     CHECK(back.op == 3 && back.addr == 0x50 && back.len == 2 && back.result == 0);
-    CHECK(back.pad[0] == 0 && back.pad[1] == 0);
+    CHECK(back.pad[0] == 0);
 
     const app_tool_op_t wide = { .op = 7, .addr = 0xFFFF, .len = 700, .result = 0xA5 };
     app_tool_op_encode(&wide, wire);
@@ -70,8 +70,29 @@ static void test_op_roundtrip(void)
     CHECK(app_tool_op_decode(wire, &back));
     CHECK(back.op == 7 && back.addr == 0xFFFF && back.len == 700 && back.result == 0xA5);
 
-    wire[6] = 0xFF; /* A corrupt chunk is refused. */
+    wire[7] = 0xFF; /* A corrupt chunk is refused: the pad is the last byte. */
     CHECK(!app_tool_op_decode(wire, &back));
+}
+
+/* The result is a u16, so an ESP error code such as ESP_ERR_INVALID_ARG
+ * (0x105) fits the field; it travels LE at offset 5 and renders as hex
+ * without the 0x prefix. */
+static void test_op_result_u16(void)
+{
+    const app_tool_op_t op = { .op = 4, .addr = 0, .len = 0, .result = 0x105 };
+    uint8_t wire[8];
+    app_tool_op_encode(&op, wire);
+    CHECK(wire[5] == 0x05 && wire[6] == 0x01); /* 0x105 little-endian. */
+    CHECK(wire[7] == 0);                       /* One pad byte at the end. */
+
+    app_tool_op_t back;
+    CHECK(app_tool_op_decode(wire, &back));
+    CHECK(back.op == 4 && back.result == 0x105 && back.pad[0] == 0);
+
+    char text[64];
+    render(text, sizeof(text), APP_RECORD_SRC_SPI, APP_RECORD_KIND_IN, wire, sizeof(wire));
+    /* The pinned tail "failed (err 105)": hex, no 0x prefix, no data dump. */
+    CHECK(strcmp(text, "spi erase_sector 0x0 failed (err 105)") == 0);
 }
 
 static void test_adc_header_bytes(void)
@@ -107,7 +128,7 @@ static void test_text_i2c_write(void)
 static void test_text_i2c_error(void)
 {
     uint8_t payload[10];
-    put_op(payload, 1, 0x50, 2, 105); /* The u8 result holds 0..255, not 0x105. */
+    put_op(payload, 1, 0x50, 2, 0x105); /* ESP_ERR_INVALID_ARG fits the u16 result. */
     payload[8] = 'A';
     payload[9] = 'B';
     char text[64];
@@ -162,7 +183,7 @@ static void test_text_spi_error(void)
     put_op(payload, 4, 0, 0, 0);
     render(text, sizeof(text), APP_RECORD_SRC_SPI, APP_RECORD_KIND_IN, payload, sizeof(payload));
     CHECK(strcmp(text, "spi erase_sector 0x0 ok") == 0);
-    put_op(payload, 4, 0, 0, 105); /* Result byte 105, printed in decimal. */
+    put_op(payload, 4, 0, 0, 0x105); /* Result 0x105, printed as hex "105". */
     render(text, sizeof(text), APP_RECORD_SRC_SPI, APP_RECORD_KIND_IN, payload, sizeof(payload));
     CHECK(strcmp(text, "spi erase_sector 0x0 failed (err 105)") == 0);
 }
@@ -328,6 +349,7 @@ static void test_csv_malformed(void)
 int main(void)
 {
     RUN_TEST(test_op_roundtrip);
+    RUN_TEST(test_op_result_u16);
     RUN_TEST(test_adc_header_bytes);
     RUN_TEST(test_text_i2c_write);
     RUN_TEST(test_text_i2c_error);

@@ -136,9 +136,10 @@ test_changed_count:            one OK start fires changed exactly once
 #define APP_RECORD_SRC_PWM 5
 
 /* 8-byte op header for I2C/SPI chunk payloads; payload follows the header */
-typedef struct { uint8_t op; uint16_t addr; uint16_t len; uint8_t result; uint8_t pad[2]; } app_tool_op_t;
+typedef struct { uint8_t op; uint16_t addr; uint16_t len; uint16_t result; uint8_t pad[1]; } app_tool_op_t;
 /* op values: I2C 1=write 2=read 3=write_reg 4=read_reg 5=scan; SPI 1=jedec 2=read 3=program
-   4=erase_sector 5=erase_chip 6=verify 7=raw; result 0=ok, else ESP err code */
+   4=erase_sector 5=erase_chip 6=verify 7=raw; result: esp_err_t code, LE u16, rendered hex
+   without 0x prefix; 0 = ok */
 void app_tool_op_encode(const app_tool_op_t *op, uint8_t out[8]);
 bool app_tool_op_decode(const uint8_t in[8], app_tool_op_t *out);
 

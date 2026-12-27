@@ -25,12 +25,11 @@ typedef struct {
     uint8_t op;     /* Operation; see the tables below. */
     uint16_t addr;  /* Device address (I2C) or operation address (SPI). */
     uint16_t len;   /* Payload bytes that follow the header, per producer. */
-    uint8_t result; /* 0 = ok, else a tool error code, printed in decimal by
-                       the renderers ("failed (err 105)" is result 105). The
-                       field holds 0..255: the standard ESP_ERR_* codes
-                       (0x100 and up) do not fit, so producers store their
-                       own codes or masked values, never a raw ESP_ERR_*. */
-    uint8_t pad[2]; /* Always zero on the wire; not copied by encode. */
+    uint16_t result; /* esp_err_t code; 0 = ok, else the error. Little-endian
+                        u16 on the wire; a non-zero result is rendered by
+                        app_record_render_text in lower-case hex without a 0x
+                        prefix ("failed (err 105)" is result 0x105). */
+    uint8_t pad[1]; /* Always zero on the wire; not copied by encode. */
 } app_tool_op_t;
 
 /* I2C op values: 1 write, 2 read, 3 write_reg, 4 read_reg, 5 scan.
@@ -46,10 +45,10 @@ typedef struct {
  * must carry the full address in the payload; the renderers show op.addr as
  * it is stored. */
 
-/* Writes op to out[0..8): op, addr LE, len LE, result, then two zero pad
- * bytes. The pad of the struct is ignored. */
+/* Writes op to out[0..8): op, addr LE, len LE, result LE, then one zero pad
+ * byte. The pad of the struct is ignored. */
 void app_tool_op_encode(const app_tool_op_t *op, uint8_t out[8]);
-/* Reads in[0..8) into out. False when the pad bytes are not zero, which marks
+/* Reads in[0..8) into out. False when the pad byte is not zero, which marks
  * a corrupt chunk; no other input is rejected. */
 bool app_tool_op_decode(const uint8_t in[8], app_tool_op_t *out);
 
@@ -87,9 +86,9 @@ void app_adc_capture_header_encode(const app_adc_capture_header_t *h, uint8_t ou
  *   PWM  "pwm 10000 Hz duty 50.0%" — payload is freq u32 LE in Hz plus
  *        duty u16 LE in tenths of a percent (500 = 50.0%, 1000 = 100.0%);
  *        printed with one decimal, no floating point.
- * Errors print the result byte as a decimal number ("failed (err 105)" is
- * result 105) and carry no data dump. Addresses print as 0x%x; scan
- * addresses as 0x%02X; data bytes as space-separated 0x%02X.
+ * Errors print the result as lower-case hex without a 0x prefix ("failed
+ * (err 105)" is result 0x105) and carry no data dump. Addresses print as
+ * 0x%x; scan addresses as 0x%02X; data bytes as space-separated 0x%02X.
  *
  * A payload too short or malformed for its source renders "<source> invalid"
  * ("i2c invalid", "spi invalid", "adc invalid", "pwm invalid"); an unknown

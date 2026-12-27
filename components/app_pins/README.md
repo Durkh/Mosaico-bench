@@ -66,3 +66,23 @@ case APP_PINS_START_REFUSED:     break;
 - An invalid tool is `REFUSED` from `start`, `ESP_ERR_INVALID_ARG` from
   `confirm`/`cancel`/`stop`, `false` from `app_pins_is_running` and NULL from
   `app_pins_tool_name`.
+
+## Thread safety
+
+The arbiter owns the global run state and is reached from several viewer tasks
+at once — each web session runs its tool commands on its own task, so two
+sessions can start different tools concurrently. Every mutation
+(`start`/`confirm`/`cancel`/`stop`) and every `app_pins_snapshot` is therefore
+serialized by a FreeRTOS critical section on the device, which closes the
+read-modify-write window where two starts could each pass the conflict scan
+and both be granted the same pin.
+
+The `changed` callback always fires *outside* that section, so it may do
+arbitrary work (waking viewers) without ever running while the lock is held;
+a callback must not re-enter the arbiter in a way that would re-acquire the
+(non-recursive) lock. `app_pins_create` installs the callback once at
+initialization, before any concurrency.
+
+The host tests are single-threaded and the host shim has no FreeRTOS, so an
+`ESP_PLATFORM` seam in `app_pins.c` reduces the critical section to a no-op
+there and the grant logic is exercised unchanged.

@@ -1,9 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
-/* The pin arbiter's portable core: no IDF headers beyond the public error
- * type, no allocation. Rules and the pin map are in the component README. */
+/* The pin arbiter's portable core: the grant logic is pure C with no
+ * allocation, so it builds and runs unchanged on the host (tests/host). Its
+ * only device dependency is a FreeRTOS critical section that serializes
+ * mutations; a compile-time seam (ESP_PLATFORM) makes that a no-op in the
+ * single-threaded host tests, which have no FreeRTOS. Rules and the pin map
+ * are in the component README. */
 #include "app_pins.h"
 
 #include <string.h>
+
+#ifdef ESP_PLATFORM /* ESP-IDF target build: a real critical section. */
+#include "freertos/FreeRTOS.h"
+
+/* Serializes the read-modify-write of s_state across the viewer tasks that can
+ * start/stop/confirm tools concurrently. A critical section, not a mutex: the
+ * sections are short pure computation and notify() is always called outside
+ * them, so no callback or blocking call ever runs while it is held. */
+static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
+#define PINS_LOCK()   portENTER_CRITICAL(&s_lock)
+#define PINS_UNLOCK() portEXIT_CRITICAL(&s_lock)
+#else /* Host tests: single-threaded and the host shim has no FreeRTOS, so
+       * locking is a no-op and the grant logic is exercised unchanged. */
+#define PINS_LOCK()   ((void)0)
+#define PINS_UNLOCK() ((void)0)
+#endif
 
 #define APP_PINS_GRANT_MAX 6 /* Width of app_pins_grant_t.pins. */
 
@@ -229,32 +249,40 @@ app_pins_start_t app_pins_start(app_pin_tool_t tool, app_pins_conflict_t *confli
     if (!tool_valid(tool)) {
         return APP_PINS_START_REFUSED;
     }
+    bool fire = false;
+    app_pins_start_t result;
+    PINS_LOCK();
     tool_state_t *st = &s_state[tool];
     if (st->running || st->pending) {
-        return APP_PINS_START_REFUSED;
-    }
-
-    app_pins_conflict_t found[APP_PIN_TOOL_COUNT];
-    const uint8_t nfound = scan_conflicts(tool, found, APP_PIN_TOOL_COUNT);
-    if (nfound > 0) {
-        st->pending = true;
-        const size_t written = nfound < cap ? nfound : cap;
-        if (conflicts != NULL) {
-            for (size_t i = 0; i < written; i++) {
-                conflicts[i] = found[i];
+        result = APP_PINS_START_REFUSED;
+    } else {
+        app_pins_conflict_t found[APP_PIN_TOOL_COUNT];
+        const uint8_t nfound = scan_conflicts(tool, found, APP_PIN_TOOL_COUNT);
+        if (nfound > 0) {
+            st->pending = true;
+            const size_t written = nfound < cap ? nfound : cap;
+            if (conflicts != NULL) {
+                for (size_t i = 0; i < written; i++) {
+                    conflicts[i] = found[i];
+                }
             }
+            if (nconflicts != NULL) {
+                *nconflicts = written;
+            }
+            result = APP_PINS_START_NEED_CONFIRM;
+        } else {
+            st->running = true;
+            st->pending = false;
+            refresh_grant(tool);
+            fire = true;
+            result = APP_PINS_START_OK;
         }
-        if (nconflicts != NULL) {
-            *nconflicts = written;
-        }
-        return APP_PINS_START_NEED_CONFIRM;
     }
-
-    st->running = true;
-    st->pending = false;
-    refresh_grant(tool);
-    notify();
-    return APP_PINS_START_OK;
+    PINS_UNLOCK();
+    if (fire) {
+        notify();
+    }
+    return result;
 }
 
 esp_err_t app_pins_confirm(app_pin_tool_t tool)
@@ -262,37 +290,42 @@ esp_err_t app_pins_confirm(app_pin_tool_t tool)
     if (!tool_valid(tool)) {
         return ESP_ERR_INVALID_ARG;
     }
+    bool fire = false;
+    esp_err_t result;
+    PINS_LOCK();
     tool_state_t *st = &s_state[tool];
     if (!st->pending) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (st->running) {
+        result = ESP_ERR_INVALID_STATE;
+    } else if (st->running) {
         /* Stale request: the tool started another way in the meantime. */
         st->pending = false;
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    /* Take the conflicting pins from their holders, grant the requester so
-     * the holders see the pins as taken, then refresh the holders (an ADC
-     * loses its optional pins and turns degraded). One coalesced changed
-     * firing covers the whole operation. */
-    app_pins_conflict_t found[APP_PIN_TOOL_COUNT];
-    const uint8_t nfound = scan_conflicts(tool, found, APP_PIN_TOOL_COUNT);
-    for (uint8_t i = 0; i < nfound; i++) {
-        for (uint8_t p = 0; p < found[i].npins; p++) {
-            remove_pin(found[i].tool, found[i].pins[p]);
+        result = ESP_ERR_INVALID_STATE;
+    } else {
+        /* Take the conflicting pins from their holders, grant the requester so
+         * the holders see the pins as taken, then refresh the holders (an ADC
+         * loses its optional pins and turns degraded). One coalesced changed
+         * firing covers the whole operation. */
+        app_pins_conflict_t found[APP_PIN_TOOL_COUNT];
+        const uint8_t nfound = scan_conflicts(tool, found, APP_PIN_TOOL_COUNT);
+        for (uint8_t i = 0; i < nfound; i++) {
+            for (uint8_t p = 0; p < found[i].npins; p++) {
+                remove_pin(found[i].tool, found[i].pins[p]);
+            }
         }
+        st->running = true;
+        st->pending = false;
+        bool changed = refresh_grant(tool);
+        for (uint8_t i = 0; i < nfound; i++) {
+            changed = refresh_grant(found[i].tool) || changed;
+        }
+        fire = changed;
+        result = ESP_OK;
     }
-    st->running = true;
-    st->pending = false;
-    bool changed = refresh_grant(tool);
-    for (uint8_t i = 0; i < nfound; i++) {
-        changed = refresh_grant(found[i].tool) || changed;
-    }
-    if (changed) {
+    PINS_UNLOCK();
+    if (fire) {
         notify();
     }
-    return ESP_OK;
+    return result;
 }
 
 esp_err_t app_pins_cancel(app_pin_tool_t tool)
@@ -300,12 +333,17 @@ esp_err_t app_pins_cancel(app_pin_tool_t tool)
     if (!tool_valid(tool)) {
         return ESP_ERR_INVALID_ARG;
     }
+    PINS_LOCK();
     tool_state_t *st = &s_state[tool];
+    esp_err_t result;
     if (!st->pending) {
-        return ESP_ERR_INVALID_STATE;
+        result = ESP_ERR_INVALID_STATE;
+    } else {
+        st->pending = false;
+        result = ESP_OK;
     }
-    st->pending = false;
-    return ESP_OK;
+    PINS_UNLOCK();
+    return result;
 }
 
 esp_err_t app_pins_stop(app_pin_tool_t tool)
@@ -316,23 +354,27 @@ esp_err_t app_pins_stop(app_pin_tool_t tool)
     if (tool == APP_PIN_TOOL_UART) {
         return ESP_ERR_INVALID_STATE; /* the UART always runs */
     }
+    PINS_LOCK();
     tool_state_t *st = &s_state[tool];
-    if (!st->running) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    clear_grant(tool); /* the grant drop always changes state */
+    const esp_err_t result = st->running ? ESP_OK : ESP_ERR_INVALID_STATE;
+    if (st->running) {
+        clear_grant(tool); /* the grant drop always changes state */
 
-    /* Re-acquisition: a running tool picks up any optional pin that just
-     * became free (a degraded ADC takes the pool back when SPI stops). One
-     * coalesced changed firing covers the whole operation. */
-    for (int t = 0; t < APP_PIN_TOOL_COUNT; t++) {
-        const app_pin_tool_t other = (app_pin_tool_t)t;
-        if (s_state[other].running) {
-            refresh_grant(other);
+        /* Re-acquisition: a running tool picks up any optional pin that just
+         * became free (a degraded ADC takes the pool back when SPI stops). One
+         * coalesced changed firing covers the whole operation. */
+        for (int t = 0; t < APP_PIN_TOOL_COUNT; t++) {
+            const app_pin_tool_t other = (app_pin_tool_t)t;
+            if (s_state[other].running) {
+                refresh_grant(other);
+            }
         }
     }
-    notify();
-    return ESP_OK;
+    PINS_UNLOCK();
+    if (result == ESP_OK) {
+        notify();
+    }
+    return result;
 }
 
 size_t app_pins_snapshot(app_pins_grant_t *out, size_t cap)
@@ -341,6 +383,7 @@ size_t app_pins_snapshot(app_pins_grant_t *out, size_t cap)
         return 0;
     }
     const size_t n = cap < APP_PIN_TOOL_COUNT ? cap : APP_PIN_TOOL_COUNT;
+    PINS_LOCK(); /* a consistent view of every grant */
     for (size_t i = 0; i < n; i++) {
         const tool_state_t *st = &s_state[i];
         out[i].tool = (app_pin_tool_t)i;
@@ -352,6 +395,7 @@ size_t app_pins_snapshot(app_pins_grant_t *out, size_t cap)
             memset(&out[i].pins[st->npins], 0, APP_PINS_GRANT_MAX - st->npins);
         }
     }
+    PINS_UNLOCK();
     return n;
 }
 

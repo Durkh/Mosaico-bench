@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <stddef.h>
+
+#include "esp_err.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The web tool commands of app_i2c, in the app_web_tool_t shapes the app_web
+ * README documents: start and stop run on the requesting viewer's task after the
+ * {0,1} pin grant is in place, and op answers one command with its JSON "data"
+ * value (NUL-terminated, at most cap bytes; writing nothing means null). The
+ * handlers never throw: a NAK or a timeout comes back as its esp_err. Only an
+ * unknown command is ESP_ERR_NOT_FOUND, which the viewer maps to bad_request. */
+
+esp_err_t app_i2c_web_start(void *ctx);
+esp_err_t app_i2c_web_stop(void *ctx);
+esp_err_t app_i2c_web_op(const char *cmd, const char *args, void *ctx,
+                         char *data, size_t cap);
+
+#ifdef __cplusplus
+}
+#endif

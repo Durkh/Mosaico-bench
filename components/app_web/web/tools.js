@@ -111,3 +111,137 @@ export function handleServerMessage(state, msg) {
   }
   return state;
 }
+
+/* --- I2C shaping ---------------------------------------------------------- */
+/* The wire contract these mirror lives in components/app_i2c/app_i2c_web.c.
+ * Everything here is pure state in, plain object out, so node can test it;
+ * app.js turns it into DOM and sends the commands back. */
+
+/* The address range the scan probes, ascending, as the brief fixes it. */
+export const I2C_SCAN_FIRST = 0x03;
+export const I2C_SCAN_LAST = 0x77;
+
+/* The read-length cap the server enforces (WEB_READ_MAX_LEN); the page asks no
+ * more than this so the server never truncates a read it accepted. */
+export const I2C_MAX_READ = 250;
+
+/* The rates the selector offers, in hertz. */
+export const I2C_RATES = [100_000, 400_000];
+
+/* The EEPROM hint window: a device found here is probably an AT24C02-family
+ * serial EEPROM, so the result row marks it. */
+export const I2C_EEPROM_FIRST = 0x50;
+export const I2C_EEPROM_LAST = 0x57;
+
+/* True when an address sits in the EEPROM hint window. */
+export function isEepromAddress(address) {
+  return address >= I2C_EEPROM_FIRST && address <= I2C_EEPROM_LAST;
+}
+
+/* Parse one scalar argument. Numbers pass through when they are safe integers;
+ * strings are hex with an optional "0x" prefix, the way the device's keypad
+ * reads them ("50" is 0x50, not eighty). Anything else is null. */
+export function parseScalar(value) {
+  if (typeof value === "number") return Number.isSafeInteger(value) ? value : null;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!/^(0[xX])?[0-9a-fA-F]+$/.test(trimmed)) return null;
+  const parsed = parseInt(trimmed, 16);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+/* Parse a data argument into the hex string the wire wants: lowercase, no
+ * "0x", even number of nibbles. Returns null when the input is not hex. */
+export function parseHexData(text) {
+  if (typeof text !== "string") return null;
+  let body = text.trim();
+  if (/^0[xX]/.test(body)) body = body.slice(2);
+  if (body === "") return ""; /* An empty write is still valid hex. */
+  if (!/^[0-9a-fA-F]+$/.test(body)) return null;
+  if (body.length % 2 !== 0) return null; /* Whole bytes only. */
+  return body.toLowerCase();
+}
+
+/* Shape one I2C command's args and return the message, or null when the
+ * arguments are missing or malformed. cmd is one of the server's verbs. */
+export function i2cCommand(cmd, args) {
+  if (!WIRE_TOOLS.includes("i2c")) throw new Error('the device has no tool channel for "i2c"');
+  switch (cmd) {
+    case "scan":
+      return toolCommand("i2c", "scan");
+    case "set_rate": {
+      const hz = parseScalar(args?.hz);
+      if (hz === null || hz <= 0) return null;
+      return toolCommand("i2c", "set_rate", { hz });
+    }
+    case "write": {
+      const addr = parseScalar(args?.addr);
+      const data = parseHexData(args?.data);
+      if (addr === null || addr < 0 || addr > 0xff || data === null || data.length === 0) return null;
+      return toolCommand("i2c", "write", { addr, data });
+    }
+    case "read": {
+      const addr = parseScalar(args?.addr);
+      const len = parseScalar(args?.len);
+      if (addr === null || addr < 0 || addr > 0xff) return null;
+      if (len === null || len < 1 || len > I2C_MAX_READ) return null;
+      return toolCommand("i2c", "read", { addr, len });
+    }
+    case "write_reg": {
+      const addr = parseScalar(args?.addr);
+      const reg = parseScalar(args?.reg);
+      const width = parseScalar(args?.width) ?? 8;
+      const data = parseHexData(args?.data);
+      if (addr === null || addr < 0 || addr > 0xff) return null;
+      if (reg === null || reg < 0 || reg > 0xff) return null;
+      if (width !== 8 && width !== 16) return null;
+      if (data === null || data.length === 0) return null;
+      return toolCommand("i2c", "write_reg", { addr, reg, width, data });
+    }
+    case "read_reg": {
+      const addr = parseScalar(args?.addr);
+      const reg = parseScalar(args?.reg);
+      const width = parseScalar(args?.width) ?? 8;
+      const len = parseScalar(args?.len);
+      if (addr === null || addr < 0 || addr > 0xff) return null;
+      if (reg === null || reg < 0 || reg > 0xff) return null;
+      if (width !== 8 && width !== 16) return null;
+      if (len === null || len < 1 || len > I2C_MAX_READ) return null;
+      return toolCommand("i2c", "read_reg", { addr, reg, width, len });
+    }
+    default:
+      return null;
+  }
+}
+
+/* Turn a scan result into the rows the list shows. The server sends
+ * {"nhits":N,"hits":["0x50",...],"truncated":bool}; malformed hits are dropped
+ * and the rest kept, so one bad entry cannot blank the whole list. */
+export function scanRows(data) {
+  const hits = Array.isArray(data?.hits) ? data.hits : [];
+  const rows = [];
+  for (const hit of hits) {
+    const value = typeof hit === "string" ? parseScalar(hit) : null;
+    if (value === null || value < 0 || value > 0xff) continue;
+    rows.push({ address: value, eeprom: isEepromAddress(value) });
+  }
+  return {
+    nhits: typeof data?.nhits === "number" ? data.nhits : rows.length,
+    truncated: data?.truncated === true,
+    rows,
+  };
+}
+
+/* Format the server's {"data":"a1b2"} hex string the way the comm panel's OUT
+ * line shows it: space-separated uppercase bytes, e.g. "A1 B2". Unpaired or
+ * non-hex trailing text stops the run; nothing readable gives "". */
+export function formatHexResult(hex) {
+  if (typeof hex !== "string") return "";
+  const bytes = [];
+  for (let i = 0; i + 1 < hex.length; i += 2) {
+    const pair = hex.slice(i, i + 2);
+    if (!/^[0-9a-fA-F]{2}$/.test(pair)) break;
+    bytes.push(pair.toUpperCase());
+  }
+  return bytes.join(" ");
+}

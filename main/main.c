@@ -7,6 +7,8 @@
 
 #include "app_auth.h"
 #include "app_display.h"
+#include "app_i2c.h"
+#include "app_i2c_web.h"
 #include "app_net.h"
 #include "app_panel.h"
 #include "app_record.h"
@@ -117,6 +119,13 @@ static esp_err_t create_auth(void)
     return app_auth_create(&config, &application.auth);
 }
 
+/* The measurement tools the page may run. The server grants their pins before
+ * start and releases them before stop; the tool table must outlive the server. */
+static const app_web_tool_t web_tools[] = {
+    { .name = "i2c", .start = app_i2c_web_start, .stop = app_i2c_web_stop,
+      .op = app_i2c_web_op, .ctx = NULL },
+};
+
 static void start_web(void)
 {
     /* app_net initializes the network stack on its own task, which may not have run when
@@ -124,7 +133,12 @@ static void start_web(void)
     if (!succeeded(esp_netif_init(), "network stack") || !succeeded(app_net_start(), "network")) {
         return;
     }
-    const app_web_config_t config = { .record = application.record, .auth = application.auth };
+    const app_web_config_t config = {
+        .record = application.record,
+        .auth = application.auth,
+        .tools = web_tools,
+        .ntools = sizeof(web_tools) / sizeof(web_tools[0]),
+    };
     (void)succeeded(app_web_start(&config), "web server");
 }
 
@@ -198,6 +212,9 @@ void app_main(void)
     /* Without NVS the defaults apply and nothing is saved. It is never erased here. */
     (void)succeeded(nvs_flash_init(), "settings storage");
     start_recording();
+    /* The I2C instrument borrows the record (or nothing, if it failed) and lives
+     * until reboot; its scan worker task starts here. */
+    (void)succeeded(app_i2c_setup(application.record), "i2c");
     iris_ota_support_start(); /* From here on Vibe Mode can be entered. */
     (void)succeeded(create_auth(), "PIN");
     start_web();

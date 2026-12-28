@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 /* Runs the device screen's controller against a fake GSP that keeps what it is told.
- * The bundle has two scenes: the UART terminal (scene 0) and the system scene (scene 1).
- * A swipe settles as a SCENE_CHANGED event, the only way the panel changes scenes in
- * these tests; the fake scene_goto port commits it, as the owner does. */
+ * The bundle has three scenes: the UART terminal (scene 0), the I2C tool (scene 1)
+ * and the system scene (scene 2). A swipe settles as a SCENE_CHANGED event, the only
+ * way the panel changes scenes in these tests; the fake scene_goto port commits it,
+ * as the owner does. */
 #define _GNU_SOURCE /* memmem(), malloc_usable_size() */
 #include <malloc.h>
 #include <stdbool.h>
@@ -33,8 +34,10 @@
 #define ROW(n)        TEXT(GSP_UART_BIND_ROW_##n)
 #define VISIBLE(bind) gsp.visible[bind]
 #define PRESS_UART(name)   press_uart(GSP_UART_ACTION_##name, 0)
+#define PRESS_I2C(name)    press_i2c(GSP_I2C_ACTION_##name, 0)
 #define PRESS_SYSTEM(name) press_system(GSP_SYSTEM_ACTION_##name, 0)
 #define CHOOSE_UART(name, value) press_uart(GSP_UART_ACTION_##name, value)
+#define CHOOSE_I2C(name, value) press_i2c(GSP_I2C_ACTION_##name, value)
 
 #define CHECK_TEXT(actual, expected) check_text(__LINE__, actual, expected)
 
@@ -44,6 +47,7 @@
 #define PIN_TAIL      "71828" /* Survives if only the first byte is cleared. */
 #define QR_SIZE       21
 #define QR_BLACK      0xA5 /* Distinct, to find the modules in memory. */
+#define I2C_BUF       16   /* The panel's data and read caps; the fixture matches. */
 
 /* ---- The fake GSP ---- */
 
@@ -223,6 +227,18 @@ static struct {
     int last_scene;
     int stop_calls;
     int last_stop;
+    /* The I2C tool's fake: the ports record what they were asked, and a read
+     * transfer answers from the scripted i2c_read_bytes. */
+    esp_err_t i2c_start_result, i2c_stop_result, i2c_scan_result, i2c_rate_result,
+        i2c_transfer_result;
+    int i2c_starts, i2c_stops, i2c_scan_requests, i2c_transfers;
+    uint32_t i2c_rate;
+    uint8_t i2c_op, i2c_addr, i2c_reg;
+    uint16_t i2c_reg_width;
+    uint8_t i2c_in[I2C_BUF];
+    size_t i2c_in_len;
+    uint8_t i2c_read_bytes[I2C_BUF];
+    size_t i2c_read_len;
 } device;
 
 static uint8_t ring[1 << 20];
@@ -307,6 +323,60 @@ static esp_err_t port_stop_tool(void *ctx, int tool)
     return device.stop_result;
 }
 
+static esp_err_t port_i2c_start(void *ctx)
+{
+    CHECK(ctx == &device);
+    device.i2c_starts++;
+    return device.i2c_start_result;
+}
+
+static esp_err_t port_i2c_stop(void *ctx)
+{
+    CHECK(ctx == &device);
+    device.i2c_stops++;
+    return device.i2c_stop_result;
+}
+
+static esp_err_t port_i2c_scan_request(void *ctx)
+{
+    CHECK(ctx == &device);
+    device.i2c_scan_requests++;
+    return device.i2c_scan_result;
+}
+
+static esp_err_t port_i2c_set_rate(void *ctx, uint32_t hz)
+{
+    CHECK(ctx == &device);
+    if (device.i2c_rate_result == ESP_OK) {
+        device.i2c_rate = hz;
+        device.status.i2c.rate_hz = hz; /* The rate is in force at once, as on the device. */
+    }
+    return device.i2c_rate_result;
+}
+
+static esp_err_t port_i2c_transfer(void *ctx, app_i2c_transfer_t *request)
+{
+    CHECK(ctx == &device && request != NULL);
+    device.i2c_transfers++;
+    device.i2c_op = request->op;
+    device.i2c_addr = request->addr;
+    device.i2c_reg = request->reg;
+    device.i2c_reg_width = request->reg_width;
+    device.i2c_in_len = 0;
+    if (request->data != NULL && request->len > 0) {
+        const size_t len = request->len < I2C_BUF ? request->len : I2C_BUF;
+        memcpy(device.i2c_in, request->data, len);
+        device.i2c_in_len = len;
+    }
+    if (device.i2c_transfer_result == ESP_OK && request->out != NULL && request->out_cap > 0) {
+        const size_t len = request->len < device.i2c_read_len ? request->len : device.i2c_read_len;
+        const size_t cap = len < request->out_cap ? len : request->out_cap;
+        memcpy(request->out, device.i2c_read_bytes, cap);
+        request->out_len = cap;
+    }
+    return device.i2c_transfer_result;
+}
+
 /* One tool's grant, as the arbiter's snapshot reports it. */
 static void give_tool(app_pins_grant_t *grant, app_pin_tool_t tool, bool running, bool degraded,
                       const uint8_t *pins, uint8_t npins)
@@ -328,6 +398,9 @@ static app_panel_ports_t make_ports(void)
         .apply = port_apply, .send_break = port_send_break, .retry_wifi = port_retry_wifi,
         .use_own_network = port_use_own_network, .qr = port_qr, .scene_goto = port_scene_goto,
         .scene_changed = port_scene_changed, .stop_tool = port_stop_tool,
+        .i2c_start = port_i2c_start, .i2c_stop = port_i2c_stop,
+        .i2c_scan_request = port_i2c_scan_request, .i2c_set_rate = port_i2c_set_rate,
+        .i2c_transfer = port_i2c_transfer,
     };
     return ports;
 }
@@ -337,6 +410,7 @@ static void start(size_t record_size)
     memset(&gsp, 0, sizeof(gsp));
     memset(&device, 0, sizeof(device));
     device.status.uart = (app_uart_settings_t)APP_UART_SETTINGS_DEFAULT;
+    device.status.i2c.rate_hz = APP_I2C_RATE_DEFAULT_HZ; /* The driver's rate at start. */
     device.status.pin = PIN;
     const app_record_config_t config = { .buffer = ring, .capacity = record_size };
     CHECK(app_record_create(&config, &record) == ESP_OK);
@@ -371,12 +445,17 @@ static void press(uint16_t scene, uint16_t action, uint32_t value)
 
 static void press_uart(uint16_t action, uint32_t value)
 {
-    press(0, action, value);
+    press(APP_PANEL_SCENE_UART, action, value);
+}
+
+static void press_i2c(uint16_t action, uint32_t value)
+{
+    press(APP_PANEL_SCENE_I2C, action, value);
 }
 
 static void press_system(uint16_t action, uint32_t value)
 {
-    press(1, action, value);
+    press(APP_PANEL_SCENE_SYSTEM, action, value);
 }
 
 static void receive(const char *text)
@@ -853,6 +932,208 @@ static void test_gear_opens_and_closes_the_sheet(void)
     stop();
 }
 
+/* ---- I2C scene ---- */
+
+static void test_i2c_strip_names_the_scene_and_the_rate(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_I2C);
+    ticks(1);
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_STRIP_LABEL), "I2C");
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_RATE), "100 kHz");
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_HIT_0), ""); /* Nothing scanned yet. */
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_NOTE), "");
+    CHECK(!VISIBLE(GSP_I2C_BIND_RUNMK));
+    stop();
+}
+
+static void test_i2c_scan_lists_the_hits(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_I2C);
+    ticks(1);
+    PRESS_I2C(SCAN); /* The bus is down: the tap says why, nothing is queued. */
+    CHECK(device.i2c_scan_requests == 0);
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_ALERT), "Start the bus first");
+    ticks(ALERT_TICKS + 1); /* The alert is no news once it has aged out. */
+    device.status.i2c.running = true;
+    ticks(STATUS_TICKS); /* The panel sees the bus up at its next status. */
+    PRESS_I2C(SCAN);
+    CHECK(device.i2c_scan_requests == 1);
+    CHECK(!VISIBLE(GSP_I2C_BIND_ALERT));
+    CHECK(VISIBLE(GSP_I2C_BIND_SCAN_LAMP));
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_NOTE), "Scanning 0x03-0x77...");
+    /* The queued scan lands through the next status, as on the device, where the
+     * hits never arrive in the same tick as the tap. */
+    device.status.i2c.scanning = false;
+    device.status.i2c.nhits = 2;
+    device.status.i2c.hits[0].addr = 0x50;
+    device.status.i2c.hits[1].addr = 0x68;
+    ticks(STATUS_TICKS);
+    CHECK(!VISIBLE(GSP_I2C_BIND_SCAN_LAMP));
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_NOTE), "2 devices found");
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_HIT_0), "0x50 EEPROM?"); /* In the EEPROM range. */
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_HIT_1), "0x68");
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_HIT_2), "");
+    stop();
+}
+
+static void test_i2c_scan_beyond_the_rows_says_so(void)
+{
+    start(sizeof(ring));
+    device.status.i2c.running = true;
+    change_scene(APP_PANEL_SCENE_I2C);
+    ticks(1);
+    PRESS_I2C(SCAN);
+    device.status.i2c.scanning = false;
+    device.status.i2c.nhits = 10;
+    for (size_t i = 0; i < 10; i++) {
+        device.status.i2c.hits[i].addr = (uint8_t)(0x10 + i);
+    }
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_NOTE), "10 devices, 8 shown");
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_HIT_7), "0x17"); /* The last row shown. */
+    stop();
+}
+
+static void test_i2c_hit_tap_opens_the_comm_sheet(void)
+{
+    start(sizeof(ring));
+    device.status.i2c.running = true;
+    device.status.i2c.nhits = 1;
+    device.status.i2c.hits[0].addr = 0x50;
+    change_scene(APP_PANEL_SCENE_I2C);
+    ticks(1);
+    CHECK(!VISIBLE(GSP_I2C_BIND_COMM_SHEET));
+    PRESS_I2C(COMM); /* No target yet: the tap says why. */
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_ALERT), "Tap a device first");
+    CHOOSE_I2C(HIT, 0);
+    CHECK(VISIBLE(GSP_I2C_BIND_COMM_SHEET));
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_COMM_TITLE), "0x50");
+    stop();
+}
+
+static void test_i2c_comm_writes_and_reads_a_register(void)
+{
+    start(sizeof(ring));
+    device.status.i2c.running = true;
+    device.status.i2c.nhits = 1;
+    device.status.i2c.hits[0].addr = 0x50;
+    change_scene(APP_PANEL_SCENE_I2C);
+    ticks(1);
+    CHOOSE_I2C(HIT, 0); /* The target opens; the data field has the focus. */
+    CHOOSE_I2C(FOCUS, 0); /* The register field. */
+    CHOOSE_I2C(KEY, 5);
+    CHOOSE_I2C(KEY, 10); /* Register 5A. */
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_REG), "5A");
+    CHOOSE_I2C(FOCUS, 1); /* Back to the data field. */
+    CHOOSE_I2C(KEY, 10);
+    CHOOSE_I2C(KEY, 11); /* The byte AB. */
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_DATA), "AB");
+    PRESS_I2C(WRITE_REG);
+    CHECK(device.i2c_transfers == 1);
+    CHECK(device.i2c_op == APP_I2C_OP_WRITE_REG);
+    CHECK(device.i2c_addr == 0x50);
+    CHECK(device.i2c_reg == 0x5A);
+    CHECK(device.i2c_reg_width == 8);
+    CHECK(device.i2c_in_len == 1 && device.i2c_in[0] == 0xAB);
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_OUT), "wrote 1");
+    /* The read answers from the scripted bytes, two of them at length 2. */
+    device.i2c_read_len = 2;
+    device.i2c_read_bytes[0] = 0xDE;
+    device.i2c_read_bytes[1] = 0xAD;
+    PRESS_I2C(LEN_UP); /* Length 1 -> 2. */
+    PRESS_I2C(READ_REG);
+    CHECK(device.i2c_op == APP_I2C_OP_READ_REG);
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_OUT), "DE AD");
+    PRESS_I2C(WIDTH); /* The register width toggles to 16. */
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_WIDTH), "16");
+    stop();
+}
+
+static void test_i2c_keypad_edits_the_focused_field(void)
+{
+    start(sizeof(ring));
+    device.status.i2c.running = true;
+    device.status.i2c.nhits = 1;
+    device.status.i2c.hits[0].addr = 0x50;
+    change_scene(APP_PANEL_SCENE_I2C);
+    ticks(1);
+    CHOOSE_I2C(HIT, 0);
+    CHOOSE_I2C(KEY, 1);
+    CHOOSE_I2C(KEY, 2); /* The data field: 12. */
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_DATA), "12");
+    CHOOSE_I2C(FOCUS, 0);
+    CHOOSE_I2C(KEY, 3); /* The register field: 3; the data stays. */
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_REG), "3");
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_DATA), "12");
+    PRESS_I2C(DEL); /* The focused field loses its last digit. */
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_REG), "");
+    CHOOSE_I2C(KEY, 3);
+    PRESS_I2C(CLR);
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_REG), "");
+    /* The length stepper stays inside 1..I2C_LEN_MAX. */
+    for (int i = 0; i < 20; i++) {
+        PRESS_I2C(LEN_UP);
+    }
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_LEN), "16");
+    for (int i = 0; i < 20; i++) {
+        PRESS_I2C(LEN_DN);
+    }
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_LEN), "1");
+    stop();
+}
+
+static void test_i2c_nak_shows_an_alert(void)
+{
+    start(sizeof(ring));
+    device.status.i2c.running = true;
+    device.status.i2c.nhits = 1;
+    device.status.i2c.hits[0].addr = 0x68;
+    change_scene(APP_PANEL_SCENE_I2C);
+    ticks(1);
+    CHOOSE_I2C(HIT, 0);
+    device.i2c_transfer_result = ESP_ERR_INVALID_RESPONSE;
+    PRESS_I2C(READ);
+    CHECK(device.i2c_transfers == 1);
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_ALERT), "No ack at 0x68");
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_OUT), ""); /* A failed read shows no result. */
+    stop();
+}
+
+static void test_i2c_rate_choice_shows_in_force(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_I2C);
+    ticks(1);
+    CHECK(VISIBLE(GSP_I2C_BIND_ON_RATE_100K));
+    CHECK(!VISIBLE(GSP_I2C_BIND_ON_RATE_400K));
+    CHOOSE_I2C(RATE, APP_I2C_RATE_MAX_HZ);
+    CHECK(device.i2c_rate == APP_I2C_RATE_MAX_HZ);
+    CHECK(!VISIBLE(GSP_I2C_BIND_ON_RATE_100K));
+    CHECK(VISIBLE(GSP_I2C_BIND_ON_RATE_400K));
+    CHECK_TEXT(TEXT(GSP_I2C_BIND_RATE), "400 kHz");
+    stop();
+}
+
+static void test_i2c_start_stop_follows_the_bus_state(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_I2C);
+    ticks(1);
+    PRESS_I2C(STARTSTOP);
+    CHECK(device.i2c_starts == 1);
+    device.status.i2c.running = true; /* The bus is up at the next status. */
+    ticks(STATUS_TICKS);
+    CHECK(VISIBLE(GSP_I2C_BIND_RUNMK));
+    PRESS_I2C(STARTSTOP);
+    CHECK(device.i2c_stops == 1);
+    device.status.i2c.running = false;
+    ticks(STATUS_TICKS);
+    CHECK(!VISIBLE(GSP_I2C_BIND_RUNMK));
+    stop();
+}
+
 /* ---- Wiring table ---- */
 
 static void test_wiring_table_colors(void)
@@ -942,12 +1223,24 @@ static void test_pin_tap_without_a_scene_does_nothing(void)
     start(sizeof(ring));
     change_scene(APP_PANEL_SCENE_SYSTEM);
     ticks(1);
-    /* No tool runs: the static map answers, and its tools have no scene yet. */
-    press_system(GSP_SYSTEM_ACTION_PIN, 16); /* H1 P16, GPIO 0: I2C. */
+    /* No tool runs: the static map answers, and its tools have no scene yet.
+     * I2C is left out: since Task 7 it has a scene (see the test below). */
     press_system(GSP_SYSTEM_ACTION_PIN, 33); /* H2 P1, GPIO 55: SPI. */
     press_system(GSP_SYSTEM_ACTION_PIN, 2);  /* H1 P2, GPIO 46: unmapped. */
     press_system(GSP_SYSTEM_ACTION_PIN, 20); /* H1 P20, a power pin. */
     CHECK(device.goto_calls == 0);
+    stop();
+}
+
+/* R13b/T5: GPIO 0/1 map to I2C, and the I2C tool has its own scene. */
+static void test_pin_tap_on_an_i2c_pin_goes_to_the_i2c_scene(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    ticks(1);
+    press_system(GSP_SYSTEM_ACTION_PIN, 16); /* H1 P16, GPIO 0: the I2C tool. */
+    CHECK(device.goto_calls == 1 && device.last_goto == APP_PANEL_SCENE_I2C);
+    CHECK(device.scene_changes == 2 && device.last_scene == APP_PANEL_SCENE_I2C);
     stop();
 }
 
@@ -1309,6 +1602,11 @@ static void test_arguments(void)
     REQUIRE_PORT(scene_goto);
     REQUIRE_PORT(scene_changed);
     REQUIRE_PORT(stop_tool);
+    REQUIRE_PORT(i2c_start);
+    REQUIRE_PORT(i2c_stop);
+    REQUIRE_PORT(i2c_scan_request);
+    REQUIRE_PORT(i2c_set_rate);
+    REQUIRE_PORT(i2c_transfer);
 #undef REQUIRE_PORT
 }
 
@@ -1365,11 +1663,21 @@ int main(void)
     RUN_TEST(test_leaving_a_scene_clears_its_leftover_text);
     RUN_TEST(test_strip_names_the_scene_and_the_rate);
     RUN_TEST(test_gear_opens_and_closes_the_sheet);
+    RUN_TEST(test_i2c_strip_names_the_scene_and_the_rate);
+    RUN_TEST(test_i2c_scan_lists_the_hits);
+    RUN_TEST(test_i2c_scan_beyond_the_rows_says_so);
+    RUN_TEST(test_i2c_hit_tap_opens_the_comm_sheet);
+    RUN_TEST(test_i2c_comm_writes_and_reads_a_register);
+    RUN_TEST(test_i2c_keypad_edits_the_focused_field);
+    RUN_TEST(test_i2c_nak_shows_an_alert);
+    RUN_TEST(test_i2c_rate_choice_shows_in_force);
+    RUN_TEST(test_i2c_start_stop_follows_the_bus_state);
     RUN_TEST(test_wiring_table_colors);
     RUN_TEST(test_degraded_adc_renders_owned_by_spi);
     RUN_TEST(test_pin_tap_goes_to_the_owning_scene);
     RUN_TEST(test_pin_tap_prefers_the_snapshot_holder);
     RUN_TEST(test_pin_tap_without_a_scene_does_nothing);
+    RUN_TEST(test_pin_tap_on_an_i2c_pin_goes_to_the_i2c_scene);
     RUN_TEST(test_run_rows_list_the_running_tools);
     RUN_TEST(test_stop_button_stops_only_its_tool);
     RUN_TEST(test_suite_info);

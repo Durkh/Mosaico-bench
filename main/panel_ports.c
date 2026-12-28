@@ -4,6 +4,7 @@
 
 #include <stdlib.h>
 
+#include "app_i2c.h"
 #include "app_net.h"
 #include "app_pins.h"
 #include "app_uart.h"
@@ -43,6 +44,7 @@ static void status(void *ctx, app_panel_status_t *out)
     /* Straight into the panel's snapshot, which it clears: no copy of the password here. */
     app_net_get_info(&out->net);
     out->uart = app_uart_get_settings();
+    app_i2c_snapshot(&out->i2c);
     out->rx_bytes = stats.rx_bytes;
     out->overruns = stats.overruns;
     out->pin = app_auth_pin(ports->auth);
@@ -116,7 +118,50 @@ static esp_err_t stop_tool(void *ctx, int tool)
     if (tool < 0 || tool >= APP_PIN_TOOL_COUNT) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (tool == APP_PIN_TOOL_I2C) {
+        /* The driver owns the bus and its pin grant together: stopping the bus
+         * releases the grant it took at start. Stopping the grant alone would
+         * leave the bus up. */
+        return app_i2c_stop();
+    }
     return app_pins_stop((app_pin_tool_t)tool);
+}
+
+/* The I2C driver takes no context; the panel's ports carry one. */
+static esp_err_t i2c_start(void *ctx)
+{
+    (void)ctx;
+    return app_i2c_start();
+}
+
+static esp_err_t i2c_stop(void *ctx)
+{
+    (void)ctx;
+    return app_i2c_stop();
+}
+
+static esp_err_t i2c_scan_request(void *ctx)
+{
+    (void)ctx;
+    return app_i2c_scan_request();
+}
+
+static esp_err_t i2c_set_rate(void *ctx, uint32_t hz)
+{
+    (void)ctx;
+    return app_i2c_set_rate(hz);
+}
+
+static esp_err_t i2c_transfer(void *ctx, app_i2c_transfer_t *request)
+{
+    (void)ctx;
+    const esp_err_t err = app_i2c_transfer(request);
+    /* The driver reads exactly len bytes or fails; it does not report the count
+     * through the request, so the port does, as the panel's contract asks. */
+    if (err == ESP_OK && request->out != NULL) {
+        request->out_len = request->len;
+    }
+    return err;
 }
 
 static void retry_wifi(void *ctx)
@@ -197,6 +242,11 @@ esp_err_t panel_ports_create(esp_gsp_handle_t ui, app_record_handle_t record,
         .scene_goto = scene_goto,
         .scene_changed = scene_changed,
         .stop_tool = stop_tool,
+        .i2c_start = i2c_start,
+        .i2c_stop = i2c_stop,
+        .i2c_scan_request = i2c_scan_request,
+        .i2c_set_rate = i2c_set_rate,
+        .i2c_transfer = i2c_transfer,
     };
     return ESP_OK;
 

@@ -4,7 +4,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { TOOL_IDS, confirmCommand, createToolState, handleServerMessage, toolCommand } from "../../components/app_web/web/tools.js";
+import {
+  I2C_EEPROM_FIRST, I2C_EEPROM_LAST, I2C_MAX_READ, I2C_RATES, I2C_SCAN_FIRST, I2C_SCAN_LAST, TOOL_IDS,
+  confirmCommand, createToolState, formatHexResult, handleServerMessage, i2cCommand, isEepromAddress,
+  parseHexData, parseScalar, scanRows, toolCommand,
+} from "../../components/app_web/web/tools.js";
 
 test("TOOL_IDS is the rail order, UART first", () => {
   assert.deepEqual(TOOL_IDS, ["uart", "i2c", "spi", "adc", "pwm"]);
@@ -119,4 +123,85 @@ test("messages the tool channels do not shape are ignored", () => {
   assert.deepEqual(state.grants, {});
   assert.deepEqual(state.confirms, {});
   assert.deepEqual(state.results, {});
+});
+
+test("the I2C scan range, rates and EEPROM hint window are the settled ones", () => {
+  assert.equal(I2C_SCAN_FIRST, 0x03);
+  assert.equal(I2C_SCAN_LAST, 0x77);
+  assert.deepEqual(I2C_RATES, [100_000, 400_000]);
+  assert.equal(I2C_MAX_READ, 250);
+  assert.equal(I2C_EEPROM_FIRST, 0x50);
+  assert.equal(I2C_EEPROM_LAST, 0x57);
+  assert.equal(isEepromAddress(0x50), true);
+  assert.equal(isEepromAddress(0x57), true);
+  assert.equal(isEepromAddress(0x4f), false);
+  assert.equal(isEepromAddress(0x58), false);
+  assert.equal(isEepromAddress(0x68), false, "a non-EEPROM target is not hinted");
+});
+
+test("parseScalar reads the device's hex-or-number scalars", () => {
+  assert.equal(parseScalar(0x50), 0x50, "numbers pass through");
+  assert.equal(parseScalar("0x50"), 0x50);
+  assert.equal(parseScalar("50"), 0x50, "a bare string is hex, the way the keypad reads it");
+  assert.equal(parseScalar(" 5a "), 0x5a);
+  assert.equal(parseScalar(""), null);
+  assert.equal(parseScalar("zz"), null);
+  assert.equal(parseScalar(null), null);
+  assert.equal(parseScalar(1.5), null, "only safe integers");
+});
+
+test("parseHexData lowercases whole bytes and rejects odd or bad input", () => {
+  assert.equal(parseHexData("A1B2"), "a1b2");
+  assert.equal(parseHexData("0xa1b2"), "a1b2");
+  assert.equal(parseHexData(""), "", "an empty write is still valid hex");
+  assert.equal(parseHexData("A1B"), null, "whole bytes only");
+  assert.equal(parseHexData("zz"), null);
+  assert.equal(parseHexData(5), null);
+});
+
+test("i2cCommand shapes each verb and refuses bad arguments", () => {
+  assert.deepEqual(i2cCommand("scan"), { t: "tool", tool: "i2c", cmd: "scan" });
+  assert.deepEqual(i2cCommand("set_rate", { hz: 400_000 }),
+    { t: "tool", tool: "i2c", cmd: "set_rate", args: { hz: 400_000 } });
+  assert.deepEqual(i2cCommand("write", { addr: 0x50, data: "A1B2" }),
+    { t: "tool", tool: "i2c", cmd: "write", args: { addr: 0x50, data: "a1b2" } });
+  assert.deepEqual(i2cCommand("read", { addr: 0x50, len: 8 }),
+    { t: "tool", tool: "i2c", cmd: "read", args: { addr: 0x50, len: 8 } });
+  assert.deepEqual(i2cCommand("write_reg", { addr: 0x50, reg: 0x5a, width: 16, data: "BEEF" }),
+    { t: "tool", tool: "i2c", cmd: "write_reg", args: { addr: 0x50, reg: 0x5a, width: 16, data: "beef" } });
+  assert.deepEqual(i2cCommand("read_reg", { addr: 0x50, reg: 0, width: 8, len: 2 }),
+    { t: "tool", tool: "i2c", cmd: "read_reg", args: { addr: 0x50, reg: 0, width: 8, len: 2 } });
+  /* Bad or missing arguments give no message rather than a malformed one. */
+  assert.equal(i2cCommand("set_rate", { hz: 0 }), null);
+  assert.equal(i2cCommand("write", { addr: 0x50 }), null, "write needs data");
+  assert.equal(i2cCommand("write", { addr: 0x50, data: "A1B" }), null, "odd hex is refused");
+  assert.equal(i2cCommand("read", { addr: 0x50, len: I2C_MAX_READ + 1 }), null, "over the read cap");
+  assert.equal(i2cCommand("write_reg", { addr: 0x50, reg: 0x100, data: "AA" }), null, "reg is one byte");
+  assert.equal(i2cCommand("read_reg", { addr: 0x50, reg: 0, width: 12, len: 2 }), null, "width is 8 or 16");
+  assert.equal(i2cCommand("bogus"), null);
+});
+
+test("scanRows turns the server's hits into list rows and drops the broken ones", () => {
+  const { rows, nhits, truncated } = scanRows({ nhits: 2, hits: ["0x50", "0x68"], truncated: false });
+  assert.equal(nhits, 2);
+  assert.equal(truncated, false);
+  assert.deepEqual(rows, [
+    { address: 0x50, eeprom: true },
+    { address: 0x68, eeprom: false },
+  ]);
+  /* A malformed hit is skipped; the rest survive. */
+  const partial = scanRows({ nhits: 3, hits: ["0x50", "nope", "0x1ff"], truncated: true });
+  assert.deepEqual(partial.rows, [{ address: 0x50, eeprom: true }]);
+  assert.equal(partial.nhits, 3);
+  assert.equal(partial.truncated, true);
+  /* Missing data gives an empty list rather than throwing. */
+  assert.deepEqual(scanRows(null).rows, []);
+});
+
+test("formatHexResult shows the read bytes space-separated and uppercase", () => {
+  assert.equal(formatHexResult("a1b2"), "A1 B2");
+  assert.equal(formatHexResult("deadbeef"), "DE AD BE EF");
+  assert.equal(formatHexResult(""), "");
+  assert.equal(formatHexResult("abc"), "AB", "an unpaired trailing nibble stops the run");
+  assert.equal(formatHexResult(null), "");
 });

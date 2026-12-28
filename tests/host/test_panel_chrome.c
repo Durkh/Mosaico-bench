@@ -137,7 +137,7 @@ esp_gsp_err_t esp_gsp_set_color(esp_gsp_handle_t ui, uint16_t bind, uint32_t col
 esp_gsp_err_t esp_gsp_goto_scene(esp_gsp_handle_t ui, uint16_t scene_id,
                                  esp_gsp_transition_t transition)
 {
-    CHECK(ui == UI && scene_id < 2 && transition == ESP_GSP_SLIDE_LEFT);
+    CHECK(ui == UI && scene_id < APP_PANEL_SCENE_COUNT && transition == ESP_GSP_SLIDE_LEFT);
     gsp.goto_calls++;
     return ESP_GSP_OK;
 }
@@ -276,6 +276,39 @@ static esp_err_t port_stop_tool(void *ctx, int tool)
     return ESP_ERR_INVALID_STATE;
 }
 
+/* The I2C ports: create demands them, but no chrome test touches the I2C scene. */
+static esp_err_t port_i2c_start(void *ctx)
+{
+    (void)ctx;
+    return ESP_OK;
+}
+
+static esp_err_t port_i2c_stop(void *ctx)
+{
+    (void)ctx;
+    return ESP_OK;
+}
+
+static esp_err_t port_i2c_scan_request(void *ctx)
+{
+    (void)ctx;
+    return ESP_OK;
+}
+
+static esp_err_t port_i2c_set_rate(void *ctx, uint32_t hz)
+{
+    (void)ctx;
+    (void)hz;
+    return ESP_OK;
+}
+
+static esp_err_t port_i2c_transfer(void *ctx, app_i2c_transfer_t *request)
+{
+    (void)ctx;
+    (void)request;
+    return ESP_OK;
+}
+
 static void start(void)
 {
     memset(&gsp, 0, sizeof(gsp));
@@ -287,6 +320,9 @@ static void start(void)
         .apply = port_apply, .send_break = port_send_break, .retry_wifi = port_retry_wifi,
         .use_own_network = port_use_own_network, .qr = port_qr, .scene_goto = port_scene_goto,
         .scene_changed = port_scene_changed, .stop_tool = port_stop_tool,
+        .i2c_start = port_i2c_start, .i2c_stop = port_i2c_stop,
+        .i2c_scan_request = port_i2c_scan_request, .i2c_set_rate = port_i2c_set_rate,
+        .i2c_transfer = port_i2c_transfer,
     };
     CHECK(app_panel_create(UI, &ports, &panel) == ESP_GSP_OK);
 }

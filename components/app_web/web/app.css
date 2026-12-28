@@ -309,6 +309,38 @@ dd { text-align: right; font-variant-numeric: tabular-nums; }
 }
 .tool-event { color: var(--text); font-family: var(--mono); font-size: 13px; }
 
+/* --- The I2C view --- */
+.tool-i2c .i2c-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px 20px;
+  overflow-y: auto;
+}
+.i2c-help { color: var(--muted); font-size: 13px; max-width: 60em; }
+.i2c-scan { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.i2c-note { color: var(--muted); font: 600 13px var(--mono); }
+.i2c-results { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: var(--gap); }
+.i2c-results button { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.i2c-comm {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--panel);
+}
+.i2c-comm-title { font: 600 15px var(--mono); }
+.i2c-fields { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; }
+.i2c-fields label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.i2c-fields input, .i2c-fields select { min-width: 90px; font-family: var(--mono); }
+.i2c-fields input[data-i2c-len] { width: 5.5em; }
+.i2c-out { min-height: 1.45em; font: 600 14px var(--mono); font-variant-numeric: tabular-nums; word-break: break-all; }
+.i2c-comm .tools { flex-wrap: wrap; }
+
 .panel-state { padding-top: 12px; }
 .panel-state .link { margin-left: 0; }
 

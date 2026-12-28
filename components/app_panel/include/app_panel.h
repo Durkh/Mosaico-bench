@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "app_i2c.h"
 #include "app_net.h"
 #include "app_panel_chrome.h"
 #include "app_pins.h"
@@ -17,17 +18,19 @@ extern "C" {
 
 /* Scene indices of the multi-scene bundle. The tool scenes append in Tasks
  * 7-10 in this order: uart, i2c, spi, adc, pwm, system; the system scene
- * stays last. The bundle is authored as ui/uart.json + ui/system.json in
- * that positional order. */
+ * stays last. The bundle is authored as ui/uart.json + ui/i2c.json +
+ * ui/system.json in that positional order. */
 typedef enum {
     APP_PANEL_SCENE_UART = 0,
-    APP_PANEL_SCENE_SYSTEM = 1,
-    APP_PANEL_SCENE_COUNT = 2,
+    APP_PANEL_SCENE_I2C = 1,
+    APP_PANEL_SCENE_SYSTEM = 2,
+    APP_PANEL_SCENE_COUNT = 3,
 } app_panel_scene_t;
 
 typedef struct {
     app_net_info_t net;
     app_uart_settings_t uart;   /* The settings in force, not the last ones requested. */
+    app_i2c_state_t i2c;        /* The I2C tool's state; the owner copies app_i2c_snapshot(). */
     uint64_t rx_bytes;
     uint32_t overruns;          /* Times data was lost; the hardware does not count bytes. */
     const char *pin;            /* Borrowed until the next status call. */
@@ -58,6 +61,15 @@ typedef struct {
     /* Stops a running tool from the system scene; ESP_ERR_INVALID_STATE when
      * the tool is not running, and UART always refuses. */
     esp_err_t (*stop_tool)(void *ctx, int tool);
+    /* The I2C tool scene. All run on the UI loop and must return promptly: the
+     * owner queues slow work or bounds the driver wait. The scan results and the
+     * transfer outcome arrive through status() and the return code. A read fills
+     * request->out with the bytes and request->out_len with how many. */
+    esp_err_t (*i2c_start)(void *ctx);
+    esp_err_t (*i2c_stop)(void *ctx);
+    esp_err_t (*i2c_scan_request)(void *ctx); /* Queues the scan; returns at once. */
+    esp_err_t (*i2c_set_rate)(void *ctx, uint32_t hz);
+    esp_err_t (*i2c_transfer)(void *ctx, app_i2c_transfer_t *request);
 } app_panel_ports_t;
 
 typedef struct app_panel *app_panel_handle_t;

@@ -10,7 +10,10 @@ import { createRailState, railRunning, railSelect } from "./rail.js";
 import { Sender } from "./sender.js";
 import { addTouchScrolling, TerminalFeed } from "./terminal.js";
 import { formatStamp, Timestamper } from "./timestamps.js";
-import { TOOL_IDS, confirmCommand, createToolState, handleServerMessage, toolCommand } from "./tools.js";
+import {
+  I2C_MAX_READ, I2C_RATES, I2C_SCAN_FIRST, I2C_SCAN_LAST, TOOL_IDS, confirmCommand, createToolState,
+  formatHexResult, handleServerMessage, i2cCommand, parseHexData, parseScalar, scanRows, toolCommand,
+} from "./tools.js";
 import { FitAddon } from "./vendor/addon-fit.js";
 import { Terminal } from "./vendor/xterm.js";
 
@@ -219,6 +222,7 @@ function receive(message) {
   } else if (message.t === "confirm") {
     renderConfirm();
   } else if (message.t === "tool_result") {
+    if (message.tool === "i2c") handleI2cResult(message);
     if (message.ok === false) notify(toolResultText(message));
     renderConfirm();
     renderTools();
@@ -232,6 +236,10 @@ function toolResultText(message) {
   const name = TOOL_NAMES[message.tool] ?? message.tool ?? "tool";
   if (message.error === "refused") return `The Mosaico refused the ${name} command.`;
   if (message.error === "bad_request") return `The Mosaico could not read the ${name} command.`;
+  /* A tool failure carries its esp_err code in hex, as the panel shows it. */
+  if (typeof message.code === "string" && message.code !== "") {
+    return `The ${name} command failed (0x${message.code}).`;
+  }
   return `The ${name} command failed.`;
 }
 
@@ -492,12 +500,13 @@ function buildRail() {
   }
 }
 
-/* The tool views other than UART ship as stubs: name, run state, start/stop and a
- * placeholder until their own tasks fill them (Tasks 7–10). */
+/* The tool views other than UART and I2C ship as stubs: name, run state,
+ * start/stop and a placeholder until their own tasks fill them (Tasks 8–10). */
 function buildStubViews() {
   const views = $("views");
   for (const id of TOOL_IDS) {
     if (id === "uart") continue; /* The UART view is the terminal, already in the page. */
+    if (id === "i2c") continue; /* The I2C view is real content, built by buildI2cView(). */
     const view = document.createElement("section");
     view.className = "tool-view tool-stub";
     view.id = `view-${id}`;
@@ -519,6 +528,225 @@ function buildStubViews() {
     views.append(view);
     view.querySelector("[data-run-button]").addEventListener("click", () => runTool(id));
   }
+}
+
+/* --- The I2C view: the scan, the comm panel and the rate selector --- */
+
+/* The view's own state the wire does not report back: the rate in force, the
+ * address the comm panel works on, and the bytes of the write in flight. */
+const i2cState = { rate: I2C_RATES[0], address: 0, pendingWrite: 0, scanning: false };
+
+const hexAddress = (address) => `0x${address.toString(16).toUpperCase().padStart(2, "0")}`;
+
+function buildI2cView() {
+  const view = document.createElement("section");
+  view.className = "tool-view tool-i2c";
+  view.id = "view-i2c";
+  view.dataset.tool = "i2c";
+  view.setAttribute("aria-label", "I2C tool");
+  view.innerHTML = `
+    <header>
+      <h2 class="tool-name">I2C</h2>
+      <p class="run-state" data-run="i2c" data-running="false">stopped</p>
+      <div class="tools">
+        <div class="segments" role="group" aria-label="Bus rate">
+          ${I2C_RATES.map((hz) => `<button type="button" data-i2c-rate="${hz}"
+            aria-pressed="${String(hz === i2cState.rate)}">${hz / 1000} kHz</button>`).join("")}
+        </div>
+        <button type="button" class="primary" data-run-button="i2c">Start</button>
+      </div>
+    </header>
+    <div class="i2c-body">
+      <p class="i2c-help">Scan probes ${hexAddress(I2C_SCAN_FIRST)}-${hexAddress(I2C_SCAN_LAST)} for
+      acknowledgements. A slot EEPROM may answer at 0x50-0x57; a board without pull-ups on
+      SDA/SCL may need external ones.</p>
+      <div class="i2c-scan">
+        <button type="button" data-i2c-scan>Scan</button>
+        <p class="i2c-note" data-i2c-note hidden></p>
+        <ul class="i2c-results" data-i2c-results aria-label="Scan results"></ul>
+      </div>
+      <section class="i2c-comm" data-i2c-comm hidden aria-label="Communication">
+        <h3 class="i2c-comm-title" data-i2c-title></h3>
+        <div class="i2c-fields">
+          <label>Address<input data-i2c-addr type="text" inputmode="text" autocomplete="off" spellcheck="false"></label>
+          <label>Register<input data-i2c-reg type="text" value="00" inputmode="text" autocomplete="off" spellcheck="false"></label>
+          <label>Width<select data-i2c-width>
+            <option value="8">8-bit</option>
+            <option value="16">16-bit</option>
+          </select></label>
+          <label>Data (hex)<input data-i2c-data type="text" placeholder="A1B2" inputmode="text" autocomplete="off" spellcheck="false"></label>
+          <label>Length<input data-i2c-len type="number" value="8" min="1" max="${I2C_MAX_READ}"></label>
+        </div>
+        <p class="i2c-out" data-i2c-out aria-live="polite"></p>
+        <div class="tools">
+          <button type="button" data-i2c-write>Write</button>
+          <button type="button" data-i2c-read>Read</button>
+          <button type="button" data-i2c-write_reg>Write reg</button>
+          <button type="button" data-i2c-read_reg>Read reg</button>
+          <button type="button" data-i2c-close>Close</button>
+        </div>
+      </section>
+      <p class="tool-event" data-event="i2c" hidden></p>
+    </div>`;
+  $("views").append(view);
+
+  view.querySelector("[data-run-button]").addEventListener("click", () => runTool("i2c"));
+  view.querySelector("[data-i2c-scan]").addEventListener("click", () => {
+    const note = view.querySelector("[data-i2c-note]");
+    const scanButton = view.querySelector("[data-i2c-scan]");
+    if (!sendI2c(i2cCommand("scan"))) return;
+    i2cState.scanning = true;
+    note.textContent = `Scanning 0x${hexAddress(I2C_SCAN_FIRST)}-0x${hexAddress(I2C_SCAN_LAST)}...`;
+    note.hidden = false;
+    scanButton.disabled = true;
+  });
+  for (const button of view.querySelectorAll("[data-i2c-rate]")) {
+    button.addEventListener("click", () => {
+      sendI2c(i2cCommand("set_rate", { hz: Number(button.dataset.i2cRate) }));
+    });
+  }
+  const transfers = { write: "write", read: "read", write_reg: "write_reg", read_reg: "read_reg" };
+  for (const [attribute, kind] of Object.entries(transfers)) {
+    view.querySelector(`[data-i2c-${attribute}]`).addEventListener("click", () => i2cTransfer(kind));
+  }
+  view.querySelector("[data-i2c-close]").addEventListener("click", () => {
+    view.querySelector("[data-i2c-comm]").hidden = true;
+    i2cState.address = 0;
+  });
+}
+
+/* Sends one I2C command; false when the page could not send it, so the caller
+ * can leave its pending state (the disabled scan button) alone. */
+function sendI2c(message) {
+  if (connection.proto < 2) {
+    notify("The Mosaico speaks protocol 1, which has no tool channels");
+    return false;
+  }
+  if (!connection.command(message)) {
+    notify(NOT_CONNECTED);
+    return false;
+  }
+  return true;
+}
+
+/* The one answer a command gets: the scan fills the list, the rate marks the
+ * selector, and a read or write shows its outcome in the comm panel's OUT line.
+ * Failures arrive here too but receive() has already notified with the code. */
+function handleI2cResult(message) {
+  const { cmd } = message;
+  if (cmd === "scan") {
+    endI2cScan();
+    if (message.ok === false) {
+      /* The notice carries the code; drop the stale "Scanning..." note. */
+      document.querySelector("#view-i2c [data-i2c-note]").hidden = true;
+      return;
+    }
+    renderI2cScan(message.data);
+    return;
+  }
+  if (message.ok === false) return;
+  if (cmd === "set_rate") {
+    const hz = typeof message.data?.hz === "number" ? message.data.hz : null;
+    if (hz !== null) {
+      i2cState.rate = hz;
+      renderI2cRates();
+    }
+  } else if (cmd === "read" || cmd === "read_reg") {
+    showI2cOut(formatHexResult(message.data?.data));
+  } else if (cmd === "write" || cmd === "write_reg") {
+    showI2cOut(`wrote ${i2cState.pendingWrite}`);
+    i2cState.pendingWrite = 0;
+  }
+}
+
+/* The scan is over however it went: the button works again and the flag clears. */
+function endI2cScan() {
+  i2cState.scanning = false;
+  document.querySelector("#view-i2c [data-i2c-scan]").disabled = false;
+}
+
+function renderI2cScan(data) {
+  const { rows, nhits, truncated } = scanRows(data);
+  const list = document.querySelector("#view-i2c [data-i2c-results]");
+  list.replaceChildren();
+  for (const row of rows) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = row.eeprom ? `${hexAddress(row.address)} EEPROM?` : hexAddress(row.address);
+    button.addEventListener("click", () => pickI2cAddress(row.address));
+    item.append(button);
+    list.append(item);
+  }
+  const note = document.querySelector("#view-i2c [data-i2c-note]");
+  note.textContent = truncated ? `${nhits} devices, showing ${rows.length}`
+    : nhits === 0 ? "No devices found"
+    : `${nhits} device${nhits === 1 ? "" : "s"} found`;
+  note.hidden = false;
+}
+
+function renderI2cRates() {
+  for (const button of document.querySelectorAll("#view-i2c [data-i2c-rate]")) {
+    button.setAttribute("aria-pressed", String(Number(button.dataset.i2cRate) === i2cState.rate));
+  }
+}
+
+/* Tapping a scan result opens the comm panel on that address. */
+function pickI2cAddress(address) {
+  i2cState.address = address;
+  const view = $("view-i2c");
+  view.querySelector("[data-i2c-addr]").value = hexAddress(address);
+  view.querySelector("[data-i2c-title]").textContent = `Address ${hexAddress(address)}`;
+  view.querySelector("[data-i2c-out]").textContent = "";
+  view.querySelector("[data-i2c-comm]").hidden = false;
+}
+
+/* One comm action: read the fields, shape the command, send it. The fields are
+ * hex the way the device's keypad reads them; the length is a byte count. */
+function i2cTransfer(kind) {
+  const view = $("view-i2c");
+  const addr = parseScalar(view.querySelector("[data-i2c-addr]").value);
+  if (addr === null || addr < I2C_SCAN_FIRST || addr > I2C_SCAN_LAST) {
+    notify(`Address: hex ${hexAddress(I2C_SCAN_FIRST)}-${hexAddress(I2C_SCAN_LAST)}, the scan range`);
+    return;
+  }
+  i2cState.address = addr;
+  const args = { addr };
+  if (kind === "write_reg" || kind === "read_reg") {
+    const reg = parseScalar(view.querySelector("[data-i2c-reg]").value);
+    if (reg === null || reg < 0 || reg > 0xff) {
+      notify("Register: one hex byte (00-FF)");
+      return;
+    }
+    args.reg = reg;
+    args.width = Number(view.querySelector("[data-i2c-width]").value);
+  }
+  if (kind === "read" || kind === "read_reg") {
+    const len = parseInt(view.querySelector("[data-i2c-len]").value, 10);
+    if (!Number.isInteger(len) || len < 1 || len > I2C_MAX_READ) {
+      notify(`Length: 1-${I2C_MAX_READ} bytes`);
+      return;
+    }
+    args.len = len;
+  } else {
+    const data = parseHexData(view.querySelector("[data-i2c-data]").value);
+    if (data === null || data.length === 0) {
+      notify("Data: whole hex bytes, e.g. A1B2");
+      return;
+    }
+    args.data = data;
+    i2cState.pendingWrite = data.length / 2;
+  }
+  const message = i2cCommand(kind, args);
+  if (message === null) {
+    notify("The Mosaico could not read the I2C command.");
+    return;
+  }
+  sendI2c(message);
+}
+
+function showI2cOut(text) {
+  document.querySelector("#view-i2c [data-i2c-out]").textContent = text;
 }
 
 function selectTool(id) {
@@ -796,6 +1024,7 @@ window.addEventListener("hashchange", () => location.hash.startsWith("#pin=") &&
 buildRail();
 renderRail();
 buildStubViews();
+buildI2cView();
 renderViews();
 renderTools();
 panels.showCaptures(toolState.captures);

@@ -87,6 +87,27 @@ const COMMANDS = {
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
+/* One scalar argument the way the server reads it: a number, or a string of
+ * hex digits with an optional "0x" prefix. null for anything else. */
+function scalar(value) {
+  if (typeof value === "number" && Number.isSafeInteger(value)) return value;
+  if (typeof value === "string" && /^(0[xX])?[0-9a-fA-F]+$/.test(value.trim())) {
+    return parseInt(value.trim(), 16);
+  }
+  return null;
+}
+
+/* A {"data":"a1b2"} argument as the bytes it holds, or null when it is not
+ * whole bytes of hex. An empty string is valid hex and gives no bytes. */
+function hexBytes(value) {
+  if (typeof value !== "string") return null;
+  let body = value.trim();
+  if (/^0[xX]/.test(body)) body = body.slice(2);
+  if (body === "") return [];
+  if (!/^[0-9a-fA-F]+$/.test(body) || body.length % 2 !== 0) return null;
+  return [...body.matchAll(/../g)].map(([pair]) => parseInt(pair, 16));
+}
+
 export class MockDevice {
   received = [];          /* Every chunk accepted for the UART. */
   replies = [];           /* Scripted outcomes for the next chunks: "busy", "uart" or "none". */
@@ -107,6 +128,8 @@ export class MockDevice {
   #downloading = false;
   #pins = new Map();      /* tool -> {running, pins, degraded}; the arbiter's grants. */
   #pendings = new Map();  /* tool -> {viewer, id} of a start that waits for a confirm. */
+  #i2c = { rate: 100_000 };  /* The scripted bus: the rate in force. */
+  #i2cFile = new Map();   /* "addr:reg" -> the bytes the comm panel wrote there. */
 
   constructor() {
     this.#server = http.createServer((request, response) => {
@@ -233,6 +256,9 @@ export class MockDevice {
       degraded: false,
     }]));
     this.#pendings = new Map();
+    /* The scripted bus starts over too: the default rate and an empty register file. */
+    this.#i2c = { rate: 100_000 };
+    this.#i2cFile = new Map();
     this.stats = { rx: 0, tx: 0, overruns: 0, line_errors: 0, dropped: 0 };
     this.#startedAt = performance.now();
     if (!bootLog) return;
@@ -469,7 +495,16 @@ export class MockDevice {
   #toolCommand(viewer, message) {
     const { tool, cmd } = message;
     const state = this.#pins.get(tool);
-    if (state === undefined || (cmd !== "start" && cmd !== "stop")) {
+    if (state === undefined) {
+      viewer.replies.push({ t: "tool_result", tool, cmd, ok: false, error: "bad_request" });
+      return;
+    }
+    /* The I2C channel carries the scripted device's ops beyond start/stop. */
+    if (tool === "i2c" && cmd !== "start" && cmd !== "stop") {
+      this.#i2cOp(viewer, message);
+      return;
+    }
+    if (cmd !== "start" && cmd !== "stop") {
       viewer.replies.push({ t: "tool_result", tool, cmd, ok: false, error: "bad_request" });
       return;
     }
@@ -499,6 +534,79 @@ export class MockDevice {
     state.running = true;
     this.#grant(tool);
     viewer.replies.push({ t: "tool_result", tool, cmd, ok: true, data: null });
+  }
+
+  /* The scripted I2C device: the scan always finds the two demo targets, and
+   * the register file echoes back what the comm panel wrote, so a round-trip
+   * read returns the same bytes. With the bus down the driver answers
+   * ESP_ERR_INVALID_STATE, whose hex code the page shows. */
+  #i2cOp(viewer, message) {
+    const { cmd, args = {} } = message;
+    const result = (ok, data) => viewer.replies.push({ t: "tool_result", tool: "i2c", cmd, ok, data });
+    const fail = (error, code) => viewer.replies.push({ t: "tool_result", tool: "i2c", cmd, ok: false, error, code });
+    const bad = () => fail("bad_request");
+    if (!this.#pins.get("i2c").running) {
+      fail("tool", "103"); /* ESP_ERR_INVALID_STATE: the bus is down. */
+      return;
+    }
+    switch (cmd) {
+      case "scan":
+        result(true, { nhits: 2, hits: ["0x50", "0x68"], truncated: false });
+        return;
+      case "set_rate": {
+        const hz = scalar(args.hz);
+        if (hz === null || hz <= 0) return bad();
+        this.#i2c.rate = hz;
+        result(true, { hz });
+        return;
+      }
+      case "write": {
+        const addr = scalar(args.addr);
+        const data = hexBytes(args.data);
+        if (addr === null || data === null) return bad();
+        this.#i2cFile.set(`${addr}:0`, data);
+        result(true, null);
+        return;
+      }
+      case "read": {
+        const addr = scalar(args.addr);
+        const len = scalar(args.len);
+        if (addr === null || len === null || len < 1 || len > 250) return bad();
+        result(true, { data: this.#i2cRead(addr, 0, len) });
+        return;
+      }
+      case "write_reg": {
+        const addr = scalar(args.addr);
+        const reg = scalar(args.reg);
+        const width = scalar(args.width) ?? 8;
+        const data = hexBytes(args.data);
+        if (addr === null || reg === null || (width !== 8 && width !== 16) || data === null) return bad();
+        this.#i2cFile.set(`${addr}:${reg}`, data);
+        result(true, null);
+        return;
+      }
+      case "read_reg": {
+        const addr = scalar(args.addr);
+        const reg = scalar(args.reg);
+        const width = scalar(args.width) ?? 8;
+        const len = scalar(args.len);
+        if (addr === null || reg === null || (width !== 8 && width !== 16) || len === null || len < 1 || len > 250) return bad();
+        result(true, { data: this.#i2cRead(addr, reg, len) });
+        return;
+      }
+      default:
+        return bad();
+    }
+  }
+
+  /* The bytes stored for one address and register, as the server's {"data":...}
+   * hex string: what was written, padded with zeros up to len when the file is
+   * shorter, exactly as the host simulator's echo buffer does. */
+  #i2cRead(addr, reg, len) {
+    const stored = this.#i2cFile.get(`${addr}:${reg}`) ?? [];
+    let data = "";
+    for (let i = 0; i < len; i++) data += (stored[i] ?? 0).toString(16).padStart(2, "0");
+    return data;
   }
 
   #confirmStart(viewer, message) {

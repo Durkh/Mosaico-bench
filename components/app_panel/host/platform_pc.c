@@ -9,6 +9,7 @@
 
 #include "app_panel.h"
 #include "app_pins.h"
+#include "app_record_tools.h"
 #include "gsp_sim_bridge.h"
 #include "qrcodegen.h"
 
@@ -63,6 +64,15 @@ static struct {
     bool flood, busy, net_pinned, net_known, net_chosen;
     app_net_state_t net;
     app_uart_settings_t uart;
+    /* The scripted I2C device: a scan finds 0x50 and 0x68, and a read answers
+     * with what the last write left behind, so the comm panel round-trips. */
+    struct {
+        bool running, scan_pending, scan_done;
+        uint64_t scan_done_ms;
+        uint32_t rate_hz;
+        uint8_t echo[16];
+        size_t echo_len;
+    } i2c;
     uint8_t chunk[UART_CHUNK + 1];
     uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_MAX_VERSION)];
     uint8_t qr_work[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_MAX_VERSION)];
@@ -85,6 +95,26 @@ static void report(const char *text)
 {
     app_record_append(device.record, APP_RECORD_SRC_SYSTEM, APP_RECORD_KIND_EVENT,
                       (int64_t)gsp_sim_bridge_time_ms() * 1000, text, strlen(text));
+}
+
+/* One I2C chunk in the pinned record format: the 8-byte op header, then the
+ * payload, as the device's driver records it. */
+static void sim_record_op(uint8_t op, uint16_t addr, uint16_t result,
+                          const uint8_t *payload, size_t payload_len)
+{
+    uint8_t chunk[8 + 17];
+    if (payload_len > sizeof(chunk) - 8) {
+        payload_len = sizeof(chunk) - 8;
+    }
+    const app_tool_op_t header = {
+        .op = op, .addr = addr, .len = (uint16_t)payload_len, .result = result
+    };
+    app_tool_op_encode(&header, chunk);
+    if (payload_len != 0) {
+        memcpy(chunk + 8, payload, payload_len);
+    }
+    app_record_append(device.record, APP_RECORD_SRC_I2C, APP_RECORD_KIND_IN,
+                      (int64_t)gsp_sim_bridge_time_ms() * 1000, chunk, 8 + payload_len);
 }
 
 /* Lines that start with their own position, so that a screenshot shows how far
@@ -140,6 +170,15 @@ static void produce(esp_gsp_handle_t ui, void *ctx)
             receive(text, strlen(text));
         }
     }
+    /* The queued scan lands after a moment, so the panel's lamp and line are
+     * seen working; the hits are the scripted 0x50 and 0x68. */
+    if (device.i2c.scan_pending && elapsed_ms >= device.i2c.scan_done_ms) {
+        device.i2c.scan_pending = false;
+        device.i2c.scan_done = true;
+        const uint8_t payload[3] = { 2, 0x50, 0x68 }; /* A count byte, then addresses. */
+        sim_record_op(APP_I2C_OP_SCAN, 0, 0, payload, sizeof(payload));
+        fprintf(stderr, "panel_backend: i2c scan found 0x50, 0x68\n");
+    }
     if (device.sim_button != APP_CHROME_NONE && elapsed_ms >= device.next_button_ms) {
         device.next_button_ms = elapsed_ms + BUTTON_SCRIPT_MS;
         /* The same post path the device's button task uses; the panel applies it on
@@ -166,6 +205,12 @@ static void port_status(void *ctx, app_panel_status_t *out)
     snprintf(out->net.ip, sizeof(out->net.ip), "%s",
              own ? "192.168.4.1" : device.net == APP_NET_JOINED ? "192.168.178.123" : "");
     out->uart = device.uart;
+    out->i2c.running = device.i2c.running;
+    out->i2c.rate_hz = device.i2c.rate_hz;
+    out->i2c.scanning = device.i2c.scan_pending;
+    out->i2c.nhits = device.i2c.scan_done ? 2 : 0;
+    out->i2c.hits[0].addr = 0x50;
+    out->i2c.hits[1].addr = 0x68;
     out->rx_bytes = device.rx_bytes;
     out->overruns = device.overruns;
     out->pin = "000042";
@@ -258,7 +303,96 @@ static esp_err_t port_stop_tool(void *ctx, int tool)
         return ESP_ERR_INVALID_ARG;
     }
     fprintf(stderr, "panel_backend: stop tool %s\n", app_pins_tool_name((app_pin_tool_t)tool));
+    if (tool == APP_PIN_TOOL_I2C) {
+        /* As on the device, the fake bus and its grant go down together. */
+        device.i2c.running = false;
+        device.i2c.scan_pending = false;
+    }
     return app_pins_stop((app_pin_tool_t)tool);
+}
+
+/* The scripted I2C device. The sim has no bus to drive, so the ports fake one:
+ * a scan finds 0x50 and 0x68, and a read answers with what the last write left
+ * behind, so the comm panel round-trips in the simulator. The pin grant itself
+ * belongs to the arbiter, scripted through BENCH_SIM_TOOLS as for every tool. */
+static esp_err_t port_i2c_start(void *ctx)
+{
+    (void)ctx;
+    fprintf(stderr, "panel_backend: i2c start\n");
+    device.i2c.running = true;
+    return ESP_OK;
+}
+
+static esp_err_t port_i2c_stop(void *ctx)
+{
+    (void)ctx;
+    fprintf(stderr, "panel_backend: i2c stop\n");
+    device.i2c.running = false;
+    device.i2c.scan_pending = false;
+    return ESP_OK;
+}
+
+static esp_err_t port_i2c_scan_request(void *ctx)
+{
+    (void)ctx;
+    if (!device.i2c.running || device.i2c.scan_pending) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    fprintf(stderr, "panel_backend: i2c scan queued\n");
+    device.i2c.scan_pending = true;
+    device.i2c.scan_done_ms = gsp_sim_bridge_time_ms() + 1500;
+    return ESP_OK;
+}
+
+static esp_err_t port_i2c_set_rate(void *ctx, uint32_t hz)
+{
+    (void)ctx;
+    device.i2c.rate_hz = hz;
+    fprintf(stderr, "panel_backend: i2c rate %" PRIu32 " Hz\n", hz);
+    return ESP_OK;
+}
+
+static esp_err_t port_i2c_transfer(void *ctx, app_i2c_transfer_t *request)
+{
+    (void)ctx;
+    if (!device.i2c.running) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const bool writes = request->op == APP_I2C_OP_WRITE || request->op == APP_I2C_OP_WRITE_REG;
+    char line[96];
+    size_t used = (size_t)snprintf(line, sizeof(line), "panel_backend: i2c %s 0x%02X len %u:",
+                                   writes
+                                       ? (request->op == APP_I2C_OP_WRITE ? "write" : "write-reg")
+                                       : (request->op == APP_I2C_OP_READ ? "read" : "read-reg"),
+                                   request->addr, request->len);
+    uint8_t payload[17]; /* A register byte, then the data the wire saw. */
+    size_t payload_len = 0;
+    if (writes) {
+        const size_t n = request->len < sizeof(device.i2c.echo)
+                             ? request->len
+                             : sizeof(device.i2c.echo);
+        memcpy(device.i2c.echo, request->data, n);
+        device.i2c.echo_len = n;
+        if (request->op == APP_I2C_OP_WRITE_REG) {
+            payload[payload_len++] = request->reg;
+        }
+        for (size_t i = 0; i < n; i++) {
+            payload[payload_len++] = device.i2c.echo[i];
+            used += (size_t)snprintf(line + used, sizeof(line) - used, " %02X", device.i2c.echo[i]);
+        }
+    } else {
+        const size_t n = request->len < request->out_cap ? request->len : request->out_cap;
+        memset(request->out, 0, n);
+        memcpy(request->out, device.i2c.echo, n < device.i2c.echo_len ? n : device.i2c.echo_len);
+        request->out_len = n;
+        for (size_t i = 0; i < n; i++) {
+            payload[payload_len++] = request->out[i];
+            used += (size_t)snprintf(line + used, sizeof(line) - used, " %02X", request->out[i]);
+        }
+    }
+    fprintf(stderr, "%s\n", line);
+    sim_record_op(request->op, request->addr, 0, payload, payload_len);
+    return ESP_OK;
 }
 
 static esp_err_t port_qr(void *ctx, const char *text, uint8_t *modules, size_t cap, int *size)
@@ -412,6 +546,7 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
     app_pins_create(NULL, NULL); /* The arbiter state is valid from static init. */
     read_options();
     device.uart = APP_UART_SETTINGS_DEFAULT;
+    device.i2c.rate_hz = APP_I2C_RATE_DEFAULT_HZ; /* The driver's rate at start. */
     device.started_ms = device.net_since_ms = gsp_sim_bridge_time_ms();
     device.next_button_ms = BUTTON_SCRIPT_MS; /* The first scripted press waits 1 s. */
     const esp_err_t err = create_record();
@@ -430,6 +565,11 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
         .scene_goto = port_scene_goto,
         .scene_changed = port_scene_changed,
         .stop_tool = port_stop_tool,
+        .i2c_start = port_i2c_start,
+        .i2c_stop = port_i2c_stop,
+        .i2c_scan_request = port_i2c_scan_request,
+        .i2c_set_rate = port_i2c_set_rate,
+        .i2c_transfer = port_i2c_transfer,
     };
     const esp_gsp_err_t panel_err = app_panel_create(ui, &ports, &device.panel);
     if (panel_err != ESP_GSP_OK) {

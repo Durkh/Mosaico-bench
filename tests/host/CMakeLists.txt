@@ -32,6 +32,9 @@ add_component_test(auth app_auth app_auth.c)
 add_component_test(net_policy app_net app_net_policy.c)
 add_component_test(net_qr app_net app_net_qr.c)
 add_component_test(pins app_pins app_pins.c)
+add_component_test(i2c_logic app_i2c app_i2c_logic.c)
+target_include_directories(test_i2c_logic PRIVATE "${COMPONENTS_DIR}/app_record/include")
+target_sources(test_i2c_logic PRIVATE "${COMPONENTS_DIR}/app_record/app_record_tools.c")
 
 # The web protocol also uses two sibling components' public headers and cJSON,
 # which the firmware's component manager downloads.
@@ -108,14 +111,17 @@ endif()
 set(PANEL_UI "${COMPONENTS_DIR}/app_panel/ui")
 set(PANEL_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/panel_ui")
 file(GLOB PANEL_ASSETS CONFIGURE_DEPENDS "${PANEL_UI}/*.png" "${PANEL_UI}/fonts/*.ttf")
-# Scene ids are assigned by position, so uart.json must stay first (scene 0) and
-# system.json second (scene 1), matching app_panel.h's app_panel_scene_t.
+# Scene ids are assigned by position, so uart.json must stay first (scene 0),
+# i2c.json second (scene 1) and system.json last (scene 2), matching
+# app_panel.h's app_panel_scene_t.
 add_custom_command(OUTPUT "${PANEL_GENERATED}/bundle_gsp.h"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${PANEL_GENERATED}"
-    COMMAND "${gspc}" pack "${PANEL_UI}/uart.json" "${PANEL_UI}/system.json" --deployable
+    COMMAND "${gspc}" pack "${PANEL_UI}/uart.json" "${PANEL_UI}/i2c.json"
+        "${PANEL_UI}/system.json" --deployable
         --gen-dir "${PANEL_GENERATED}" --api-header "${PANEL_GENERATED}/bundle_gsp.h"
         -o "${PANEL_GENERATED}/app.gspb"
-    DEPENDS "${PANEL_UI}/uart.json" "${PANEL_UI}/system.json" ${PANEL_ASSETS} "${gspc}"
+    DEPENDS "${PANEL_UI}/uart.json" "${PANEL_UI}/i2c.json" "${PANEL_UI}/system.json"
+        ${PANEL_ASSETS} "${gspc}"
     VERBATIM)
 
 add_component_test(panel_qr app_panel app_panel_qr.c)
@@ -125,6 +131,7 @@ add_component_test(panel app_panel app_panel.c app_panel_chrome.c app_panel_qr.c
 target_sources(test_panel PRIVATE "${PANEL_GENERATED}/bundle_gsp.h")
 target_include_directories(test_panel PRIVATE
     "${COMPONENTS_DIR}/app_net/include"
+    "${COMPONENTS_DIR}/app_i2c/include"
     "${COMPONENTS_DIR}/app_record/include"
     "${COMPONENTS_DIR}/app_text/include"
     "${COMPONENTS_DIR}/app_uart/include"
@@ -139,6 +146,7 @@ add_component_test(panel_chrome app_panel app_panel.c app_panel_chrome.c app_pan
 target_sources(test_panel_chrome PRIVATE "${PANEL_GENERATED}/bundle_gsp.h")
 target_include_directories(test_panel_chrome PRIVATE
     "${COMPONENTS_DIR}/app_net/include"
+    "${COMPONENTS_DIR}/app_i2c/include"
     "${COMPONENTS_DIR}/app_record/include"
     "${COMPONENTS_DIR}/app_text/include"
     "${COMPONENTS_DIR}/app_uart/include"

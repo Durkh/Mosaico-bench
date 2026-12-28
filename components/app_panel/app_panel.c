@@ -42,6 +42,13 @@
 #define RUN_SLOTS  4  /* Running-tool rows; UART always runs and is never listed. */
 #define CELLS_COUNT 40 /* Wiring-table cells: H1 P1..P20 then H2 P1..P20. */
 
+#define I2C_HIT_ROWS   8  /* Scan-result rows the scene shows; the snapshot keeps 16. */
+#define I2C_REG_DIGITS 2  /* The register field takes two hex digits. */
+#define I2C_DATA_MAX   16 /* Bytes the comm sheet's data field holds. */
+#define I2C_LEN_MAX    16 /* Bytes the Read ops ask for at most. */
+#define I2C_OUT_SHOW   12 /* Bytes the OUT label shows in full; past that, "...". */
+#define I2C_OUT_SIZE   48 /* Room for I2C_OUT_SHOW bytes, their spaces and " ...". */
+
 #define NO_BIND       0xFFFFu    /* A slot the current scene does not have. */
 #define COLOR_UNKNOWN 0xFFFFFFFFu /* A cell color not sent yet. */
 
@@ -78,6 +85,15 @@ typedef enum {
     TEXT_STEP,
     TEXT_QR_NOTE,
     TEXT_SUITE_INFO,
+    TEXT_I2C_HIT_FIRST, /* The eight scan-result rows: TEXT_I2C_HIT_FIRST + 0..7. */
+    TEXT_I2C_NOTE = TEXT_I2C_HIT_FIRST + I2C_HIT_ROWS,
+    TEXT_I2C_ALERT,
+    TEXT_I2C_COMM_TITLE,
+    TEXT_I2C_REG,
+    TEXT_I2C_WIDTH,
+    TEXT_I2C_DATA,
+    TEXT_I2C_OUT,
+    TEXT_I2C_LEN,
     TEXT_RUN_FIRST,
     TEXT_COUNT = TEXT_RUN_FIRST + RUN_SLOTS
 } text_id_t;
@@ -99,6 +115,14 @@ typedef enum {
     MARK_NET_USE_OWN,
     MARK_NET_STEP,
     MARK_QR_BOX,
+    /* The I2C scene's marks; they stay before the run/stop slots, whose indices
+     * are formulas from MARK_RUN_STOP_FIRST. */
+    MARK_I2C_SETTINGS_SHEET,
+    MARK_I2C_COMM_SHEET,
+    MARK_I2C_RUNMK,
+    MARK_I2C_SCAN_LAMP,
+    MARK_I2C_ON_RATE_100K,
+    MARK_I2C_ON_RATE_400K,
     MARK_RUN_STOP_FIRST,
     /* After the run/stop slots, whose indices are MARK_RUN_STOP_FIRST + 0..RUN_SLOTS-1. */
     MARK_STRIP = MARK_RUN_STOP_FIRST + RUN_SLOTS,    /* Hidden in APP_CHROME_KEYS. */
@@ -166,6 +190,9 @@ enum {
     SETTING_STOP_BITS = 1 << 3,
 };
 
+/* The comm sheet's keypad edits the focused field. */
+enum { I2C_FOCUS_REG = 0, I2C_FOCUS_DATA = 1, I2C_FOCUS_NONE = 2 };
+
 /* The post-button ring's capacity: a power of two, and more than a hand can press
  * between two UI ticks, so a full ring means the UI loop has stalled, not that the
  * button was pressed too fast. */
@@ -206,6 +233,19 @@ struct app_panel {
     atomic_int qr_state;            /* qr_state_t; completion may come from another task. */
     uint8_t modules[APP_PANEL_QR_MAX_MODULES * APP_PANEL_QR_MAX_MODULES];
 
+    /* The I2C scene: the comm sheet's editing state and the scan's outcome. */
+    alert_t i2c_alert;
+    uint8_t i2c_addr;                   /* The tapped target; 0 until one is chosen. */
+    uint8_t i2c_focus;                  /* I2C_FOCUS_*: which field the keypad edits. */
+    uint8_t i2c_width;                  /* 8 or 16, the register width. */
+    uint8_t i2c_len;                    /* Bytes the Read ops ask for, 1..I2C_LEN_MAX. */
+    char i2c_reg[I2C_REG_DIGITS + 1];   /* The register field's hex digits. */
+    char i2c_data[I2C_DATA_MAX * 2 + 1]; /* The data field's hex digits. */
+    char i2c_out[I2C_OUT_SIZE];         /* The last transfer's result, as shown. */
+    char i2c_scan_note[TEXT_SIZE];      /* The latest scan's outcome line. */
+    char i2c_alert_text[TEXT_SIZE];     /* The transfer alert's text; alerts keep pointers. */
+    bool i2c_scan_pending;              /* A scan was queued; its outcome is not in yet. */
+
     app_chrome_state_t chrome;      /* The AI button's chrome state; the UI loop owns it. */
     /* Button events posted from the button task and drained by the UI loop's tick:
      * one producer, one consumer; a slot holds event + 1, zero means empty. */
@@ -243,9 +283,18 @@ static void want_text(struct app_panel *panel, text_id_t id, const char *text)
  * scene-local, so the tables switch with the scene; a slot the scene lacks is left alone. */
 static void sync_ui(struct app_panel *panel)
 {
-    const bool uart = panel->scene == APP_PANEL_SCENE_UART;
-    const uint16_t *text_binds = uart ? UART_TEXT_BINDS : SYSTEM_TEXT_BINDS;
-    const uint16_t *mark_binds = uart ? UART_MARK_BINDS : SYSTEM_MARK_BINDS;
+    const uint16_t *text_binds;
+    const uint16_t *mark_binds;
+    if (panel->scene == APP_PANEL_SCENE_UART) {
+        text_binds = UART_TEXT_BINDS;
+        mark_binds = UART_MARK_BINDS;
+    } else if (panel->scene == APP_PANEL_SCENE_I2C) {
+        text_binds = I2C_TEXT_BINDS;
+        mark_binds = I2C_MARK_BINDS;
+    } else {
+        text_binds = SYSTEM_TEXT_BINDS;
+        mark_binds = SYSTEM_MARK_BINDS;
+    }
     for (size_t i = 0; i < TEXT_COUNT; i++) {
         text_slot_t *slot = &panel->texts[i];
         const uint16_t bind = text_binds[i];
@@ -551,11 +600,18 @@ static int gpio_fallback_tool(int16_t gpio)
     }
 }
 
-/* The scene a tool owns. Only UART and SYSTEM exist; tool scenes arrive in Tasks 7-10, so
- * every other tool has no scene and a tap on its pin does nothing. */
+/* The scene a tool owns. UART and I2C have scenes; SPI, ADC and PWM arrive in
+ * Tasks 8-10, so a tap on their pins does nothing for now. */
 static int tool_scene(app_pin_tool_t tool)
 {
-    return tool == APP_PIN_TOOL_UART ? APP_PANEL_SCENE_UART : -1;
+    switch (tool) {
+    case APP_PIN_TOOL_UART:
+        return APP_PANEL_SCENE_UART;
+    case APP_PIN_TOOL_I2C:
+        return APP_PANEL_SCENE_I2C;
+    default:
+        return -1;
+    }
 }
 
 /* ---- Connection ---- */
@@ -666,6 +722,121 @@ static void want_net(struct app_panel *panel)
     }
     wipe(&panel->status.net, sizeof(panel->status.net));
     panel->status.pin = NULL;
+}
+
+/* ---- I2C scene ---- */
+
+/* One hex digit's value, or -1. The keypad only sends 0-9A-F, but a field keeps
+ * whatever was typed into it. */
+static int hex_val(char c)
+{
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+/* The hex digits in `hex`, as bytes; stops at the first odd or invalid digit. */
+static void i2c_parse_hex(const char *hex, uint8_t *out, size_t cap, size_t *n)
+{
+    size_t count = 0;
+    const size_t len = strlen(hex);
+    for (size_t i = 0; i + 1 < len && count < cap; i += 2) {
+        const int hi = hex_val(hex[i]);
+        const int lo = hex_val(hex[i + 1]);
+        if (hi < 0 || lo < 0) {
+            break;
+        }
+        out[count++] = (uint8_t)((hi << 4) | lo);
+    }
+    *n = count;
+}
+
+/* `len` bytes as hex, space separated; past I2C_OUT_SHOW bytes it ends in "...". */
+static void i2c_render_hex(const uint8_t *bytes, size_t len, char *out, size_t cap)
+{
+    const size_t show = len > I2C_OUT_SHOW ? I2C_OUT_SHOW : len;
+    size_t used = 0;
+    for (size_t i = 0; i < show && used + 3 < cap; i++) {
+        used += (size_t)snprintf(out + used, cap - used, "%s%02X", i > 0 ? " " : "", bytes[i]);
+    }
+    if (len > show) {
+        snprintf(out + used, cap - used, " ...");
+    }
+}
+
+/* The scan the panel queued has run: the snapshot holds its hits now. */
+static void i2c_scan_done(struct app_panel *panel)
+{
+    if (panel->status.i2c.last_result != 0) {
+        raise_alert(&panel->i2c_alert, "Scan failed");
+        panel->i2c_scan_note[0] = '\0';
+        return;
+    }
+    const size_t found = panel->status.i2c.nhits;
+    if (found == 0) {
+        snprintf(panel->i2c_scan_note, sizeof(panel->i2c_scan_note), "No devices found");
+    } else if (found <= I2C_HIT_ROWS) {
+        snprintf(panel->i2c_scan_note, sizeof(panel->i2c_scan_note),
+                 "%" PRIu64 " device%s found", (uint64_t)found, found == 1 ? "" : "s");
+    } else {
+        snprintf(panel->i2c_scan_note, sizeof(panel->i2c_scan_note),
+                 "%" PRIu64 " devices, %u shown", (uint64_t)found, (unsigned)I2C_HIT_ROWS);
+    }
+}
+
+/* The comm sheet's fields, from the editing state. */
+static void want_i2c_comm(struct app_panel *panel)
+{
+    char text[16];
+    if (panel->i2c_addr != 0) {
+        snprintf(text, sizeof(text), "0x%02X", panel->i2c_addr);
+    } else {
+        text[0] = '\0';
+    }
+    want_text(panel, TEXT_I2C_COMM_TITLE, text);
+    want_text(panel, TEXT_I2C_REG, panel->i2c_reg);
+    want_text(panel, TEXT_I2C_WIDTH, panel->i2c_width == 16 ? "16" : "8");
+    want_text(panel, TEXT_I2C_DATA, panel->i2c_data);
+    want_text(panel, TEXT_I2C_OUT, panel->i2c_out);
+    snprintf(text, sizeof(text), "%u", panel->i2c_len);
+    want_text(panel, TEXT_I2C_LEN, text);
+}
+
+/* The I2C scene: the scan results, the status line and the comm sheet. The run
+ * marker and the scan lamp follow the snapshot; the sheets open on their taps. */
+static void want_i2c(struct app_panel *panel)
+{
+    const app_i2c_state_t *i2c = &panel->status.i2c;
+    const size_t shown = i2c->nhits < I2C_HIT_ROWS ? i2c->nhits : I2C_HIT_ROWS;
+    for (size_t row = 0; row < I2C_HIT_ROWS; row++) {
+        char text[TEXT_SIZE];
+        if (row < shown) {
+            const uint8_t addr = i2c->hits[row].addr;
+            if (addr >= 0x50 && addr <= 0x57) { /* A slot EEPROM may sit here. */
+                snprintf(text, sizeof(text), "0x%02X EEPROM?", addr);
+            } else {
+                snprintf(text, sizeof(text), "0x%02X", addr);
+            }
+        } else {
+            text[0] = '\0';
+        }
+        want_text(panel, TEXT_I2C_HIT_FIRST + row, text);
+    }
+    const bool scanning = i2c->scanning || panel->i2c_scan_pending;
+    want_note(panel, TEXT_I2C_NOTE, TEXT_I2C_ALERT, &panel->i2c_alert,
+              scanning ? "Scanning 0x03-0x77..." : panel->i2c_scan_note);
+    panel->wanted[MARK_I2C_RUNMK] = i2c->running;
+    panel->wanted[MARK_I2C_SCAN_LAMP] = scanning;
+    panel->wanted[MARK_I2C_ON_RATE_100K] = i2c->rate_hz == APP_I2C_RATE_DEFAULT_HZ;
+    panel->wanted[MARK_I2C_ON_RATE_400K] = i2c->rate_hz == APP_I2C_RATE_MAX_HZ;
+    want_i2c_comm(panel);
 }
 
 static void qr_completed(esp_gsp_handle_t ui, uint16_t bind, gsp_err_t status, void *ctx)
@@ -787,6 +958,12 @@ static void refresh_status(struct app_panel *panel)
     panel->status.scene = panel->scene;
     panel->status_ticks = STATUS_TICKS;
     panel->pending &= changed_settings(&panel->requested, &panel->status.uart);
+    if (panel->i2c_scan_pending && !panel->status.i2c.scanning) {
+        /* The scan a tap queued has run; a scan faster than the status tick
+         * still ends here, with its hits already in the snapshot. */
+        panel->i2c_scan_pending = false;
+        i2c_scan_done(panel);
+    }
     want_uart(panel);
     want_net(panel);
 }
@@ -795,9 +972,10 @@ static void refresh_status(struct app_panel *panel)
 
 /* The AI button toggles between the two confirmed chrome states (R12): the strip visible
  * with the keys hidden, or the keys visible with the strip hidden. The status strip names
- * the tool and shows its key rate. UART shows its baud; the system scene has no single
- * tool, so its rate stays blank. The run marker and the lamps are authored static, so the
- * panel does not touch them; they hide with the strip container in the keys state. */
+ * the tool and shows its key rate. UART shows its baud, I2C its bus rate in kHz; the
+ * system scene has no single tool, so its rate stays blank. The run marker and the lamps
+ * are authored static, so the panel does not touch them; they hide with the strip
+ * container in the keys state. */
 static void sync_chrome(struct app_panel *panel)
 {
     panel->wanted[MARK_STRIP] = panel->chrome == APP_CHROME_STRIP;
@@ -806,6 +984,11 @@ static void sync_chrome(struct app_panel *panel)
         want_text(panel, TEXT_STRIP_LABEL, "UART");
         char rate[16];
         snprintf(rate, sizeof(rate), "%" PRIu32, panel->status.uart.baud);
+        want_text(panel, TEXT_RATE, rate);
+    } else if (panel->scene == APP_PANEL_SCENE_I2C) {
+        want_text(panel, TEXT_STRIP_LABEL, "I2C");
+        char rate[16];
+        snprintf(rate, sizeof(rate), "%" PRIu32 " kHz", panel->status.i2c.rate_hz / 1000);
         want_text(panel, TEXT_RATE, rate);
     } else {
         want_text(panel, TEXT_STRIP_LABEL, "System");
@@ -919,6 +1102,8 @@ static void update_ui(struct app_panel *panel)
               "Changes apply at once");
     if (panel->scene == APP_PANEL_SCENE_UART) {
         want_rows(panel);
+    } else if (panel->scene == APP_PANEL_SCENE_I2C) {
+        want_i2c(panel);
     }
     panel->wanted[MARK_PAUSED] = panel->paused;
     sync_chrome(panel);
@@ -967,6 +1152,9 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
     }
     if (panel->scene == APP_PANEL_SCENE_UART) {
         age_alert(&panel->output_alert); /* Elsewhere it waits to be seen. */
+    }
+    if (panel->scene == APP_PANEL_SCENE_I2C) {
+        age_alert(&panel->i2c_alert); /* Elsewhere it waits to be seen. */
     }
     age_alert(&panel->serial_alert);
     if (panel->request_ticks > 0 && --panel->request_ticks == 0) {
@@ -1119,6 +1307,210 @@ static void handle_uart_action(struct app_panel *panel, const gsp_uart_call_even
     }
 }
 
+/* Start-Stop brings the bus up or down; the strip's run marker follows the next
+ * status, which this asks for at once so the tap shows immediately. */
+static void i2c_startstop(struct app_panel *panel)
+{
+    const bool was_running = panel->status.i2c.running;
+    const esp_err_t err = was_running ? panel->ports.i2c_stop(panel->ports.ctx)
+                                      : panel->ports.i2c_start(panel->ports.ctx);
+    if (err != ESP_OK) {
+        raise_alert(&panel->i2c_alert, was_running ? "Stop failed" : "Start failed");
+    }
+    refresh_status(panel);
+}
+
+/* Scan queues the scan worker; the hits arrive through the snapshot, and the
+ * pending flag keeps the lamp and the line lit until they do. */
+static void i2c_scan(struct app_panel *panel)
+{
+    if (!panel->status.i2c.running) {
+        raise_alert(&panel->i2c_alert, "Start the bus first");
+        return;
+    }
+    const esp_err_t err = panel->ports.i2c_scan_request(panel->ports.ctx);
+    if (err == ESP_ERR_INVALID_STATE) {
+        raise_alert(&panel->i2c_alert, "Already scanning");
+    } else if (err != ESP_OK) {
+        raise_alert(&panel->i2c_alert, "Scan refused");
+    } else {
+        panel->i2c_scan_pending = true;
+    }
+}
+
+/* One comm-sheet transfer: the fields as they are, against the tapped address.
+ * A NAK or a timeout is an error code, shown as an alert; the outcome is in the
+ * record either way, and the web page shows its result code. */
+static void i2c_transfer_action(struct app_panel *panel, uint8_t op)
+{
+    if (!panel->status.i2c.running) {
+        raise_alert(&panel->i2c_alert, "Start the bus first");
+        return;
+    }
+    if (panel->i2c_addr == 0) {
+        raise_alert(&panel->i2c_alert, "Tap a device first");
+        return;
+    }
+    const bool writes = op == APP_I2C_OP_WRITE || op == APP_I2C_OP_WRITE_REG;
+    uint8_t data[I2C_DATA_MAX];
+    size_t data_len = 0;
+    if (writes) {
+        i2c_parse_hex(panel->i2c_data, data, sizeof(data), &data_len);
+        if (data_len == 0) {
+            raise_alert(&panel->i2c_alert, "No bytes to write");
+            return;
+        }
+    }
+    uint8_t reg = 0;
+    size_t reg_n = 0;
+    i2c_parse_hex(panel->i2c_reg, &reg, 1, &reg_n); /* Empty or odd digits: register 0. */
+
+    uint8_t out[I2C_LEN_MAX];
+    app_i2c_transfer_t request = {
+        .op = op,
+        .addr = panel->i2c_addr,
+        .reg = reg,
+        .reg_width = panel->i2c_width,
+        .data = writes ? data : NULL,
+        .len = writes ? data_len : panel->i2c_len,
+        .out = writes ? NULL : out,
+        .out_cap = writes ? 0 : sizeof(out),
+        .out_len = 0,
+    };
+    panel->i2c_out[0] = '\0';
+    const esp_err_t err = panel->ports.i2c_transfer(panel->ports.ctx, &request);
+    if (err != ESP_OK) {
+        /* The alert keeps the pointer, so the text lives in the panel. */
+        if (err == ESP_ERR_INVALID_RESPONSE) {
+            snprintf(panel->i2c_alert_text, sizeof(panel->i2c_alert_text), "No ack at 0x%02X",
+                     panel->i2c_addr);
+        } else if (err == ESP_ERR_TIMEOUT) {
+            snprintf(panel->i2c_alert_text, sizeof(panel->i2c_alert_text), "Timeout at 0x%02X",
+                     panel->i2c_addr);
+        } else {
+            snprintf(panel->i2c_alert_text, sizeof(panel->i2c_alert_text), "Transfer failed 0x%03x",
+                     (unsigned)err);
+        }
+        raise_alert(&panel->i2c_alert, panel->i2c_alert_text);
+        return;
+    }
+    drop_key_alerts(&panel->i2c_alert); /* A success clears the last failure. */
+    if (writes) {
+        snprintf(panel->i2c_out, sizeof(panel->i2c_out), "wrote %u", (unsigned)data_len);
+    } else {
+        i2c_render_hex(out, request.out_len, panel->i2c_out, sizeof(panel->i2c_out));
+    }
+}
+
+static void handle_i2c_action(struct app_panel *panel, const gsp_i2c_call_event_t *call)
+{
+    switch (call->action) {
+    case GSP_I2C_ACTION_GEAR:
+        panel->wanted[MARK_I2C_SETTINGS_SHEET] = true;
+        break;
+    case GSP_I2C_ACTION_SETTINGS_CLOSE:
+        panel->wanted[MARK_I2C_SETTINGS_SHEET] = false;
+        break;
+    case GSP_I2C_ACTION_STARTSTOP:
+        i2c_startstop(panel);
+        break;
+    case GSP_I2C_ACTION_SCAN:
+        i2c_scan(panel);
+        break;
+    case GSP_I2C_ACTION_COMM:
+        if (panel->i2c_addr == 0) {
+            raise_alert(&panel->i2c_alert, "Tap a device first");
+        } else {
+            panel->wanted[MARK_I2C_COMM_SHEET] = true;
+        }
+        break;
+    case GSP_I2C_ACTION_COMM_CLOSE:
+        panel->wanted[MARK_I2C_COMM_SHEET] = false;
+        break;
+    case GSP_I2C_ACTION_HIT: {
+        const size_t shown = panel->status.i2c.nhits < I2C_HIT_ROWS
+                                 ? panel->status.i2c.nhits
+                                 : I2C_HIT_ROWS;
+        if (call->arg >= shown) {
+            break; /* An empty row: no device was found there. */
+        }
+        /* A new target: its fields start clean, and the comm sheet opens on it. */
+        panel->i2c_addr = panel->status.i2c.hits[call->arg].addr;
+        panel->i2c_focus = I2C_FOCUS_DATA;
+        panel->i2c_reg[0] = '\0';
+        panel->i2c_data[0] = '\0';
+        panel->i2c_out[0] = '\0';
+        panel->wanted[MARK_I2C_COMM_SHEET] = true;
+        break;
+    }
+    case GSP_I2C_ACTION_RATE:
+        if (panel->ports.i2c_set_rate(panel->ports.ctx, call->arg) != ESP_OK) {
+            raise_alert(&panel->i2c_alert, "Rate not applied");
+        } else {
+            refresh_status(panel); /* The sheet's mark shows the new rate at once. */
+        }
+        break;
+    case GSP_I2C_ACTION_FOCUS:
+        if (call->arg <= I2C_FOCUS_DATA) {
+            panel->i2c_focus = (uint8_t)call->arg;
+        }
+        break;
+    case GSP_I2C_ACTION_WIDTH:
+        panel->i2c_width = panel->i2c_width == 8 ? 16 : 8;
+        break;
+    case GSP_I2C_ACTION_LEN_DN:
+        if (panel->i2c_len > 1) {
+            panel->i2c_len--;
+        }
+        break;
+    case GSP_I2C_ACTION_LEN_UP:
+        if (panel->i2c_len < I2C_LEN_MAX) {
+            panel->i2c_len++;
+        }
+        break;
+    case GSP_I2C_ACTION_KEY: {
+        static const char DIGITS[] = "0123456789ABCDEF";
+        if (call->arg > 15) {
+            break;
+        }
+        char *const field = panel->i2c_focus == I2C_FOCUS_REG ? panel->i2c_reg : panel->i2c_data;
+        const size_t max =
+            panel->i2c_focus == I2C_FOCUS_REG ? I2C_REG_DIGITS : I2C_DATA_MAX * 2;
+        const size_t len = strlen(field);
+        if (len < max) {
+            field[len] = DIGITS[call->arg];
+            field[len + 1] = '\0';
+        }
+        break;
+    }
+    case GSP_I2C_ACTION_DEL: {
+        char *const field = panel->i2c_focus == I2C_FOCUS_REG ? panel->i2c_reg : panel->i2c_data;
+        const size_t len = strlen(field);
+        if (len > 0) {
+            field[len - 1] = '\0';
+        }
+        break;
+    }
+    case GSP_I2C_ACTION_CLR: {
+        char *const field = panel->i2c_focus == I2C_FOCUS_REG ? panel->i2c_reg : panel->i2c_data;
+        field[0] = '\0';
+        break;
+    }
+    case GSP_I2C_ACTION_WRITE:
+        i2c_transfer_action(panel, APP_I2C_OP_WRITE);
+        break;
+    case GSP_I2C_ACTION_READ:
+        i2c_transfer_action(panel, APP_I2C_OP_READ);
+        break;
+    case GSP_I2C_ACTION_WRITE_REG:
+        i2c_transfer_action(panel, APP_I2C_OP_WRITE_REG);
+        break;
+    case GSP_I2C_ACTION_READ_REG:
+        i2c_transfer_action(panel, APP_I2C_OP_READ_REG);
+        break;
+    }
+}
+
 static void handle_system_action(struct app_panel *panel, const gsp_system_call_event_t *call)
 {
     switch (call->action) {
@@ -1153,6 +1545,9 @@ static void handle_event(esp_gsp_handle_t ui, const esp_gsp_event_t *event, void
         if (panel->scene != APP_PANEL_SCENE_UART) {
             drop_key_alerts(&panel->output_alert); /* Not news while off the terminal. */
         }
+        if (panel->scene != APP_PANEL_SCENE_I2C) {
+            drop_key_alerts(&panel->i2c_alert); /* Not news while off the I2C view. */
+        }
         panel->ports.scene_changed(panel->ports.ctx, event->scene_id);
         refresh_status(panel); /* The connection details are fetched and forgotten here. */
         resync_all(panel);
@@ -1165,6 +1560,12 @@ static void handle_event(esp_gsp_handle_t ui, const esp_gsp_event_t *event, void
     gsp_uart_call_event_t uart_call;
     if (gsp_uart_event_decode_call(event, &uart_call)) {
         handle_uart_action(panel, &uart_call);
+        update_ui(panel);
+        return;
+    }
+    gsp_i2c_call_event_t i2c_call;
+    if (gsp_i2c_event_decode_call(event, &i2c_call)) {
+        handle_i2c_action(panel, &i2c_call);
         update_ui(panel);
         return;
     }
@@ -1213,7 +1614,9 @@ esp_gsp_err_t app_panel_create(esp_gsp_handle_t ui, const app_panel_ports_t *por
     *out = NULL;
     if (!ui || !ports || !ports->record || !ports->status || !ports->send || !ports->apply ||
             !ports->send_break || !ports->retry_wifi || !ports->use_own_network || !ports->qr ||
-            !ports->scene_goto || !ports->scene_changed || !ports->stop_tool) {
+            !ports->scene_goto || !ports->scene_changed || !ports->stop_tool ||
+            !ports->i2c_start || !ports->i2c_stop || !ports->i2c_scan_request ||
+            !ports->i2c_set_rate || !ports->i2c_transfer) {
         return ESP_GSP_ERR_INVALID_ARG;
     }
     struct app_panel *panel = calloc(1, sizeof(*panel));
@@ -1223,6 +1626,9 @@ esp_gsp_err_t app_panel_create(esp_gsp_handle_t ui, const app_panel_ports_t *por
     panel->ui = ui;
     panel->ports = *ports;
     panel->scene = APP_PANEL_SCENE_UART;
+    panel->i2c_width = 8;
+    panel->i2c_len = 1;
+    panel->i2c_focus = I2C_FOCUS_NONE;
     for (int i = 0; i < CELLS_COUNT; i++) {
         panel->cells[i].color = COLOR_UNKNOWN;
     }

@@ -970,7 +970,8 @@ test("the rail switches views and never starts a tool", async () => {
   await openPage();
   await page.shows("Welcome to Buildroot");
   assert.equal(await selected(), "uart");
-  for (const id of ["i2c", "spi", "adc", "pwm"]) {
+  /* I2C has a real view of its own (tested below); the rest are still stubs. */
+  for (const id of ["spi", "adc", "pwm"]) {
     await page.click(`#rail-list [data-tool="${id}"]`);
     assert.equal(await page.visible(`#view-${id}`), true, `the ${id} view shows`);
     assert.equal(await page.visible("#view-uart"), false, "the terminal hides");
@@ -987,6 +988,66 @@ test("the rail switches views and never starts a tool", async () => {
   assert.equal(await selected(), "uart");
   await page.shows("Welcome to Buildroot");
   assert.deepEqual(device.toolMessages, []);
+  finish();
+});
+
+test("the I2C view scans, lists the hits and round-trips a register", async () => {
+  await openPage();
+  await until("the status", async () => await page.text("#format") === "115200 8N1");
+  await page.click('#rail-list [data-tool="i2c"]');
+  assert.equal(await page.visible("#view-i2c"), true);
+  assert.equal(await page.text("#view-i2c .tool-name"), "I2C");
+  assert.equal(await page.text('[data-run="i2c"]'), "stopped");
+  assert.equal(await page.text('[data-run-button="i2c"]'), "Start");
+
+  /* With the bus down the device refuses the op with the driver's INVALID_STATE. */
+  await page.click("[data-i2c-scan]");
+  await page.notice(/I2C command failed \(0x103\)/);
+
+  /* Start, then scan: the two scripted targets appear, the EEPROM with its hint. */
+  await page.click('[data-run-button="i2c"]');
+  await until("the I2C marker", async () => await marker("i2c") === "true");
+  await until("the running button", async () => await page.text('[data-run-button="i2c"]') === "Stop");
+  await page.click("[data-i2c-scan]");
+  await until("the scan note", async () => await page.text("[data-i2c-note]") === "2 devices found");
+  const results = await page.run(
+    `[...document.querySelectorAll("#view-i2c .i2c-results button")].map((b) => b.textContent)`);
+  assert.deepEqual(results, ["0x50 EEPROM?", "0x68"]);
+
+  /* The rate selector marks the rate in force. */
+  await page.click('[data-i2c-rate="400000"]');
+  await until("the 400 kHz mark", async () =>
+    await page.run(`document.querySelector('[data-i2c-rate="400000"]').getAttribute("aria-pressed")`) === "true");
+
+  /* Tapping 0x50 opens the comm panel on it. */
+  await page.click("#view-i2c .i2c-results li:first-child button");
+  assert.equal(await page.visible("#view-i2c [data-i2c-comm]"), true);
+  assert.equal(await page.text("[data-i2c-title]"), "Address 0x50");
+  assert.equal(await page.run(`document.querySelector("[data-i2c-addr]").value`), "0x50");
+
+  /* A plain write and read round-trip through the scripted register file. */
+  await page.click("[data-i2c-data]");
+  await page.type("A1B2");
+  await page.click("[data-i2c-write]");
+  await until("the wrote line", async () => await page.text("[data-i2c-out]") === "wrote 2");
+  await page.run(`document.querySelector("[data-i2c-len]").value = "2"`);
+  await page.click("[data-i2c-read]");
+  await until("the read-back", async () => await page.text("[data-i2c-out]") === "A1 B2");
+
+  /* And the same over a register, which the device stores keyed by address+reg. */
+  await page.run(`document.querySelector("[data-i2c-reg]").value = "5A"`);
+  await page.click("[data-i2c-write_reg]");
+  await until("the register wrote line", async () => await page.text("[data-i2c-out]") === "wrote 2");
+  await page.click("[data-i2c-read_reg]");
+  await until("the register read-back", async () => await page.text("[data-i2c-out]") === "A1 B2");
+  const writeReg = device.toolMessages.find((m) => m.cmd === "write_reg");
+  assert.deepEqual(writeReg, {
+    t: "tool", tool: "i2c", cmd: "write_reg", args: { addr: 0x50, reg: 0x5a, width: 8, data: "a1b2" },
+  });
+
+  /* Close puts the comm panel away. */
+  await page.click("[data-i2c-close]");
+  assert.equal(await page.visible("#view-i2c [data-i2c-comm]"), false);
   finish();
 });
 

@@ -68,10 +68,18 @@ only (decided); V1.0 support and its I2C/touch caveats are out.
 
 ## Constraints (verified against the pinned IDF `7b9cc1ac` and the V1.2 guide)
 
-- **SPI host:** the board's internal SPI NAND occupies `SPI2_HOST`
-  (`BSP_NAND_SPI_HOST` in the BSP). External SPI must use `SPI3_HOST`; the
-  chip's `spi_ll.h` defines both GPSPI2 and GPSPI3, so the `spi_master` driver
-  works unmodified. No custom driver needed.
+- **SPI host (revised 2026-12-28 after Task-8 review evidence):** external
+  instrument SPI uses `SPI2_HOST`. The original ban was based on the board's
+  SPI NAND sitting on `SPI2_HOST` (`BSP_NAND_SPI_HOST`, dedicated pins
+  GPIO20-25), but this app never initializes that NAND (`MOSAICO_NAND_STORAGE`
+  off; no BSP callers), while `SPI3_HOST` is genuinely taken — the CO5300 LCD
+  calls `spi_bus_initialize` on it unconditionally (`BSP_LCD_SPI_HOST`,
+  `display.c`). Boot flash/octal-PSRAM run on `SPI1_HOST` (MSPI), which
+  `app_spi` never touches, and GPSPI2 transfers do not go through the cache
+  path. Residual risk: a future NAND feature would collide with the instrument
+  bus; the failure mode is a clean `ESP_ERR_INVALID_STATE` rollback, not
+  corruption. The chip's `spi_ll.h` defines both GPSPI2 and GPSPI3, so the
+  `spi_master` driver works unmodified. No custom driver needed.
 - **ADC:** GPIO46/47/48 are ADC1 (channels 4/5/6) and are safe with Wi-Fi on.
   GPIO53 is **ADC2**, which interferes with Wi-Fi activity on this class of
   chip; the bench app always runs Wi-Fi, so 53 is an explicitly-labelled
@@ -184,7 +192,8 @@ never silent.
 
 ### SPI (`app_spi`, new component)
 
-- `spi_master` driver on `SPI3_HOST`, mode 0, pins per the table. Clock:
+- `spi_master` driver on `SPI2_HOST` (revised 2026-12-28 — see the SPI-host
+  constraint above; SPI3 belongs to the LCD), mode 0, pins per the table. Clock:
   default 10 MHz, adjustable to 40 MHz with a warning that wiring quality is
   uncontrolled (our call). 8-bit transactions; CS held per operation.
 - Flash-oriented operations (the tool's purpose is testing flash): read JEDEC

@@ -43,14 +43,16 @@ static struct {
 /* ---- Recording ---- */
 
 /* One chunk per transfer: the 8-byte op header, then the payload. The result code is
- * part of the header, so a failed transfer is recorded like a successful one. */
+ * part of the header, so a failed transfer is recorded like a successful one. A
+ * register transfer's payload is up to 2 register bytes plus APP_I2C_MAX_LEN data
+ * bytes, so the chunk carries that headroom; the header's len is u16 and 257 fits. */
 static void record_op(uint8_t op, uint16_t addr, uint16_t result,
                       const uint8_t *payload, size_t payload_len)
 {
-    if (s_i2c.record == NULL || payload_len > APP_I2C_MAX_LEN) {
+    if (s_i2c.record == NULL || payload_len > 2 + APP_I2C_MAX_LEN) {
         return;
     }
-    uint8_t chunk[8 + APP_I2C_MAX_LEN];
+    uint8_t chunk[8 + 2 + APP_I2C_MAX_LEN];
     app_i2c_op_header(op, addr, (uint16_t)payload_len, result, chunk);
     if (payload_len != 0) {
         memcpy(chunk + 8, payload, payload_len);

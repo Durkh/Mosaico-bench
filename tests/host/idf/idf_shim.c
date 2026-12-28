@@ -81,6 +81,20 @@ BaseType_t xQueueSend(QueueHandle_t queue, const void *item, TickType_t wait)
     return pdTRUE;
 }
 
+BaseType_t xQueueOverwrite(QueueHandle_t queue, const void *item)
+{
+    if (queue->count == queue->length) { /* Drop the oldest item to make room. */
+        memmove(queue->items, queue->items + queue->item_size,
+                (queue->count - 1) * queue->item_size);
+        queue->count--;
+    }
+    if (queue->item_size) {
+        memcpy(queue->items + queue->count * queue->item_size, item, queue->item_size);
+    }
+    queue->count++;
+    return pdTRUE;
+}
+
 BaseType_t xQueueReceive(QueueHandle_t queue, void *item, TickType_t wait)
 {
     if (!queue->count && (wait == portMAX_DELAY || (idf_on_idle && !idf_on_idle()))) {

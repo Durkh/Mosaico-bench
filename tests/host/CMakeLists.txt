@@ -56,8 +56,9 @@ target_link_libraries(test_web_proto PRIVATE cjson)
 # idf/idf_shim.h, under the header names of ESP-IDF, and run against fakes.
 set(IDF_HEADERS "${CMAKE_CURRENT_BINARY_DIR}/idf_headers")
 foreach(header IN ITEMS
-        bootloader_random.h driver/gpio.h driver/uart.h esp_event.h esp_heap_caps.h
-        esp_http_server.h esp_intr_alloc.h esp_log.h esp_mac.h esp_netif.h esp_random.h esp_timer.h
+        bootloader_random.h driver/gpio.h driver/i2c_master.h driver/uart.h esp_event.h
+        esp_heap_caps.h esp_http_server.h esp_intr_alloc.h esp_log.h esp_mac.h esp_netif.h
+        esp_random.h esp_timer.h
         esp_wifi.h esp_wifi_default.h freertos/FreeRTOS.h freertos/queue.h freertos/semphr.h
         freertos/task.h hal/uart_ll.h mbedtls/platform_util.h nvs.h soc/soc_caps.h)
     file(CONFIGURE OUTPUT "${IDF_HEADERS}/${header}" CONTENT "#include \"idf_shim.h\"\n")
@@ -79,6 +80,14 @@ target_link_libraries(test_web_download PRIVATE cjson)
 
 add_driver_test(uart app_uart app_uart.c app_uart_events.c app_uart_settings.c)
 target_include_directories(test_uart PRIVATE "${COMPONENTS_DIR}/app_record/include")
+
+# The I2C tool's recording path: app_i2c.c runs against a fake I2C master driver
+# (faked in test_i2c.c), the real app_record ring and the real pin grants.
+add_driver_test(i2c app_i2c app_i2c.c app_i2c_logic.c
+    ../app_record/app_record.c ../app_record/app_record_tools.c ../app_pins/app_pins.c)
+target_include_directories(test_i2c PRIVATE
+    "${COMPONENTS_DIR}/app_record/include"
+    "${COMPONENTS_DIR}/app_pins/include")
 
 add_driver_test(net app_net app_net.c app_net_policy.c)
 target_include_directories(test_net PRIVATE "${COMPONENTS_DIR}/app_config/include")

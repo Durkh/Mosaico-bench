@@ -118,6 +118,8 @@ static const uint16_t UART_MARK_BINDS[] = {
     [MARK_RUN_STOP_FIRST+1] = 0xFFFFu,
     [MARK_RUN_STOP_FIRST+2] = 0xFFFFu,
     [MARK_RUN_STOP_FIRST+3] = 0xFFFFu,
+    [MARK_STRIP] = GSP_UART_BIND_STRIP,
+    [MARK_SOFTKEYS] = GSP_UART_BIND_SOFTKEYS,
 };
 static const uint16_t SYSTEM_MARK_BINDS[] = {
     [MARK_PAUSED] = 0xFFFFu,
@@ -148,4 +150,6 @@ static const uint16_t SYSTEM_MARK_BINDS[] = {
     [MARK_RUN_STOP_FIRST+1] = GSP_SYSTEM_BIND_STOP_1,
     [MARK_RUN_STOP_FIRST+2] = GSP_SYSTEM_BIND_STOP_2,
     [MARK_RUN_STOP_FIRST+3] = GSP_SYSTEM_BIND_STOP_3,
+    [MARK_STRIP] = GSP_SYSTEM_BIND_STRIP,
+    [MARK_SOFTKEYS] = 0xFFFFu, /* The system scene has no soft-key row. */
 };

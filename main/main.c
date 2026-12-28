@@ -13,6 +13,7 @@
 #include "app_uart.h"
 #include "app_web.h"
 #include "bootloader_random.h"
+#include "bsp/button.h"
 #include "esp_heap_caps.h"
 #include "esp_iris.h"
 #include "esp_log.h"
@@ -155,6 +156,42 @@ static void start_screen(void)
     }
 }
 
+/* The portable module mirrors the iot_button events; these asserts keep the mirror
+ * honest if the component ever renumbers them. */
+_Static_assert(APP_CHROME_SHORT_PRESS == BUTTON_SINGLE_CLICK, "iot_button event drift");
+_Static_assert(APP_CHROME_DOUBLE_PRESS == BUTTON_DOUBLE_CLICK, "iot_button event drift");
+_Static_assert(APP_CHROME_LONG_PRESS == BUTTON_LONG_PRESS_START, "iot_button event drift");
+
+/* The AI button's app-runtime role: a short press toggles the chrome, a long press goes
+ * to the UART scene. Double press stays unused, and the boot-time Vibe Mode role is
+ * owned by the retained firmware before this app runs. The post returns promptly; the
+ * panel applies the event on its next UI-loop tick. */
+static void ai_button_cb(void *button_handle, void *user_data)
+{
+    (void)user_data;
+    const app_chrome_event_t event = app_panel_chrome_map(iot_button_get_event(button_handle));
+    if (event != APP_CHROME_NONE && application.panel != NULL) {
+        (void)app_panel_post_button(application.panel, event);
+    }
+}
+
+static void start_ai_button(void)
+{
+    button_handle_t buttons[BSP_BUTTON_NUM] = { 0 };
+    int count = 0;
+    if (!succeeded(bsp_iot_button_create(buttons, &count, BSP_BUTTON_NUM), "AI button")) {
+        return;
+    }
+    if (!succeeded(iot_button_register_cb(buttons[BSP_BUTTON_AI], BUTTON_SINGLE_CLICK, NULL,
+                                          ai_button_cb, NULL),
+                   "AI short press")) {
+        return;
+    }
+    (void)succeeded(iot_button_register_cb(buttons[BSP_BUTTON_AI], BUTTON_LONG_PRESS_START, NULL,
+                                           ai_button_cb, NULL),
+                    "AI long press");
+}
+
 void app_main(void)
 {
     (void)succeeded(esp_iris_boot_probe(), "boot probe");
@@ -165,6 +202,7 @@ void app_main(void)
     (void)succeeded(create_auth(), "PIN");
     start_web();
     start_screen();
+    start_ai_button();
     ESP_LOGI(TAG, "started; free memory: %u KiB internal, %u KiB PSRAM",
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));

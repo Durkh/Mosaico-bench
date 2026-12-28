@@ -1,4 +1,4 @@
-idf_component_register(SRCS "app_panel.c" "app_panel_qr.c"
+idf_component_register(SRCS "app_panel.c" "app_panel_chrome.c" "app_panel_qr.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "private"
     REQUIRES app_net app_pins app_record app_uart esp-gsp

@@ -17,6 +17,7 @@
 #define FLOOD_BYTES_PER_MS 90
 #define RECORD_KB          1024
 #define QR_MAX_VERSION     10
+#define BUTTON_SCRIPT_MS   1000 /* BENCH_SIM_BUTTON: one scripted press per second. */
 
 typedef struct {
     uint32_t at_ms;
@@ -57,6 +58,8 @@ static struct {
     size_t boot_line;
     uint64_t rx_bytes, flood_bytes;
     uint32_t overruns;
+    app_chrome_event_t sim_button; /* BENCH_SIM_BUTTON: APP_CHROME_NONE when unset. */
+    uint64_t next_button_ms;
     bool flood, busy, net_pinned, net_known, net_chosen;
     app_net_state_t net;
     app_uart_settings_t uart;
@@ -136,6 +139,15 @@ static void produce(esp_gsp_handle_t ui, void *ctx)
             const char *text = BOOT_LOG[device.boot_line++].text;
             receive(text, strlen(text));
         }
+    }
+    if (device.sim_button != APP_CHROME_NONE && elapsed_ms >= device.next_button_ms) {
+        device.next_button_ms = elapsed_ms + BUTTON_SCRIPT_MS;
+        /* The same post path the device's button task uses; the panel applies it on
+         * its next tick. The log line lets a headless run show what was pressed. */
+        (void)app_panel_post_button(device.panel, device.sim_button);
+        fprintf(stderr, "panel_backend: BENCH_SIM_BUTTON %s\n",
+                device.sim_button == APP_CHROME_TOGGLE ? "short -> toggle chrome"
+                                                       : "long -> uart home");
     }
     advance_net();
 }
@@ -354,6 +366,18 @@ static void read_options(void)
             device.net_pinned = true;
         }
     }
+    /* A scripted AI button, e.g. BENCH_SIM_BUTTON=short: the mapped event is posted
+     * once per second, so a headless run can show the chrome toggle. */
+    const char *button = getenv("BENCH_SIM_BUTTON");
+    if (button != NULL && button[0] != '\0') {
+        if (strcmp(button, "short") == 0) {
+            device.sim_button = APP_CHROME_TOGGLE;
+        } else if (strcmp(button, "long") == 0) {
+            device.sim_button = APP_CHROME_UART_HOME;
+        } else {
+            fprintf(stderr, "panel_backend: BENCH_SIM_BUTTON: unknown value '%s'\n", button);
+        }
+    }
     /* Scripted tool grants, e.g. BENCH_SIM_TOOLS=i2c:run,adc:degraded. */
     const char *tools = getenv("BENCH_SIM_TOOLS");
     while (tools != NULL && *tools != '\0') {
@@ -389,6 +413,7 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
     read_options();
     device.uart = APP_UART_SETTINGS_DEFAULT;
     device.started_ms = device.net_since_ms = gsp_sim_bridge_time_ms();
+    device.next_button_ms = BUTTON_SCRIPT_MS; /* The first scripted press waits 1 s. */
     const esp_err_t err = create_record();
     if (err != ESP_OK) {
         return err;

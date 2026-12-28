@@ -19,7 +19,7 @@
 #define ALERT_TICKS   40
 #define NET_GUARD_TICKS 20 /* A changed network button does not work for so long. */
 #define REQUEST_TICKS 100 /* How long a requested setting is the base of the next one. */
-#define BIND_LIMIT    192 /* The bundle's largest bind id is 185. */
+#define BIND_LIMIT    192 /* The bundle's largest bind id is 186. */
 #define TEXT_LIMIT    64
 #define BLOCK         "\xe2\x96\x88" /* The cursor. */
 

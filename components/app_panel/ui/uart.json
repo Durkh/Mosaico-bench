@@ -127,11 +127,23 @@
    "y": 0,
    "w": 480,
    "h": 38,
+   "name": "strip",
+   "bind": "strip",
+   "bind_target": "visible",
+   "hidden": false
+  },
+  {
+   "type": "container",
+   "parent_name": "strip",
+   "x": 0,
+   "y": 0,
+   "w": 480,
+   "h": 38,
    "bg_color": "#000000"
   },
   {
    "type": "container",
-   "parent": -1,
+   "parent_name": "strip",
    "x": 0,
    "y": 37,
    "w": 480,
@@ -140,7 +152,7 @@
   },
   {
    "type": "label",
-   "parent": -1,
+   "parent_name": "strip",
    "x": 32,
    "y": 10,
    "w": 76,
@@ -154,7 +166,7 @@
   },
   {
    "type": "container",
-   "parent": -1,
+   "parent_name": "strip",
    "x": 114,
    "y": 16,
    "w": 8,
@@ -168,7 +180,7 @@
   },
   {
    "type": "container",
-   "parent": -1,
+   "parent_name": "strip",
    "x": 130,
    "y": 16,
    "w": 8,
@@ -179,7 +191,7 @@
   },
   {
    "type": "container",
-   "parent": -1,
+   "parent_name": "strip",
    "x": 143,
    "y": 16,
    "w": 8,
@@ -190,7 +202,7 @@
   },
   {
    "type": "container",
-   "parent": -1,
+   "parent_name": "strip",
    "x": 156,
    "y": 16,
    "w": 8,
@@ -201,7 +213,7 @@
   },
   {
    "type": "container",
-   "parent": -1,
+   "parent_name": "strip",
    "x": 169,
    "y": 16,
    "w": 8,
@@ -212,7 +224,7 @@
   },
   {
    "type": "container",
-   "parent": -1,
+   "parent_name": "strip",
    "x": 182,
    "y": 16,
    "w": 8,
@@ -223,7 +235,7 @@
   },
   {
    "type": "container",
-   "parent": -1,
+   "parent_name": "strip",
    "x": 195,
    "y": 16,
    "w": 8,
@@ -234,7 +246,7 @@
   },
   {
    "type": "label",
-   "parent": -1,
+   "parent_name": "strip",
    "x": 250,
    "y": 10,
    "w": 118,
@@ -248,7 +260,7 @@
   },
   {
    "type": "container",
-   "parent": -1,
+   "parent_name": "strip",
    "x": 376,
    "y": 16,
    "w": 8,
@@ -259,7 +271,7 @@
   },
   {
    "type": "container",
-   "parent": -1,
+   "parent_name": "strip",
    "x": 390,
    "y": 16,
    "w": 8,
@@ -270,7 +282,7 @@
   },
   {
    "type": "button",
-   "parent": -1,
+   "parent_name": "strip",
    "x": 406,
    "y": 7,
    "w": 34,

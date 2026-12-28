@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "app_net.h"
+#include "app_panel_chrome.h"
 #include "app_pins.h"
 #include "app_record.h"
 #include "app_uart_settings.h"
@@ -65,6 +66,13 @@ typedef struct app_panel *app_panel_handle_t;
 esp_gsp_err_t app_panel_create(esp_gsp_handle_t ui, const app_panel_ports_t *ports,
                                app_panel_handle_t *out);
 esp_gsp_err_t app_panel_destroy(app_panel_handle_t *panel);
+
+/* Hands a button event to the UI loop, which applies it on its next tick. Callable
+ * from any task and prompt, so an iot_button callback can use it directly; only
+ * APP_CHROME_TOGGLE and APP_CHROME_UART_HOME are actionable. Returns
+ * ESP_GSP_ERR_INVALID_ARG for a NULL panel or an event with no action, and
+ * ESP_GSP_ERR_INVALID_STATE when the queue is full (the event is dropped). */
+esp_gsp_err_t app_panel_post_button(app_panel_handle_t panel, app_chrome_event_t event);
 
 #ifdef __cplusplus
 }

@@ -23,6 +23,7 @@ add_subdirectory("${ESP_GSP_COMPONENT_DIR}/tools/sim_bridge" sim_bridge)
 gsp_add_backend(panel_backend
     SOURCES
         ../app_panel.c
+        ../app_panel_chrome.c
         ../app_panel_qr.c
         platform_pc.c
         "${COMPONENTS_DIR}/app_net/app_net_qr.c"

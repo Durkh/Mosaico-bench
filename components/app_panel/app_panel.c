@@ -100,7 +100,10 @@ typedef enum {
     MARK_NET_STEP,
     MARK_QR_BOX,
     MARK_RUN_STOP_FIRST,
-    MARK_COUNT = MARK_RUN_STOP_FIRST + RUN_SLOTS
+    /* After the run/stop slots, whose indices are MARK_RUN_STOP_FIRST + 0..RUN_SLOTS-1. */
+    MARK_STRIP = MARK_RUN_STOP_FIRST + RUN_SLOTS,    /* Hidden in APP_CHROME_KEYS. */
+    MARK_SOFTKEYS = MARK_RUN_STOP_FIRST + RUN_SLOTS + 1, /* Hidden in APP_CHROME_STRIP. */
+    MARK_COUNT = MARK_RUN_STOP_FIRST + RUN_SLOTS + 2
 } mark_id_t;
 
 #include "bundle_binds.inc" /* Per-scene text and mark binds; NO_BIND where a scene lacks one. */
@@ -163,6 +166,11 @@ enum {
     SETTING_STOP_BITS = 1 << 3,
 };
 
+/* The post-button ring's capacity: a power of two, and more than a hand can press
+ * between two UI ticks, so a full ring means the UI loop has stalled, not that the
+ * button was pressed too fast. */
+enum { BUTTON_SLOTS = 4 };
+
 struct app_panel {
     esp_gsp_handle_t ui;
     app_panel_ports_t ports;
@@ -197,6 +205,13 @@ struct app_panel {
     bool gsp_has_code;              /* GSP may still hold an image that is not blank. */
     atomic_int qr_state;            /* qr_state_t; completion may come from another task. */
     uint8_t modules[APP_PANEL_QR_MAX_MODULES * APP_PANEL_QR_MAX_MODULES];
+
+    app_chrome_state_t chrome;      /* The AI button's chrome state; the UI loop owns it. */
+    /* Button events posted from the button task and drained by the UI loop's tick:
+     * one producer, one consumer; a slot holds event + 1, zero means empty. */
+    atomic_uint button_write;
+    atomic_uint button_read;        /* Only the UI loop advances it. */
+    atomic_int button_slots[BUTTON_SLOTS];
 };
 
 /* Volatile, so that clearing memory that is not read again is not left out. */
@@ -778,11 +793,15 @@ static void refresh_status(struct app_panel *panel)
 
 /* ---- Scene chrome and the system scene's extra content ---- */
 
-/* The status strip names the tool and shows its key rate. UART shows its baud; the system
- * scene has no single tool, so its rate stays blank. The run marker and the lamps are
- * authored static, so the panel does not touch them. */
+/* The AI button toggles between the two confirmed chrome states (R12): the strip visible
+ * with the keys hidden, or the keys visible with the strip hidden. The status strip names
+ * the tool and shows its key rate. UART shows its baud; the system scene has no single
+ * tool, so its rate stays blank. The run marker and the lamps are authored static, so the
+ * panel does not touch them; they hide with the strip container in the keys state. */
 static void sync_chrome(struct app_panel *panel)
 {
+    panel->wanted[MARK_STRIP] = panel->chrome == APP_CHROME_STRIP;
+    panel->wanted[MARK_SOFTKEYS] = panel->chrome == APP_CHROME_KEYS;
     if (panel->scene == APP_PANEL_SCENE_UART) {
         want_text(panel, TEXT_STRIP_LABEL, "UART");
         char rate[16];
@@ -912,6 +931,32 @@ static void update_ui(struct app_panel *panel)
     sync_ui(panel);
 }
 
+/* Applies the button events posted since the last tick. This runs on the UI loop, so the
+ * button task never waits on it: an empty ring is simply skipped, and a full one means
+ * the UI loop has stalled (see app_panel_post_button). */
+static void drain_buttons(struct app_panel *panel)
+{
+    for (;;) {
+        const unsigned read = panel->button_read; /* Only the UI loop advances it. */
+        if (read == atomic_load_explicit(&panel->button_write, memory_order_acquire)) {
+            return;
+        }
+        /* The producer stores event + 1 before advancing the write index, so a slot the
+         * read index may reach is never empty. */
+        const int stored =
+            atomic_load_explicit(&panel->button_slots[read & (BUTTON_SLOTS - 1)], memory_order_relaxed);
+        panel->button_read = read + 1;
+        const app_chrome_event_t event = (app_chrome_event_t)(stored - 1);
+        if (event == APP_CHROME_UART_HOME) {
+            /* A long press goes to the UART scene through the owner's port, and never
+             * touches the chrome state. */
+            panel->ports.scene_goto(panel->ports.ctx, APP_PANEL_SCENE_UART);
+        } else {
+            app_panel_chrome_apply(&panel->chrome, event);
+        }
+    }
+}
+
 static void tick(esp_gsp_handle_t ui, void *ctx)
 {
     (void)ui;
@@ -936,6 +981,7 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
     if (panel->status_ticks == 0) {
         refresh_status(panel);
     }
+    drain_buttons(panel);
     update_ui(panel);
 }
 
@@ -1136,6 +1182,28 @@ static void free_panel(struct app_panel *panel)
     free(panel);
 }
 
+/* Hands a button event to the UI loop. Callable from any task and prompt: the event is
+ * queued and applied on the panel's next tick. Only actionable events are accepted:
+ * ESP_GSP_ERR_INVALID_ARG for a NULL panel or an event with no action, and
+ * ESP_GSP_ERR_INVALID_STATE when the ring is full (the UI loop has stalled for more than
+ * BUTTON_SLOTS ticks), in which case the event is dropped rather than blocking the caller. */
+esp_gsp_err_t app_panel_post_button(app_panel_handle_t handle, app_chrome_event_t event)
+{
+    struct app_panel *panel = handle;
+    if (!panel || (event != APP_CHROME_TOGGLE && event != APP_CHROME_UART_HOME)) {
+        return ESP_GSP_ERR_INVALID_ARG;
+    }
+    const unsigned write = atomic_load_explicit(&panel->button_write, memory_order_relaxed);
+    const unsigned read = atomic_load_explicit(&panel->button_read, memory_order_acquire);
+    if (write - read >= BUTTON_SLOTS) {
+        return ESP_GSP_ERR_INVALID_STATE;
+    }
+    atomic_store_explicit(&panel->button_slots[write & (BUTTON_SLOTS - 1)], (int)event + 1,
+                          memory_order_relaxed);
+    atomic_store_explicit(&panel->button_write, write + 1, memory_order_release);
+    return ESP_GSP_OK;
+}
+
 esp_gsp_err_t app_panel_create(esp_gsp_handle_t ui, const app_panel_ports_t *ports,
                                app_panel_handle_t *out)
 {
@@ -1159,6 +1227,11 @@ esp_gsp_err_t app_panel_create(esp_gsp_handle_t ui, const app_panel_ports_t *por
         panel->cells[i].color = COLOR_UNKNOWN;
     }
     atomic_init(&panel->qr_state, QR_IDLE);
+    atomic_init(&panel->button_write, 0u);
+    atomic_init(&panel->button_read, 0u);
+    for (size_t i = 0; i < BUTTON_SLOTS; i++) {
+        atomic_init(&panel->button_slots[i], 0);
+    }
     if (app_text_create(COLS, ROWS, &panel->text) != ESP_OK) {
         free_panel(panel);
         return ESP_GSP_ERR_NO_MEM;

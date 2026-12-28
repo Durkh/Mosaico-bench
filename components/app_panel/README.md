@@ -32,6 +32,12 @@ ports. Call `create` from the startup task; the first tick, 50 ms later, fills t
 screen. `create` returns `ESP_GSP_ERR_INVALID_ARG`, `ESP_GSP_ERR_NO_MEM` or a GSP
 registration error, and leaves `*out` NULL.
 
+Button events reach the panel through `app_panel_post_button()`, callable from the
+button task: the event is queued and applied on the panel's next tick, so the caller
+never waits on the UI loop. The queue holds 4 events; when it is full the event is
+dropped with `ESP_GSP_ERR_INVALID_STATE` rather than blocking the caller, and events
+without an action are refused with `ESP_GSP_ERR_INVALID_ARG`.
+
 Call `destroy` from an application task while GSP still runs, never from a GSP callback.
 It detaches the event callback and the timer, waits for running callbacks with
 `esp_gsp_flush()`, and then frees the panel. On an error the handle stays valid but the
@@ -114,6 +120,12 @@ first change back.
   does not undo itself.
 - The own network says `Chosen instead of saved Wi-Fi` if `own_chosen` is set. Otherwise it
   says `No saved Wi-Fi reached`, because the status does not tell whether one is saved.
+- The AI button toggles the chrome between the two confirmed states: the status strip
+  visible with the soft-key row hidden (the boot default), or the strip hidden with the
+  keys visible. A long press goes to the UART scene and never changes the chrome state;
+  double press is unused. The state lives in RAM only and resets at reboot. The system
+  scene has no soft-key row, so there the keys state hides the strip and shows nothing
+  in its place.
 
 ## System scene
 
@@ -163,7 +175,12 @@ overlays over a full-height scene body, and the layout does not rely on reflow.
 
 The strip's run marker keeps its authored visibility per scene: visible in the
 UART scene, where the tool always runs, and hidden in the system scene. The
-panel never drives it.
+panel never drives it; it hides with the strip container in the keys state.
+
+The strip is one bound container (`strip`, a visibility bind) in both scenes, so a
+single `esp_gsp_set_visible()` toggles the whole strip. The panel drives that
+container and the `softkeys` container from the chrome state; hiding either does not
+reflow the scene body, as above.
 
 Fonts are DejaVu Sans Mono and DejaVu Sans Condensed, license in
 `ui/fonts/LICENSE`. Soft-key fonts scale with the label length. Keep text and
@@ -187,5 +204,6 @@ lost after 30 s. Environment variables select other situations:
 | `BENCH_SIM_NET=S` | Stays in state S until `Retry Wi-Fi` or `Use own network`: `starting`, `joining`, `joined`, `retrying`, `own`, `failed` |
 | `BENCH_SIM_RING_KB=N` | Size of the record, 1024 by default |
 | `BENCH_SIM_TOOLS=L` | Comma-separated `name:mode` grants started at boot, e.g. `i2c:run,adc:degraded`. `degraded` starts the SPI holding the ADC's optional pins first; the UART always runs and is refused here |
+| `BENCH_SIM_BUTTON=S` | Scripts the AI button, posting the mapped event once per second from the first second on: `short` toggles the chrome, `long` goes to the UART scene |
 
 The simulator does not show device timing, touch accuracy or real legibility.

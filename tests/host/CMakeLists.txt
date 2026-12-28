@@ -119,9 +119,9 @@ add_custom_command(OUTPUT "${PANEL_GENERATED}/bundle_gsp.h"
     VERBATIM)
 
 add_component_test(panel_qr app_panel app_panel_qr.c)
-add_component_test(panel app_panel app_panel.c app_panel_qr.c ../app_net/app_net_qr.c
-    ../app_record/app_record.c ../app_text/app_text.c ../app_uart/app_uart_settings.c
-    ../app_pins/app_pins.c)
+add_component_test(panel app_panel app_panel.c app_panel_chrome.c app_panel_qr.c
+    ../app_net/app_net_qr.c ../app_record/app_record.c ../app_text/app_text.c
+    ../app_uart/app_uart_settings.c ../app_pins/app_pins.c)
 target_sources(test_panel PRIVATE "${PANEL_GENERATED}/bundle_gsp.h")
 target_include_directories(test_panel PRIVATE
     "${COMPONENTS_DIR}/app_net/include"
@@ -130,3 +130,17 @@ target_include_directories(test_panel PRIVATE
     "${COMPONENTS_DIR}/app_uart/include"
     "${COMPONENTS_DIR}/app_pins/include")
 target_include_directories(test_panel SYSTEM PRIVATE "${PANEL_GENERATED}" "${GSP_DIR}/include")
+
+# The chrome toggle runs the same controller plus the portable mapping module, against
+# the same generated bundle header.
+add_component_test(panel_chrome app_panel app_panel.c app_panel_chrome.c app_panel_qr.c
+    ../app_net/app_net_qr.c ../app_record/app_record.c ../app_text/app_text.c
+    ../app_uart/app_uart_settings.c ../app_pins/app_pins.c)
+target_sources(test_panel_chrome PRIVATE "${PANEL_GENERATED}/bundle_gsp.h")
+target_include_directories(test_panel_chrome PRIVATE
+    "${COMPONENTS_DIR}/app_net/include"
+    "${COMPONENTS_DIR}/app_record/include"
+    "${COMPONENTS_DIR}/app_text/include"
+    "${COMPONENTS_DIR}/app_uart/include"
+    "${COMPONENTS_DIR}/app_pins/include")
+target_include_directories(test_panel_chrome SYSTEM PRIVATE "${PANEL_GENERATED}" "${GSP_DIR}/include")

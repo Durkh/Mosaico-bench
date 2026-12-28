@@ -12,6 +12,8 @@
 #include "app_net.h"
 #include "app_panel.h"
 #include "app_record.h"
+#include "app_spi.h"
+#include "app_spi_web.h"
 #include "app_uart.h"
 #include "app_web.h"
 #include "bootloader_random.h"
@@ -124,6 +126,8 @@ static esp_err_t create_auth(void)
 static const app_web_tool_t web_tools[] = {
     { .name = "i2c", .start = app_i2c_web_start, .stop = app_i2c_web_stop,
       .op = app_i2c_web_op, .ctx = NULL },
+    { .name = "spi", .start = app_spi_web_start, .stop = app_spi_web_stop,
+      .op = app_spi_web_op, .ctx = NULL },
 };
 
 static void start_web(void)
@@ -215,6 +219,9 @@ void app_main(void)
     /* The I2C instrument borrows the record (or nothing, if it failed) and lives
      * until reboot; its scan worker task starts here. */
     (void)succeeded(app_i2c_setup(application.record), "i2c");
+    /* The SPI flash instrument likewise borrows the record; it runs fully on the
+     * caller's task, so there is no worker task to start. */
+    (void)succeeded(app_spi_setup(application.record), "spi");
     iris_ota_support_start(); /* From here on Vibe Mode can be entered. */
     (void)succeeded(create_auth(), "PIN");
     start_web();

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 /* Runs the device screen's controller against a fake GSP that keeps what it is told.
- * The bundle has three scenes: the UART terminal (scene 0), the I2C tool (scene 1)
- * and the system scene (scene 2). A swipe settles as a SCENE_CHANGED event, the only
- * way the panel changes scenes in these tests; the fake scene_goto port commits it,
- * as the owner does. */
+ * The bundle has four scenes: the UART terminal (scene 0), the I2C tool (scene 1),
+ * the SPI flash tool (scene 2) and the system scene (scene 3). A swipe settles as a
+ * SCENE_CHANGED event, the only way the panel changes scenes in these tests; the
+ * fake scene_goto port commits it, as the owner does. */
 #define _GNU_SOURCE /* memmem(), malloc_usable_size() */
 #include <malloc.h>
 #include <stdbool.h>
@@ -35,9 +35,11 @@
 #define VISIBLE(bind) gsp.visible[bind]
 #define PRESS_UART(name)   press_uart(GSP_UART_ACTION_##name, 0)
 #define PRESS_I2C(name)    press_i2c(GSP_I2C_ACTION_##name, 0)
+#define PRESS_SPI(name)    press_spi(GSP_SPI_ACTION_##name, 0)
 #define PRESS_SYSTEM(name) press_system(GSP_SYSTEM_ACTION_##name, 0)
 #define CHOOSE_UART(name, value) press_uart(GSP_UART_ACTION_##name, value)
 #define CHOOSE_I2C(name, value) press_i2c(GSP_I2C_ACTION_##name, value)
+#define CHOOSE_SPI(name, value) press_spi(GSP_SPI_ACTION_##name, value)
 
 #define CHECK_TEXT(actual, expected) check_text(__LINE__, actual, expected)
 
@@ -48,6 +50,7 @@
 #define QR_SIZE       21
 #define QR_BLACK      0xA5 /* Distinct, to find the modules in memory. */
 #define I2C_BUF       16   /* The panel's data and read caps; the fixture matches. */
+#define SPI_BUF       64   /* The panel's longest read (SPI_LEN_MAX); the fixture matches. */
 
 /* ---- The fake GSP ---- */
 
@@ -239,6 +242,20 @@ static struct {
     size_t i2c_in_len;
     uint8_t i2c_read_bytes[I2C_BUF];
     size_t i2c_read_len;
+    /* The SPI tool's fake: the ports record what they were asked, a read answers
+     * from the scripted spi_read_bytes, and the ID tap answers from spi_jedec_id. */
+    esp_err_t spi_start_result, spi_stop_result, spi_jedec_result, spi_clock_result,
+        spi_read_result, spi_program_result, spi_erase_sector_result, spi_erase_chip_result;
+    int spi_starts, spi_stops, spi_jedecs, spi_clocks, spi_reads, spi_programs,
+        spi_erase_sectors, spi_erase_chips;
+    uint32_t spi_clock, spi_read_addr, spi_erase_addr, spi_program_addr, spi_program_len;
+    size_t spi_read_cap;
+    uint8_t spi_jedec_id[3];
+    uint8_t spi_in[SPI_BUF];
+    size_t spi_in_len;
+    uint8_t spi_read_bytes[SPI_BUF];
+    size_t spi_read_len;
+    bool spi_erase_chip_confirmed;
 } device;
 
 static uint8_t ring[1 << 20];
@@ -377,6 +394,91 @@ static esp_err_t port_i2c_transfer(void *ctx, app_i2c_transfer_t *request)
     return device.i2c_transfer_result;
 }
 
+static esp_err_t port_spi_start(void *ctx)
+{
+    CHECK(ctx == &device);
+    device.spi_starts++;
+    return device.spi_start_result;
+}
+
+static esp_err_t port_spi_stop(void *ctx)
+{
+    CHECK(ctx == &device);
+    device.spi_stops++;
+    return device.spi_stop_result;
+}
+
+static esp_err_t port_spi_jedec(void *ctx, uint8_t id[3])
+{
+    CHECK(ctx == &device);
+    device.spi_jedecs++;
+    if (device.spi_jedec_result != ESP_OK) {
+        return device.spi_jedec_result;
+    }
+    id[0] = device.spi_jedec_id[0];
+    id[1] = device.spi_jedec_id[1];
+    id[2] = device.spi_jedec_id[2];
+    device.status.spi.have_jedec = true; /* The ID is in force at once, as on the device. */
+    device.status.spi.jedec[0] = id[0];
+    device.status.spi.jedec[1] = id[1];
+    device.status.spi.jedec[2] = id[2];
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_set_clock(void *ctx, uint32_t hz)
+{
+    CHECK(ctx == &device);
+    device.spi_clocks++;
+    if (device.spi_clock_result == ESP_OK) {
+        device.spi_clock = hz;
+        device.status.spi.clock_hz = hz; /* The clock is in force at once, as on the device. */
+        device.status.spi.wiring_warning = hz > APP_SPI_CLOCK_WARN_HZ;
+    }
+    return device.spi_clock_result;
+}
+
+static esp_err_t port_spi_read(void *ctx, uint32_t addr, uint8_t *out, size_t cap, size_t *len)
+{
+    CHECK(ctx == &device && out != NULL && len != NULL);
+    device.spi_reads++;
+    device.spi_read_addr = addr;
+    device.spi_read_cap = cap;
+    if (device.spi_read_result != ESP_OK) {
+        return device.spi_read_result;
+    }
+    const size_t n = cap < device.spi_read_len ? cap : device.spi_read_len;
+    memcpy(out, device.spi_read_bytes, n);
+    *len = n;
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_program(void *ctx, uint32_t addr, const uint8_t *data, size_t len)
+{
+    CHECK(ctx == &device && data != NULL);
+    device.spi_programs++;
+    device.spi_program_addr = addr;
+    device.spi_program_len = len;
+    device.spi_in_len = len < SPI_BUF ? len : SPI_BUF;
+    memcpy(device.spi_in, data, device.spi_in_len);
+    return device.spi_program_result;
+}
+
+static esp_err_t port_spi_erase_sector(void *ctx, uint32_t addr)
+{
+    CHECK(ctx == &device);
+    device.spi_erase_sectors++;
+    device.spi_erase_addr = addr;
+    return device.spi_erase_sector_result;
+}
+
+static esp_err_t port_spi_erase_chip(void *ctx, bool confirmed)
+{
+    CHECK(ctx == &device);
+    device.spi_erase_chips++;
+    device.spi_erase_chip_confirmed = confirmed;
+    return device.spi_erase_chip_result;
+}
+
 /* One tool's grant, as the arbiter's snapshot reports it. */
 static void give_tool(app_pins_grant_t *grant, app_pin_tool_t tool, bool running, bool degraded,
                       const uint8_t *pins, uint8_t npins)
@@ -401,6 +503,10 @@ static app_panel_ports_t make_ports(void)
         .i2c_start = port_i2c_start, .i2c_stop = port_i2c_stop,
         .i2c_scan_request = port_i2c_scan_request, .i2c_set_rate = port_i2c_set_rate,
         .i2c_transfer = port_i2c_transfer,
+        .spi_start = port_spi_start, .spi_stop = port_spi_stop,
+        .spi_jedec = port_spi_jedec, .spi_set_clock = port_spi_set_clock,
+        .spi_read = port_spi_read, .spi_program = port_spi_program,
+        .spi_erase_sector = port_spi_erase_sector, .spi_erase_chip = port_spi_erase_chip,
     };
     return ports;
 }
@@ -411,6 +517,7 @@ static void start(size_t record_size)
     memset(&device, 0, sizeof(device));
     device.status.uart = (app_uart_settings_t)APP_UART_SETTINGS_DEFAULT;
     device.status.i2c.rate_hz = APP_I2C_RATE_DEFAULT_HZ; /* The driver's rate at start. */
+    device.status.spi.clock_hz = APP_SPI_CLOCK_DEFAULT_HZ; /* The driver's clock at start. */
     device.status.pin = PIN;
     const app_record_config_t config = { .buffer = ring, .capacity = record_size };
     CHECK(app_record_create(&config, &record) == ESP_OK);
@@ -451,6 +558,11 @@ static void press_uart(uint16_t action, uint32_t value)
 static void press_i2c(uint16_t action, uint32_t value)
 {
     press(APP_PANEL_SCENE_I2C, action, value);
+}
+
+static void press_spi(uint16_t action, uint32_t value)
+{
+    press(APP_PANEL_SCENE_SPI, action, value);
 }
 
 static void press_system(uint16_t action, uint32_t value)
@@ -1134,6 +1246,287 @@ static void test_i2c_start_stop_follows_the_bus_state(void)
     stop();
 }
 
+/* ---- SPI scene ---- */
+
+static void test_spi_strip_names_the_scene_and_the_clock(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_SPI);
+    ticks(1);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_STRIP_LABEL), "SPI");
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_RATE), "10 MHz");
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ID), ""); /* No ID read yet. */
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_STATE), "Bus down");
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_RESULT), "");
+    CHECK(!VISIBLE(GSP_SPI_BIND_RUNMK));
+    CHECK(!VISIBLE(GSP_SPI_BIND_OP_SHEET));
+    CHECK(!VISIBLE(GSP_SPI_BIND_SETTINGS_SHEET));
+    stop();
+}
+
+static void test_spi_start_stop_follows_the_bus_state(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_SPI);
+    ticks(1);
+    device.spi_start_result = ESP_ERR_INVALID_STATE;
+    PRESS_SPI(STARTSTOP);
+    CHECK(device.spi_starts == 1);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ALERT), "Start failed");
+    device.spi_start_result = ESP_OK;
+    ticks(ALERT_TICKS + 1); /* The failure is no news once it has aged out. */
+    PRESS_SPI(STARTSTOP);
+    CHECK(device.spi_starts == 2);
+    device.status.spi.running = true; /* The bus is up at the next status. */
+    ticks(STATUS_TICKS);
+    CHECK(VISIBLE(GSP_SPI_BIND_RUNMK));
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_STATE), "Bus up at 10 MHz");
+    PRESS_SPI(STARTSTOP);
+    CHECK(device.spi_stops == 1);
+    device.status.spi.running = false;
+    ticks(STATUS_TICKS);
+    CHECK(!VISIBLE(GSP_SPI_BIND_RUNMK));
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_STATE), "Bus down");
+    stop();
+}
+
+static void test_spi_id_tap_reads_the_flash(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_SPI);
+    ticks(1);
+    PRESS_SPI(JEDEC); /* The bus is down: the tap says why. */
+    CHECK(device.spi_jedecs == 0);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ALERT), "Start the bus first");
+    device.status.spi.running = true;
+    ticks(STATUS_TICKS);
+    device.spi_jedec_id[0] = 0xEF;
+    device.spi_jedec_id[1] = 0x40;
+    device.spi_jedec_id[2] = 0x18;
+    PRESS_SPI(JEDEC);
+    CHECK(device.spi_jedecs == 1);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_RESULT), "ID: EF 40 18");
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ID), "EF 40 18"); /* The readout follows the snapshot. */
+    device.spi_jedec_result = ESP_ERR_INVALID_RESPONSE;
+    PRESS_SPI(JEDEC);
+    CHECK(device.spi_jedecs == 2);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ALERT), "ID read failed 0x108");
+    stop();
+}
+
+static void test_spi_read_shows_the_bytes(void)
+{
+    start(sizeof(ring));
+    device.status.spi.running = true;
+    change_scene(APP_PANEL_SCENE_SPI);
+    ticks(1);
+    PRESS_SPI(READ); /* The op sheet opens in READ mode. */
+    CHECK(VISIBLE(GSP_SPI_BIND_OP_SHEET));
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_OP_TITLE), "READ");
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_LEN), "16"); /* The default length. */
+    CHOOSE_SPI(FOCUS, 0); /* The address field. */
+    PRESS_SPI(CLR); /* It starts as "000000". */
+    CHOOSE_SPI(KEY, 1);
+    CHOOSE_SPI(KEY, 2);
+    CHOOSE_SPI(KEY, 3);
+    CHOOSE_SPI(KEY, 4);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ADDR), "1234");
+    device.spi_read_len = 4;
+    device.spi_read_bytes[0] = 0xDE;
+    device.spi_read_bytes[1] = 0xAD;
+    device.spi_read_bytes[2] = 0xBE;
+    device.spi_read_bytes[3] = 0xEF;
+    PRESS_SPI(RUN);
+    CHECK(device.spi_reads == 1);
+    CHECK(device.spi_read_addr == 0x1234);
+    CHECK(device.spi_read_cap == 16); /* The length stepper sets the read size. */
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_RESULT), "read 0x001234: DE AD BE EF");
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_OUT), "DE AD BE EF");
+    /* The stepper's new size reaches the next read. */
+    for (int i = 0; i < 15; i++) {
+        PRESS_SPI(LEN_DN);
+    }
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_LEN), "1");
+    PRESS_SPI(RUN);
+    CHECK(device.spi_read_cap == 1);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_RESULT), "read 0x001234: DE");
+    stop();
+}
+
+static void test_spi_write_programs_the_bytes(void)
+{
+    start(sizeof(ring));
+    device.status.spi.running = true;
+    change_scene(APP_PANEL_SCENE_SPI);
+    ticks(1);
+    PRESS_SPI(WRITE);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_OP_TITLE), "WRITE");
+    /* Nothing is focused yet: the keys go to the data field. */
+    CHOOSE_SPI(KEY, 13);
+    CHOOSE_SPI(KEY, 14); /* D E */
+    CHOOSE_SPI(KEY, 10);
+    CHOOSE_SPI(KEY, 15); /* A F */
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_DATA), "DEAF");
+    PRESS_SPI(RUN);
+    CHECK(device.spi_programs == 1);
+    CHECK(device.spi_program_addr == 0); /* The address field still holds "000000". */
+    CHECK(device.spi_program_len == 2);
+    CHECK(device.spi_in_len == 2 && device.spi_in[0] == 0xDE && device.spi_in[1] == 0xAF);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_RESULT), "wrote 2 bytes at 0x000000");
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_OUT), "wrote 2 bytes");
+    /* An empty data field writes nothing. */
+    PRESS_SPI(OP_CLOSE);
+    PRESS_SPI(WRITE);
+    PRESS_SPI(RUN);
+    CHECK(device.spi_programs == 1);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ALERT), "No bytes to write");
+    stop();
+}
+
+static void test_spi_erase_sector_and_chip_confirmation(void)
+{
+    start(sizeof(ring));
+    device.status.spi.running = true;
+    change_scene(APP_PANEL_SCENE_SPI);
+    ticks(1);
+    PRESS_SPI(ERASE);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_OP_TITLE), "ERASE");
+    CHOOSE_SPI(FOCUS, 0);
+    PRESS_SPI(CLR);
+    CHOOSE_SPI(KEY, 1);
+    CHOOSE_SPI(KEY, 2);
+    CHOOSE_SPI(KEY, 3);
+    CHOOSE_SPI(KEY, 4);
+    CHOOSE_SPI(KEY, 5);
+    CHOOSE_SPI(KEY, 6);
+    PRESS_SPI(RUN);
+    CHECK(device.spi_erase_sectors == 1);
+    CHECK(device.spi_erase_addr == 0x123456); /* The service rounds the address down. */
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_RESULT), "sector 0x123000 erased");
+    /* Chip erase needs its confirmation: the first tap arms, the second runs. */
+    PRESS_SPI(CHIP);
+    CHECK(device.spi_erase_chips == 0);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_OUT), "Tap Chip again to erase all");
+    PRESS_SPI(CHIP);
+    CHECK(device.spi_erase_chips == 1);
+    CHECK(device.spi_erase_chip_confirmed);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_RESULT), "chip erased");
+    /* Reopening the sheet disarms the armed chip key. */
+    PRESS_SPI(OP_CLOSE);
+    PRESS_SPI(ERASE);
+    PRESS_SPI(CHIP);
+    CHECK(device.spi_erase_chips == 1); /* One tap only arms again. */
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_OUT), "Tap Chip again to erase all");
+    stop();
+}
+
+static void test_spi_clock_choice_shows_in_force(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_SPI);
+    ticks(1);
+    CHECK(VISIBLE(GSP_SPI_BIND_ON_CLOCK_10M));
+    CHECK(!VISIBLE(GSP_SPI_BIND_ON_CLOCK_100K));
+    CHECK(!VISIBLE(GSP_SPI_BIND_ON_CLOCK_1M));
+    CHECK(!VISIBLE(GSP_SPI_BIND_ON_CLOCK_40M));
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_RATE), "10 MHz");
+    CHOOSE_SPI(CLOCK, APP_SPI_CLOCK_MAX_HZ);
+    CHECK(device.spi_clock == APP_SPI_CLOCK_MAX_HZ);
+    CHECK(!VISIBLE(GSP_SPI_BIND_ON_CLOCK_10M));
+    CHECK(VISIBLE(GSP_SPI_BIND_ON_CLOCK_40M));
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_RATE), "40 MHz!"); /* The wiring warning rides along. */
+    device.status.spi.running = true;
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_STATE), "Bus up at 40 MHz - wiring!");
+    CHOOSE_SPI(CLOCK, APP_SPI_CLOCK_MIN_HZ);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_RATE), "100 kHz");
+    CHECK(VISIBLE(GSP_SPI_BIND_ON_CLOCK_100K));
+    CHECK(!VISIBLE(GSP_SPI_BIND_ON_CLOCK_40M));
+    /* A refused clock change says so and keeps the clock in force. */
+    device.spi_clock_result = ESP_ERR_INVALID_ARG;
+    CHOOSE_SPI(CLOCK, 1000000);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ALERT), "Clock not applied");
+    CHECK(device.spi_clock == APP_SPI_CLOCK_MIN_HZ);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_RATE), "100 kHz");
+    stop();
+}
+
+static void test_spi_gear_opens_and_closes_the_sheet(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_SPI);
+    ticks(1);
+    CHECK(!VISIBLE(GSP_SPI_BIND_SETTINGS_SHEET));
+    PRESS_SPI(GEAR);
+    CHECK(VISIBLE(GSP_SPI_BIND_SETTINGS_SHEET));
+    PRESS_SPI(SETTINGS_CLOSE);
+    CHECK(!VISIBLE(GSP_SPI_BIND_SETTINGS_SHEET));
+    stop();
+}
+
+static void test_spi_keypad_edits_the_focused_field(void)
+{
+    start(sizeof(ring));
+    device.status.spi.running = true;
+    change_scene(APP_PANEL_SCENE_SPI);
+    ticks(1);
+    PRESS_SPI(READ);
+    /* Nothing is focused yet: the keys go to the data field. */
+    CHOOSE_SPI(KEY, 1);
+    CHOOSE_SPI(KEY, 2);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_DATA), "12");
+    CHOOSE_SPI(FOCUS, 0); /* The address field. */
+    PRESS_SPI(CLR); /* It starts as "000000". */
+    CHOOSE_SPI(KEY, 3);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ADDR), "3");
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_DATA), "12"); /* The data stays. */
+    PRESS_SPI(DEL);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ADDR), "");
+    /* The address takes six digits at most. */
+    for (int i = 0; i < 7; i++) {
+        CHOOSE_SPI(KEY, 1);
+    }
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ADDR), "111111");
+    /* The length stepper stays inside 1..SPI_LEN_MAX. */
+    for (int i = 0; i < 70; i++) {
+        PRESS_SPI(LEN_UP);
+    }
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_LEN), "64");
+    for (int i = 0; i < 70; i++) {
+        PRESS_SPI(LEN_DN);
+    }
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_LEN), "1");
+    stop();
+}
+
+static void test_spi_op_failures_show_alerts(void)
+{
+    start(sizeof(ring));
+    device.status.spi.running = true;
+    change_scene(APP_PANEL_SCENE_SPI);
+    ticks(1);
+    PRESS_SPI(READ);
+    device.spi_read_result = ESP_ERR_INVALID_STATE;
+    PRESS_SPI(RUN);
+    CHECK(device.spi_reads == 1);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ALERT), "Bus is down");
+    device.spi_read_result = ESP_ERR_TIMEOUT;
+    PRESS_SPI(RUN);
+    CHECK(device.spi_reads == 2);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ALERT), "Flash busy at 0x000000");
+    device.spi_read_result = ESP_ERR_INVALID_RESPONSE;
+    PRESS_SPI(RUN);
+    CHECK(device.spi_reads == 3);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ALERT), "Op failed 0x108");
+    /* An op on a down bus never reaches the service. */
+    device.status.spi.running = false;
+    ticks(STATUS_TICKS);
+    PRESS_SPI(RUN);
+    CHECK(device.spi_reads == 3);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ALERT), "Start the bus first");
+    stop();
+}
+
 /* ---- Wiring table ---- */
 
 static void test_wiring_table_colors(void)
@@ -1186,7 +1579,7 @@ static void test_degraded_adc_renders_owned_by_spi(void)
 }
 
 /* R13b: a tap on a lit instrument pin goes to the owning tool's scene. The running
- * tool holding the pin wins over the static map; only UART has a scene so far. */
+ * tool holding the pin wins over the static map; UART, I2C and SPI have scenes. */
 static void test_pin_tap_goes_to_the_owning_scene(void)
 {
     start(sizeof(ring));
@@ -1211,10 +1604,10 @@ static void test_pin_tap_prefers_the_snapshot_holder(void)
     device.status.ntools = APP_PIN_TOOL_COUNT;
     change_scene(APP_PANEL_SCENE_SYSTEM);
     ticks(1);
-    /* GPIO 10: the static map would say UART, but a running tool holds it, and that
-     * tool has no scene yet, so the tap does nothing. */
+    /* GPIO 10: the static map would say UART, but the running SPI tool holds it,
+     * so the tap goes to the holder's scene, not the map's. */
     press_system(GSP_SYSTEM_ACTION_PIN, 8);
-    CHECK(device.goto_calls == 0);
+    CHECK(device.goto_calls == 1 && device.last_goto == APP_PANEL_SCENE_SPI);
     stop();
 }
 
@@ -1224,8 +1617,8 @@ static void test_pin_tap_without_a_scene_does_nothing(void)
     change_scene(APP_PANEL_SCENE_SYSTEM);
     ticks(1);
     /* No tool runs: the static map answers, and its tools have no scene yet.
-     * I2C is left out: since Task 7 it has a scene (see the test below). */
-    press_system(GSP_SYSTEM_ACTION_PIN, 33); /* H2 P1, GPIO 55: SPI. */
+     * I2C and SPI are left out: since Tasks 7-8 they have scenes (see the tests
+     * below). */
     press_system(GSP_SYSTEM_ACTION_PIN, 2);  /* H1 P2, GPIO 46: unmapped. */
     press_system(GSP_SYSTEM_ACTION_PIN, 20); /* H1 P20, a power pin. */
     CHECK(device.goto_calls == 0);
@@ -1241,6 +1634,18 @@ static void test_pin_tap_on_an_i2c_pin_goes_to_the_i2c_scene(void)
     press_system(GSP_SYSTEM_ACTION_PIN, 16); /* H1 P16, GPIO 0: the I2C tool. */
     CHECK(device.goto_calls == 1 && device.last_goto == APP_PANEL_SCENE_I2C);
     CHECK(device.scene_changes == 2 && device.last_scene == APP_PANEL_SCENE_I2C);
+    stop();
+}
+
+/* R13b/T8: the SPI header pins go to the SPI scene. */
+static void test_pin_tap_on_an_spi_pin_goes_to_the_spi_scene(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    ticks(1);
+    press_system(GSP_SYSTEM_ACTION_PIN, 33); /* H2 P1, GPIO 55: the SPI tool. */
+    CHECK(device.goto_calls == 1 && device.last_goto == APP_PANEL_SCENE_SPI);
+    CHECK(device.scene_changes == 2 && device.last_scene == APP_PANEL_SCENE_SPI);
     stop();
 }
 
@@ -1607,6 +2012,14 @@ static void test_arguments(void)
     REQUIRE_PORT(i2c_scan_request);
     REQUIRE_PORT(i2c_set_rate);
     REQUIRE_PORT(i2c_transfer);
+    REQUIRE_PORT(spi_start);
+    REQUIRE_PORT(spi_stop);
+    REQUIRE_PORT(spi_jedec);
+    REQUIRE_PORT(spi_set_clock);
+    REQUIRE_PORT(spi_read);
+    REQUIRE_PORT(spi_program);
+    REQUIRE_PORT(spi_erase_sector);
+    REQUIRE_PORT(spi_erase_chip);
 #undef REQUIRE_PORT
 }
 
@@ -1672,12 +2085,23 @@ int main(void)
     RUN_TEST(test_i2c_nak_shows_an_alert);
     RUN_TEST(test_i2c_rate_choice_shows_in_force);
     RUN_TEST(test_i2c_start_stop_follows_the_bus_state);
+    RUN_TEST(test_spi_strip_names_the_scene_and_the_clock);
+    RUN_TEST(test_spi_start_stop_follows_the_bus_state);
+    RUN_TEST(test_spi_id_tap_reads_the_flash);
+    RUN_TEST(test_spi_read_shows_the_bytes);
+    RUN_TEST(test_spi_write_programs_the_bytes);
+    RUN_TEST(test_spi_erase_sector_and_chip_confirmation);
+    RUN_TEST(test_spi_clock_choice_shows_in_force);
+    RUN_TEST(test_spi_gear_opens_and_closes_the_sheet);
+    RUN_TEST(test_spi_keypad_edits_the_focused_field);
+    RUN_TEST(test_spi_op_failures_show_alerts);
     RUN_TEST(test_wiring_table_colors);
     RUN_TEST(test_degraded_adc_renders_owned_by_spi);
     RUN_TEST(test_pin_tap_goes_to_the_owning_scene);
     RUN_TEST(test_pin_tap_prefers_the_snapshot_holder);
     RUN_TEST(test_pin_tap_without_a_scene_does_nothing);
     RUN_TEST(test_pin_tap_on_an_i2c_pin_goes_to_the_i2c_scene);
+    RUN_TEST(test_pin_tap_on_an_spi_pin_goes_to_the_spi_scene);
     RUN_TEST(test_run_rows_list_the_running_tools);
     RUN_TEST(test_stop_button_stops_only_its_tool);
     RUN_TEST(test_suite_info);

@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  I2C_EEPROM_FIRST, I2C_EEPROM_LAST, I2C_MAX_READ, I2C_RATES, I2C_SCAN_FIRST, I2C_SCAN_LAST, TOOL_IDS,
-  confirmCommand, createToolState, formatHexResult, handleServerMessage, i2cCommand, isEepromAddress,
-  parseHexData, parseScalar, scanRows, toolCommand,
+  I2C_EEPROM_FIRST, I2C_EEPROM_LAST, I2C_MAX_READ, I2C_RATES, I2C_SCAN_FIRST, I2C_SCAN_LAST,
+  SPI_ADDR_MAX, SPI_CLOCKS, SPI_MAX_DATA, SPI_MAX_READ, SPI_WARN_HZ, TOOL_IDS,
+  confirmCommand, createToolState, formatHexResult, formatSpiDump, formatSpiId, handleServerMessage,
+  i2cCommand, isEepromAddress, parseHexData, parseScalar, scanRows, spiClockText, spiCommand, toolCommand,
 } from "../../components/app_web/web/tools.js";
 
 test("TOOL_IDS is the rail order, UART first", () => {
@@ -204,4 +205,75 @@ test("formatHexResult shows the read bytes space-separated and uppercase", () =>
   assert.equal(formatHexResult(""), "");
   assert.equal(formatHexResult("abc"), "AB", "an unpaired trailing nibble stops the run");
   assert.equal(formatHexResult(null), "");
+});
+
+test("the SPI caps, clocks and warning threshold are the settled ones", () => {
+  assert.equal(SPI_MAX_READ, 250);
+  assert.equal(SPI_MAX_DATA, 320);
+  assert.equal(SPI_ADDR_MAX, 0xffffff, "the flash address space is 24 bits");
+  assert.deepEqual(SPI_CLOCKS, [100_000, 1_000_000, 10_000_000, 40_000_000]);
+  assert.equal(SPI_WARN_HZ, 10_000_000, "above this the bench wiring warning applies");
+});
+
+test("spiCommand shapes each verb and refuses bad arguments", () => {
+  assert.deepEqual(spiCommand("jedec"), { t: "tool", tool: "spi", cmd: "jedec" });
+  assert.deepEqual(spiCommand("state"), { t: "tool", tool: "spi", cmd: "state" });
+  assert.deepEqual(spiCommand("set_clock", { hz: 40_000_000 }),
+    { t: "tool", tool: "spi", cmd: "set_clock", args: { hz: 40_000_000 } });
+  assert.deepEqual(spiCommand("read", { addr: 0x1000, len: 16 }),
+    { t: "tool", tool: "spi", cmd: "read", args: { addr: 0x1000, len: 16 } });
+  assert.deepEqual(spiCommand("program", { addr: 0, data: "DEADBEEF" }),
+    { t: "tool", tool: "spi", cmd: "program", args: { addr: 0, data: "deadbeef" } });
+  assert.deepEqual(spiCommand("verify", { addr: "0", data: "aa" }),
+    { t: "tool", tool: "spi", cmd: "verify", args: { addr: 0, data: "aa" } });
+  assert.deepEqual(spiCommand("raw", { addr: 0xff, data: "01" }),
+    { t: "tool", tool: "spi", cmd: "raw", args: { addr: 0xff, data: "01" } });
+  assert.deepEqual(spiCommand("erase_sector", { addr: 0x2000 }),
+    { t: "tool", tool: "spi", cmd: "erase_sector", args: { addr: 0x2000 } });
+  assert.deepEqual(spiCommand("erase_chip", { confirmed: true }),
+    { t: "tool", tool: "spi", cmd: "erase_chip", args: { confirmed: true } });
+  /* Bad or missing arguments give no message rather than a malformed one. */
+  assert.equal(spiCommand("set_clock", { hz: 0 }), null);
+  assert.equal(spiCommand("read", { addr: SPI_ADDR_MAX + 1, len: 1 }), null, "the address is 24 bits");
+  assert.equal(spiCommand("read", { addr: 0, len: 0 }), null);
+  assert.equal(spiCommand("read", { addr: 0, len: SPI_MAX_READ + 1 }), null, "over the read cap");
+  assert.equal(spiCommand("program", { addr: 0 }), null, "program needs data");
+  assert.equal(spiCommand("program", { addr: 0, data: "" }), null, "a program never moves no bytes");
+  assert.deepEqual(spiCommand("program", { addr: 0, data: "ab".repeat(SPI_MAX_DATA) }),
+    { t: "tool", tool: "spi", cmd: "program", args: { addr: 0, data: "ab".repeat(SPI_MAX_DATA) } },
+    "exactly the data cap is fine");
+  assert.equal(spiCommand("program", { addr: 0, data: "ab".repeat(SPI_MAX_DATA + 1) }), null,
+    "over the data cap");
+  assert.equal(spiCommand("erase_chip", { confirmed: false }), null, "the chip erase needs the confirmed flag");
+  assert.equal(spiCommand("erase_chip"), null);
+  assert.equal(spiCommand("bogus"), null);
+});
+
+test("formatSpiId shows the JEDEC ID space-separated and uppercase", () => {
+  assert.equal(formatSpiId("ef4018"), "EF 40 18");
+  assert.equal(formatSpiId("EF4018"), "EF 40 18");
+  assert.equal(formatSpiId("ef401"), "", "six hex digits or nothing");
+  assert.equal(formatSpiId("ef40182"), "");
+  assert.equal(formatSpiId("zzzzzz"), "");
+  assert.equal(formatSpiId(null), "");
+});
+
+test("formatSpiDump shows the read bytes with addresses, sixteen to a line", () => {
+  assert.equal(formatSpiDump("deadbeef", 0x1000), "001000: DE AD BE EF");
+  assert.equal(formatSpiDump("ff"), "000000: FF", "the address starts at zero");
+  /* The addresses count up with the bytes, six digits, through the 24-bit space. */
+  assert.equal(formatSpiDump("00".repeat(16) + "11", 0xfff8),
+    "00FFF8: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n010008: 11");
+  /* A non-hex nibble stops the run, as formatHexResult does. */
+  assert.equal(formatSpiDump("deadbeeZf"), "000000: DE AD BE");
+  assert.equal(formatSpiDump(null), "");
+});
+
+test("spiClockText spells the clocks the views offer", () => {
+  assert.equal(spiClockText(100_000), "100 kHz");
+  assert.equal(spiClockText(1_000_000), "1 MHz");
+  assert.equal(spiClockText(10_000_000), "10 MHz");
+  assert.equal(spiClockText(40_000_000), "40 MHz");
+  assert.equal(spiClockText(0), "");
+  assert.equal(spiClockText(null), "");
 });

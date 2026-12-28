@@ -7,6 +7,7 @@
 #include "app_i2c.h"
 #include "app_net.h"
 #include "app_pins.h"
+#include "app_spi.h"
 #include "app_uart.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -45,6 +46,7 @@ static void status(void *ctx, app_panel_status_t *out)
     app_net_get_info(&out->net);
     out->uart = app_uart_get_settings();
     app_i2c_snapshot(&out->i2c);
+    app_spi_snapshot(&out->spi);
     out->rx_bytes = stats.rx_bytes;
     out->overruns = stats.overruns;
     out->pin = app_auth_pin(ports->auth);
@@ -124,6 +126,11 @@ static esp_err_t stop_tool(void *ctx, int tool)
          * leave the bus up. */
         return app_i2c_stop();
     }
+    if (tool == APP_PIN_TOOL_SPI) {
+        /* The same ownership as I2C: the SPI service holds the bus and its pin
+         * grant together, so stopping it releases the grant it took at start. */
+        return app_spi_stop();
+    }
     return app_pins_stop((app_pin_tool_t)tool);
 }
 
@@ -162,6 +169,63 @@ static esp_err_t i2c_transfer(void *ctx, app_i2c_transfer_t *request)
         request->out_len = request->len;
     }
     return err;
+}
+
+/* The SPI service runs synchronously on the caller's task and takes no context;
+ * the ports only forward. An erase holds the UI loop until the flash reports
+ * ready, which the scene confirms before it starts. */
+static esp_err_t spi_start(void *ctx)
+{
+    (void)ctx;
+    return app_spi_start();
+}
+
+static esp_err_t spi_stop(void *ctx)
+{
+    (void)ctx;
+    return app_spi_stop();
+}
+
+static esp_err_t spi_jedec(void *ctx, uint8_t id[3])
+{
+    (void)ctx;
+    return app_spi_jedec(id);
+}
+
+static esp_err_t spi_set_clock(void *ctx, uint32_t hz)
+{
+    (void)ctx;
+    return app_spi_set_clock(hz);
+}
+
+static esp_err_t spi_read(void *ctx, uint32_t addr, uint8_t *out, size_t cap, size_t *len)
+{
+    (void)ctx;
+    /* The service reads exactly cap bytes or fails, so a success fills all of
+     * the buffer; the port reports the count the panel's contract asks for. */
+    const esp_err_t err = app_spi_read(addr, out, cap);
+    if (err == ESP_OK && len != NULL) {
+        *len = cap;
+    }
+    return err;
+}
+
+static esp_err_t spi_program(void *ctx, uint32_t addr, const uint8_t *data, size_t len)
+{
+    (void)ctx;
+    return app_spi_program(addr, data, len);
+}
+
+static esp_err_t spi_erase_sector(void *ctx, uint32_t addr)
+{
+    (void)ctx;
+    return app_spi_erase_sector(addr);
+}
+
+static esp_err_t spi_erase_chip(void *ctx, bool confirmed)
+{
+    (void)ctx;
+    return app_spi_erase_chip(confirmed);
 }
 
 static void retry_wifi(void *ctx)
@@ -247,6 +311,14 @@ esp_err_t panel_ports_create(esp_gsp_handle_t ui, app_record_handle_t record,
         .i2c_scan_request = i2c_scan_request,
         .i2c_set_rate = i2c_set_rate,
         .i2c_transfer = i2c_transfer,
+        .spi_start = spi_start,
+        .spi_stop = spi_stop,
+        .spi_jedec = spi_jedec,
+        .spi_set_clock = spi_set_clock,
+        .spi_read = spi_read,
+        .spi_program = spi_program,
+        .spi_erase_sector = spi_erase_sector,
+        .spi_erase_chip = spi_erase_chip,
     };
     return ESP_OK;
 

@@ -226,5 +226,17 @@
     </div>
   </form>
 </dialog>
+
+<dialog id="confirm-spi-erase" aria-labelledby="confirm-spi-erase-title">
+  <form method="dialog">
+    <h2 id="confirm-spi-erase-title">Erase the whole chip?</h2>
+    <p>This erases every byte of the SPI flash and holds the bus while it works —
+    it can take minutes. It cannot be undone.</p>
+    <div class="pair">
+      <button value="cancel" autofocus>Keep the data</button>
+      <button value="erase" class="primary">Erase chip</button>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>

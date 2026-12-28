@@ -970,8 +970,8 @@ test("the rail switches views and never starts a tool", async () => {
   await openPage();
   await page.shows("Welcome to Buildroot");
   assert.equal(await selected(), "uart");
-  /* I2C has a real view of its own (tested below); the rest are still stubs. */
-  for (const id of ["spi", "adc", "pwm"]) {
+  /* I2C and SPI have real views of their own (tested below); the rest are still stubs. */
+  for (const id of ["adc", "pwm"]) {
     await page.click(`#rail-list [data-tool="${id}"]`);
     assert.equal(await page.visible(`#view-${id}`), true, `the ${id} view shows`);
     assert.equal(await page.visible("#view-uart"), false, "the terminal hides");
@@ -1048,6 +1048,83 @@ test("the I2C view scans, lists the hits and round-trips a register", async () =
   /* Close puts the comm panel away. */
   await page.click("[data-i2c-close]");
   assert.equal(await page.visible("#view-i2c [data-i2c-comm]"), false);
+  finish();
+});
+
+test("the SPI view reads the ID, round-trips the flash and confirms the chip erase", async () => {
+  await openPage();
+  await until("the status", async () => await page.text("#format") === "115200 8N1");
+  await page.click('#rail-list [data-tool="spi"]');
+  assert.equal(await page.visible("#view-spi"), true);
+  assert.equal(await page.text("#view-spi .tool-name"), "SPI");
+  assert.equal(await page.text('[data-run="spi"]'), "stopped");
+  assert.equal(await page.text('[data-run-button="spi"]'), "Start");
+
+  /* With the bus down the device refuses the op with the driver's INVALID_STATE. */
+  await page.click("[data-spi-jedec]");
+  await page.notice(/SPI command failed \(0x103\)/);
+
+  /* Start, then the ID readout fills; the state ask marks the default clock. */
+  await page.click('[data-run-button="spi"]');
+  await until("the SPI marker", async () => await marker("spi") === "true");
+  await until("the running button", async () => await page.text('[data-run-button="spi"]') === "Stop");
+  await until("the default clock mark", async () =>
+    await page.run(`document.querySelector('[data-spi-clock="10000000"]').getAttribute("aria-pressed")`) === "true");
+  await page.click("[data-spi-jedec]");
+  await until("the ID readout", async () => await page.text("[data-spi-id]") === "EF 40 18");
+  assert.equal(await page.text("[data-spi-out]"), "ID EF 40 18");
+
+  /* Program, verify and read round-trip through the scripted chip, NOR-style. */
+  await page.run(`document.querySelector("[data-spi-addr]").value = "001000"`);
+  await page.run(`document.querySelector("[data-spi-data]").value = "DEADBEEF"`);
+  await page.click("[data-spi-program]");
+  await until("the wrote line", async () => await page.text("[data-spi-out]") === "wrote 4 bytes at 0x001000");
+  await page.click("[data-spi-verify]");
+  await until("the match", async () => await page.text("[data-spi-out]") === "match");
+  await page.run(`document.querySelector("[data-spi-data]").value = "DEADBEEC"`);
+  await page.click("[data-spi-verify]");
+  await until("the mismatch", async () => await page.text("[data-spi-out]") === "mismatch at offset 0x0003");
+  await page.run(`document.querySelector("[data-spi-len]").value = "4"`);
+  await page.click("[data-spi-read]");
+  await until("the read-back", async () => await page.text("[data-spi-out]") === "001000: DE AD BE EF");
+
+  /* The sector erase clears the programmed bytes back to blank. */
+  await page.click("[data-spi-erase_sector]");
+  await until("the sector line", async () => await page.text("[data-spi-out]") === "sector 0x001000 erased");
+  await page.click("[data-spi-read]");
+  await until("the blanked sector", async () => await page.text("[data-spi-out]") === "001000: FF FF FF FF");
+
+  /* The chip erase asks first: cancel sends nothing, accept erases the chip. */
+  await page.run(`document.querySelector("[data-spi-addr]").value = "002000"`);
+  await page.run(`document.querySelector("[data-spi-data]").value = "CAFE"`);
+  await page.click("[data-spi-program]");
+  await until("the second write", async () => await page.text("[data-spi-out]") === "wrote 2 bytes at 0x002000");
+  await page.click("[data-spi-erase_chip]");
+  await until("the erase dialog", () => page.run(`document.querySelector("#confirm-spi-erase").open`));
+  await page.click('#confirm-spi-erase button[value="cancel"]');
+  await until("the dialog closes", async () => await page.run(`document.querySelector("#confirm-spi-erase").open`) === false);
+  assert.equal(device.toolMessages.some((m) => m.cmd === "erase_chip"), false, "cancel sends nothing");
+  await page.click("[data-spi-erase_chip]");
+  await until("the erase dialog again", () => page.run(`document.querySelector("#confirm-spi-erase").open`));
+  await page.click('#confirm-spi-erase button[value="erase"]');
+  await until("the erased line", async () => await page.text("[data-spi-out]") === "chip erased");
+  assert.deepEqual(device.toolMessages.find((m) => m.cmd === "erase_chip"), {
+    t: "tool", tool: "spi", cmd: "erase_chip", args: { confirmed: true },
+  });
+  await page.run(`document.querySelector("[data-spi-addr]").value = "002000"`);
+  await page.click("[data-spi-read]");
+  await until("the blanked chip", async () => await page.text("[data-spi-out]") === "002000: FF FF FF FF");
+
+  /* The clock selector marks the clock in force and names the warning. */
+  await page.click('[data-spi-clock="40000000"]');
+  await until("the 40 MHz mark", async () =>
+    await page.run(`document.querySelector('[data-spi-clock="40000000"]').getAttribute("aria-pressed")`) === "true");
+  assert.equal(await page.text("[data-spi-out]"),
+    "clock 40 MHz — above 10 MHz the wiring warning applies");
+  await page.click('[data-spi-clock="100000"]');
+  await until("the 100 kHz mark", async () =>
+    await page.run(`document.querySelector('[data-spi-clock="100000"]').getAttribute("aria-pressed")`) === "true");
+  assert.equal(await page.text("[data-spi-out]"), "clock 100 kHz");
   finish();
 });
 

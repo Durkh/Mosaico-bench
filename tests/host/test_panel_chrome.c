@@ -309,6 +309,66 @@ static esp_err_t port_i2c_transfer(void *ctx, app_i2c_transfer_t *request)
     return ESP_OK;
 }
 
+/* The SPI ports: create demands them, but no chrome test touches the SPI scene. */
+static esp_err_t port_spi_start(void *ctx)
+{
+    (void)ctx;
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_stop(void *ctx)
+{
+    (void)ctx;
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_jedec(void *ctx, uint8_t id[3])
+{
+    (void)ctx;
+    (void)id;
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_set_clock(void *ctx, uint32_t hz)
+{
+    (void)ctx;
+    (void)hz;
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_read(void *ctx, uint32_t addr, uint8_t *out, size_t cap, size_t *len)
+{
+    (void)ctx;
+    (void)addr;
+    (void)out;
+    (void)cap;
+    (void)len;
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_program(void *ctx, uint32_t addr, const uint8_t *data, size_t len)
+{
+    (void)ctx;
+    (void)addr;
+    (void)data;
+    (void)len;
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_erase_sector(void *ctx, uint32_t addr)
+{
+    (void)ctx;
+    (void)addr;
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_erase_chip(void *ctx, bool confirmed)
+{
+    (void)ctx;
+    (void)confirmed;
+    return ESP_OK;
+}
+
 static void start(void)
 {
     memset(&gsp, 0, sizeof(gsp));
@@ -323,6 +383,10 @@ static void start(void)
         .i2c_start = port_i2c_start, .i2c_stop = port_i2c_stop,
         .i2c_scan_request = port_i2c_scan_request, .i2c_set_rate = port_i2c_set_rate,
         .i2c_transfer = port_i2c_transfer,
+        .spi_start = port_spi_start, .spi_stop = port_spi_stop, .spi_jedec = port_spi_jedec,
+        .spi_set_clock = port_spi_set_clock, .spi_read = port_spi_read,
+        .spi_program = port_spi_program, .spi_erase_sector = port_spi_erase_sector,
+        .spi_erase_chip = port_spi_erase_chip,
     };
     CHECK(app_panel_create(UI, &ports, &panel) == ESP_GSP_OK);
 }

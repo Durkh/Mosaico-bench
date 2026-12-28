@@ -55,6 +55,16 @@ const TOOL_MAPS = {
   pwm: { required: [38], optional: [] },
 };
 
+/* The scripted SPI flash: a 64 KiB part, blank (0xFF) until programmed, with
+ * the demo chip's JEDEC ID and the clock range the service accepts. */
+const SPI_MEM_SIZE = 0x10000;
+const SPI_MEM_MASK = SPI_MEM_SIZE - 1;
+const SPI_MIN_CLOCK = 100_000;
+const SPI_MAX_CLOCK = 40_000_000;
+const SPI_DEFAULT_CLOCK = 10_000_000;
+const SPI_WARN_HZ = 10_000_000;
+const SPI_JEDEC_ID = "ef4018";
+
 const PROMPT = "# ";
 const BOOT_LOG = [
   [0.000, "U-Boot 2024.01 (May 14 2024 - 09:12:31 +0000)"],
@@ -130,6 +140,7 @@ export class MockDevice {
   #pendings = new Map();  /* tool -> {viewer, id} of a start that waits for a confirm. */
   #i2c = { rate: 100_000 };  /* The scripted bus: the rate in force. */
   #i2cFile = new Map();   /* "addr:reg" -> the bytes the comm panel wrote there. */
+  #spi = { clock: SPI_DEFAULT_CLOCK, mem: Buffer.alloc(SPI_MEM_SIZE, 0xff), have_jedec: false };
 
   constructor() {
     this.#server = http.createServer((request, response) => {
@@ -259,6 +270,8 @@ export class MockDevice {
     /* The scripted bus starts over too: the default rate and an empty register file. */
     this.#i2c = { rate: 100_000 };
     this.#i2cFile = new Map();
+    /* The scripted flash starts over too: the default clock and a blank chip. */
+    this.#spi = { clock: SPI_DEFAULT_CLOCK, mem: Buffer.alloc(SPI_MEM_SIZE, 0xff), have_jedec: false };
     this.stats = { rx: 0, tx: 0, overruns: 0, line_errors: 0, dropped: 0 };
     this.#startedAt = performance.now();
     if (!bootLog) return;
@@ -504,6 +517,11 @@ export class MockDevice {
       this.#i2cOp(viewer, message);
       return;
     }
+    /* The SPI channel carries the scripted flash's ops beyond start/stop. */
+    if (tool === "spi" && cmd !== "start" && cmd !== "stop") {
+      this.#spiOp(viewer, message);
+      return;
+    }
     if (cmd !== "start" && cmd !== "stop") {
       viewer.replies.push({ t: "tool_result", tool, cmd, ok: false, error: "bad_request" });
       return;
@@ -607,6 +625,110 @@ export class MockDevice {
     let data = "";
     for (let i = 0; i < len; i++) data += (stored[i] ?? 0).toString(16).padStart(2, "0");
     return data;
+  }
+
+  /* The scripted SPI flash: the JEDEC read always answers with the demo part's
+   * ID, and the memory keeps what the panel programmed NOR-style (a program
+   * only clears bits), so a round-trip read returns the same bytes. With the
+   * bus down the driver answers ESP_ERR_INVALID_STATE, whose hex code the page
+   * shows. */
+  #spiOp(viewer, message) {
+    const { cmd, args = {} } = message;
+    const result = (ok, data) => viewer.replies.push({ t: "tool_result", tool: "spi", cmd, ok, data });
+    const fail = (error, code) => viewer.replies.push({ t: "tool_result", tool: "spi", cmd, ok: false, error, code });
+    const bad = () => fail("bad_request");
+    if (!this.#pins.get("spi").running) {
+      fail("tool", "103"); /* ESP_ERR_INVALID_STATE: the bus is down. */
+      return;
+    }
+    const flash = this.#spi;
+    switch (cmd) {
+      case "jedec":
+        flash.have_jedec = true;
+        result(true, { id: SPI_JEDEC_ID });
+        return;
+      case "state":
+        result(true, this.#spiState());
+        return;
+      case "set_clock": {
+        const hz = scalar(args.hz);
+        if (hz === null || hz < SPI_MIN_CLOCK || hz > SPI_MAX_CLOCK) return bad();
+        flash.clock = hz;
+        result(true, { hz, warning: hz > SPI_WARN_HZ });
+        return;
+      }
+      case "read": {
+        const addr = scalar(args.addr);
+        const len = scalar(args.len);
+        if (addr === null || addr < 0 || addr > 0xffffff || len === null || len < 1 || len > 250) return bad();
+        result(true, { data: this.#spiRead(addr, len) });
+        return;
+      }
+      case "program": {
+        const addr = scalar(args.addr);
+        const data = hexBytes(args.data);
+        if (addr === null || addr < 0 || addr > 0xffffff || data === null || data.length === 0 || data.length > 320) return bad();
+        let at = addr & SPI_MEM_MASK;
+        for (const byte of data) flash.mem[at++ & SPI_MEM_MASK] &= byte; /* NOR: clear bits only. */
+        result(true, null);
+        return;
+      }
+      case "verify": {
+        const addr = scalar(args.addr);
+        const data = hexBytes(args.data);
+        if (addr === null || addr < 0 || addr > 0xffffff || data === null || data.length === 0 || data.length > 320) return bad();
+        /* A mismatch is the answer, not an error: the offset of the first byte
+         * that differs, exactly as the service reports it. */
+        let firstBad = 0;
+        let at = addr & SPI_MEM_MASK;
+        while (firstBad < data.length && flash.mem[at++ & SPI_MEM_MASK] === data[firstBad]) firstBad++;
+        result(true, { match: firstBad === data.length, first_bad: firstBad });
+        return;
+      }
+      case "erase_sector": {
+        const addr = scalar(args.addr);
+        if (addr === null || addr < 0 || addr > 0xffffff) return bad();
+        const sector = (addr & SPI_MEM_MASK) & ~0xfff;
+        flash.mem.fill(0xff, sector, sector + 0x1000);
+        result(true, null);
+        return;
+      }
+      case "erase_chip":
+        /* The page asks first; the service refuses anything but the true flag. */
+        if (args.confirmed !== true) return bad();
+        flash.mem.fill(0xff);
+        result(true, null);
+        return;
+      case "raw": {
+        /* Raw sends one frame verbatim and answers null; the scripted memory
+         * keeps what it held, as a wire-only transfer leaves the chip alone. */
+        const addr = scalar(args.addr);
+        const data = hexBytes(args.data);
+        if (addr === null || addr < 0 || addr > 0xffffff || data === null || data.length === 0 || data.length > 320) return bad();
+        result(true, null);
+        return;
+      }
+      default:
+        return bad();
+    }
+  }
+
+  /* The bytes the flash holds for one address, as the server's {"data":...}
+   * hex string: the chip wraps at its size, exactly as the host simulator's
+   * memory does. */
+  #spiRead(addr, len) {
+    let data = "";
+    let at = addr & SPI_MEM_MASK;
+    for (let i = 0; i < len; i++) data += this.#spi.mem[at++ & SPI_MEM_MASK].toString(16).padStart(2, "0");
+    return data;
+  }
+
+  /* What the state command answers: the clock in force, the warning state, and
+   * the last JEDEC ID once one was read. */
+  #spiState() {
+    const state = { running: true, clock_hz: this.#spi.clock, warning: this.#spi.clock > SPI_WARN_HZ };
+    if (this.#spi.have_jedec) state.id = SPI_JEDEC_ID;
+    return state;
   }
 
   #confirmStart(viewer, message) {

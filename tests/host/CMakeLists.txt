@@ -56,7 +56,8 @@ target_link_libraries(test_web_proto PRIVATE cjson)
 # idf/idf_shim.h, under the header names of ESP-IDF, and run against fakes.
 set(IDF_HEADERS "${CMAKE_CURRENT_BINARY_DIR}/idf_headers")
 foreach(header IN ITEMS
-        bootloader_random.h driver/gpio.h driver/i2c_master.h driver/uart.h esp_event.h
+        bootloader_random.h driver/gpio.h driver/i2c_master.h driver/spi_master.h driver/uart.h
+        esp_event.h
         esp_heap_caps.h esp_http_server.h esp_intr_alloc.h esp_log.h esp_mac.h esp_netif.h
         esp_random.h esp_timer.h
         esp_wifi.h esp_wifi_default.h freertos/FreeRTOS.h freertos/queue.h freertos/semphr.h
@@ -86,6 +87,15 @@ target_include_directories(test_uart PRIVATE "${COMPONENTS_DIR}/app_record/inclu
 add_driver_test(i2c app_i2c app_i2c.c app_i2c_logic.c
     ../app_record/app_record.c ../app_record/app_record_tools.c ../app_pins/app_pins.c)
 target_include_directories(test_i2c PRIVATE
+    "${COMPONENTS_DIR}/app_record/include"
+    "${COMPONENTS_DIR}/app_pins/include")
+
+# The SPI flash tool's recording path: app_spi.c runs against a fake spi_master
+# driver (faked in test_spi_flash.c) with a fake NOR-flash memory model, the real
+# app_record ring and the real pin grants.
+add_driver_test(spi_flash app_spi app_spi.c app_spi_flash.c
+    ../app_record/app_record.c ../app_record/app_record_tools.c ../app_pins/app_pins.c)
+target_include_directories(test_spi_flash PRIVATE
     "${COMPONENTS_DIR}/app_record/include"
     "${COMPONENTS_DIR}/app_pins/include")
 
@@ -121,16 +131,16 @@ set(PANEL_UI "${COMPONENTS_DIR}/app_panel/ui")
 set(PANEL_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/panel_ui")
 file(GLOB PANEL_ASSETS CONFIGURE_DEPENDS "${PANEL_UI}/*.png" "${PANEL_UI}/fonts/*.ttf")
 # Scene ids are assigned by position, so uart.json must stay first (scene 0),
-# i2c.json second (scene 1) and system.json last (scene 2), matching
-# app_panel.h's app_panel_scene_t.
+# i2c.json second (scene 1), spi.json third (scene 2) and system.json last
+# (scene 3), matching app_panel.h's app_panel_scene_t.
 add_custom_command(OUTPUT "${PANEL_GENERATED}/bundle_gsp.h"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${PANEL_GENERATED}"
     COMMAND "${gspc}" pack "${PANEL_UI}/uart.json" "${PANEL_UI}/i2c.json"
-        "${PANEL_UI}/system.json" --deployable
+        "${PANEL_UI}/spi.json" "${PANEL_UI}/system.json" --deployable
         --gen-dir "${PANEL_GENERATED}" --api-header "${PANEL_GENERATED}/bundle_gsp.h"
         -o "${PANEL_GENERATED}/app.gspb"
-    DEPENDS "${PANEL_UI}/uart.json" "${PANEL_UI}/i2c.json" "${PANEL_UI}/system.json"
-        ${PANEL_ASSETS} "${gspc}"
+    DEPENDS "${PANEL_UI}/uart.json" "${PANEL_UI}/i2c.json" "${PANEL_UI}/spi.json"
+        "${PANEL_UI}/system.json" ${PANEL_ASSETS} "${gspc}"
     VERBATIM)
 
 add_component_test(panel_qr app_panel app_panel_qr.c)
@@ -141,6 +151,7 @@ target_sources(test_panel PRIVATE "${PANEL_GENERATED}/bundle_gsp.h")
 target_include_directories(test_panel PRIVATE
     "${COMPONENTS_DIR}/app_net/include"
     "${COMPONENTS_DIR}/app_i2c/include"
+    "${COMPONENTS_DIR}/app_spi/include"
     "${COMPONENTS_DIR}/app_record/include"
     "${COMPONENTS_DIR}/app_text/include"
     "${COMPONENTS_DIR}/app_uart/include"
@@ -156,6 +167,7 @@ target_sources(test_panel_chrome PRIVATE "${PANEL_GENERATED}/bundle_gsp.h")
 target_include_directories(test_panel_chrome PRIVATE
     "${COMPONENTS_DIR}/app_net/include"
     "${COMPONENTS_DIR}/app_i2c/include"
+    "${COMPONENTS_DIR}/app_spi/include"
     "${COMPONENTS_DIR}/app_record/include"
     "${COMPONENTS_DIR}/app_text/include"
     "${COMPONENTS_DIR}/app_uart/include"

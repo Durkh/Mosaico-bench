@@ -19,6 +19,7 @@
 #define RECORD_KB          1024
 #define QR_MAX_VERSION     10
 #define BUTTON_SCRIPT_MS   1000 /* BENCH_SIM_BUTTON: one scripted press per second. */
+#define SPI_MEM_SIZE       0x10000 /* The fake flash: 64 KiB, four 4 KiB sectors. */
 
 typedef struct {
     uint32_t at_ms;
@@ -73,6 +74,16 @@ static struct {
         uint8_t echo[16];
         size_t echo_len;
     } i2c;
+    /* The scripted SPI flash: the JEDEC ID EF 40 18 and a memory that
+     * programs, reads and erases round-trip through, so the tool panel works
+     * end to end in the simulator. */
+    struct {
+        bool running;
+        uint32_t clock_hz;
+        bool have_jedec;
+        uint8_t jedec[3];
+        uint8_t mem[SPI_MEM_SIZE];
+    } spi;
     uint8_t chunk[UART_CHUNK + 1];
     uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_MAX_VERSION)];
     uint8_t qr_work[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_MAX_VERSION)];
@@ -114,6 +125,37 @@ static void sim_record_op(uint8_t op, uint16_t addr, uint16_t result,
         memcpy(chunk + 8, payload, payload_len);
     }
     app_record_append(device.record, APP_RECORD_SRC_I2C, APP_RECORD_KIND_IN,
+                      (int64_t)gsp_sim_bridge_time_ms() * 1000, chunk, 8 + payload_len);
+}
+
+/* One SPI op in the pinned record format, mirroring the driver's chunk: the
+ * 8-byte op header, then the full 24-bit address little-endian ahead of the
+ * moved data; the JEDEC op carries just the ID bytes. */
+static void sim_record_spi_op(uint8_t op, uint32_t addr, uint16_t result,
+                              const uint8_t *data, size_t data_len, bool with_addr)
+{
+    static uint8_t chunk[8 + 3 + APP_SPI_MAX_LEN]; /* The sim has one producer. */
+    if (data_len > APP_SPI_MAX_LEN) {
+        data_len = APP_SPI_MAX_LEN;
+    }
+    const size_t prefix = with_addr ? 3 : 0;
+    const size_t payload_len = prefix + data_len;
+    const app_tool_op_t header = {
+        .op = op,
+        .addr = (uint16_t)(addr & 0xFFFF),
+        .len = (uint16_t)payload_len,
+        .result = result,
+    };
+    app_tool_op_encode(&header, chunk);
+    if (with_addr) {
+        chunk[8] = (uint8_t)addr;
+        chunk[9] = (uint8_t)(addr >> 8);
+        chunk[10] = (uint8_t)(addr >> 16);
+    }
+    if (data_len != 0) {
+        memcpy(chunk + 8 + prefix, data, data_len);
+    }
+    app_record_append(device.record, APP_RECORD_SRC_SPI, APP_RECORD_KIND_IN,
                       (int64_t)gsp_sim_bridge_time_ms() * 1000, chunk, 8 + payload_len);
 }
 
@@ -211,6 +253,11 @@ static void port_status(void *ctx, app_panel_status_t *out)
     out->i2c.nhits = device.i2c.scan_done ? 2 : 0;
     out->i2c.hits[0].addr = 0x50;
     out->i2c.hits[1].addr = 0x68;
+    out->spi.running = device.spi.running;
+    out->spi.clock_hz = device.spi.clock_hz;
+    out->spi.wiring_warning = device.spi.clock_hz > APP_SPI_CLOCK_WARN_HZ;
+    out->spi.have_jedec = device.spi.have_jedec;
+    memcpy(out->spi.jedec, device.spi.jedec, sizeof(out->spi.jedec));
     out->rx_bytes = device.rx_bytes;
     out->overruns = device.overruns;
     out->pin = "000042";
@@ -308,6 +355,10 @@ static esp_err_t port_stop_tool(void *ctx, int tool)
         device.i2c.running = false;
         device.i2c.scan_pending = false;
     }
+    if (tool == APP_PIN_TOOL_SPI) {
+        /* The same ownership: the fake flash goes down with its grant. */
+        device.spi.running = false;
+    }
     return app_pins_stop((app_pin_tool_t)tool);
 }
 
@@ -392,6 +443,116 @@ static esp_err_t port_i2c_transfer(void *ctx, app_i2c_transfer_t *request)
     }
     fprintf(stderr, "%s\n", line);
     sim_record_op(request->op, request->addr, 0, payload, payload_len);
+    return ESP_OK;
+}
+
+/* The scripted SPI flash. The sim has no bus to drive, so the ports fake one:
+ * a JEDEC ID of EF 40 18 and a memory that programs, reads and erases
+ * round-trip through, so the tool panel works end to end in the simulator.
+ * Programming clears bits only, as on a real NOR part: writing over set bits
+ * needs an erase first. The pin grant itself belongs to the arbiter, scripted
+ * through BENCH_SIM_TOOLS as for every tool. */
+static esp_err_t port_spi_start(void *ctx)
+{
+    (void)ctx;
+    fprintf(stderr, "panel_backend: spi start\n");
+    device.spi.running = true;
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_stop(void *ctx)
+{
+    (void)ctx;
+    fprintf(stderr, "panel_backend: spi stop\n");
+    device.spi.running = false;
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_jedec(void *ctx, uint8_t id[3])
+{
+    if (!device.spi.running) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    id[0] = 0xEF;
+    id[1] = 0x40;
+    id[2] = 0x18;
+    device.spi.jedec[0] = 0xEF;
+    device.spi.jedec[1] = 0x40;
+    device.spi.jedec[2] = 0x18;
+    device.spi.have_jedec = true;
+    fprintf(stderr, "panel_backend: spi jedec EF 40 18\n");
+    sim_record_spi_op(APP_SPI_OP_JEDEC, 0, 0, id, 3, false);
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_set_clock(void *ctx, uint32_t hz)
+{
+    if (hz < APP_SPI_CLOCK_MIN_HZ || hz > APP_SPI_CLOCK_MAX_HZ) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    device.spi.clock_hz = hz;
+    fprintf(stderr, "panel_backend: spi clock %" PRIu32 " Hz\n", hz);
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_read(void *ctx, uint32_t addr, uint8_t *out, size_t cap, size_t *len)
+{
+    if (!device.spi.running) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (out == NULL || len == NULL || cap == 0 || cap > APP_SPI_MAX_LEN) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const uint32_t at = addr & (SPI_MEM_SIZE - 1);
+    for (size_t i = 0; i < cap; i++) {
+        out[i] = device.spi.mem[(at + i) & (SPI_MEM_SIZE - 1)];
+    }
+    *len = cap;
+    fprintf(stderr, "panel_backend: spi read 0x%06X len %u\n", addr, (unsigned)cap);
+    sim_record_spi_op(APP_SPI_OP_READ, addr, 0, out, cap, true);
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_program(void *ctx, uint32_t addr, const uint8_t *data, size_t len)
+{
+    if (!device.spi.running) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (data == NULL || len == 0 || len > APP_SPI_MAX_LEN) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint32_t at = addr & (SPI_MEM_SIZE - 1);
+    for (size_t i = 0; i < len; i++) {
+        device.spi.mem[at++ & (SPI_MEM_SIZE - 1)] &= data[i]; /* NOR: clear bits only. */
+    }
+    fprintf(stderr, "panel_backend: spi program 0x%06X len %u\n", addr, (unsigned)len);
+    sim_record_spi_op(APP_SPI_OP_PROGRAM, addr, 0, data, len, true);
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_erase_sector(void *ctx, uint32_t addr)
+{
+    if (!device.spi.running) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const uint32_t sector = (addr & (SPI_MEM_SIZE - 1)) & ~0xFFFu;
+    memset(&device.spi.mem[sector], 0xFF, 0x1000);
+    fprintf(stderr, "panel_backend: spi erase sector 0x%06X\n", sector);
+    sim_record_spi_op(APP_SPI_OP_ERASE_SECTOR, addr, 0, NULL, 0, true);
+    return ESP_OK;
+}
+
+static esp_err_t port_spi_erase_chip(void *ctx, bool confirmed)
+{
+    if (!device.spi.running) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!confirmed) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(device.spi.mem, 0xFF, sizeof(device.spi.mem));
+    fprintf(stderr, "panel_backend: spi erase chip\n");
+    sim_record_spi_op(APP_SPI_OP_ERASE_CHIP, 0, 0, NULL, 0, false);
     return ESP_OK;
 }
 
@@ -547,6 +708,8 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
     read_options();
     device.uart = APP_UART_SETTINGS_DEFAULT;
     device.i2c.rate_hz = APP_I2C_RATE_DEFAULT_HZ; /* The driver's rate at start. */
+    device.spi.clock_hz = APP_SPI_CLOCK_DEFAULT_HZ; /* The driver's clock at start. */
+    memset(device.spi.mem, 0xFF, sizeof(device.spi.mem)); /* A fresh, erased part. */
     device.started_ms = device.net_since_ms = gsp_sim_bridge_time_ms();
     device.next_button_ms = BUTTON_SCRIPT_MS; /* The first scripted press waits 1 s. */
     const esp_err_t err = create_record();
@@ -570,6 +733,14 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
         .i2c_scan_request = port_i2c_scan_request,
         .i2c_set_rate = port_i2c_set_rate,
         .i2c_transfer = port_i2c_transfer,
+        .spi_start = port_spi_start,
+        .spi_stop = port_spi_stop,
+        .spi_jedec = port_spi_jedec,
+        .spi_set_clock = port_spi_set_clock,
+        .spi_read = port_spi_read,
+        .spi_program = port_spi_program,
+        .spi_erase_sector = port_spi_erase_sector,
+        .spi_erase_chip = port_spi_erase_chip,
     };
     const esp_gsp_err_t panel_err = app_panel_create(ui, &ports, &device.panel);
     if (panel_err != ESP_GSP_OK) {

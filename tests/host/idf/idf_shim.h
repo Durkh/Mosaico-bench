@@ -190,6 +190,77 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev, const uint8_t
                                       size_t write_size, uint8_t *read_buffer,
                                       size_t read_size, int timeout_ms);
 
+/* --- GPIO output: faked in test_spi_flash.c --- */
+
+typedef enum { GPIO_MODE_INPUT = 0, GPIO_MODE_OUTPUT, GPIO_MODE_INPUT_OUTPUT } gpio_mode_t;
+typedef struct {
+    uint64_t pin_bit_mask;
+    gpio_mode_t mode;
+    int pull_up_en;
+    int pull_down_en;
+    int intr_type;
+} gpio_config_t;
+esp_err_t gpio_config(const gpio_config_t *config);
+esp_err_t gpio_set_level(gpio_num_t gpio_num, uint32_t level);
+
+/* --- SPI master driver: faked in test_spi_flash.c --- */
+
+typedef enum { SPI1_HOST = 0, SPI2_HOST = 1, SPI3_HOST = 2 } spi_host_device_t;
+typedef enum {
+    SPI_DMA_DISABLED = 0, SPI_DMA_CH1 = 1, SPI_DMA_CH2 = 2, SPI_DMA_CH_AUTO = 3
+} spi_dma_chan_t;
+
+typedef struct {
+    int mosi_io_num;
+    int miso_io_num;
+    int sclk_io_num;
+    int quadwp_io_num;
+    int quadhd_io_num;
+    int data4_io_num;
+    int data5_io_num;
+    int data6_io_num;
+    int data7_io_num;
+    uint32_t max_transfer_sz;
+    uint32_t flags;
+    int intr_flags;
+} spi_bus_config_t;
+
+typedef struct {
+    int clock_speed_hz;
+    uint8_t mode;
+    uint8_t duty_cycle_pos;
+    int cs_ena_pretrans;
+    int cs_ena_posttrans;
+    int input_delay_ns;
+    int spics_io_num;
+    int flags;
+    int queue_size;
+} spi_device_interface_config_t;
+
+/* length and rxlength are in bits, as in the driver. tx NULL sends no bytes (the
+ * read phase); rx NULL receives nothing. */
+typedef struct {
+    uint32_t flags;
+    uint16_t cmd;
+    uint64_t addr;
+    size_t length;
+    size_t rxlength;
+    const void *tx_buffer;
+    void *rx_buffer;
+    void *user;
+} spi_transaction_t;
+
+typedef struct idf_spi_dev *spi_device_handle_t;
+
+esp_err_t spi_bus_initialize(spi_host_device_t host, const spi_bus_config_t *bus_config,
+                             spi_dma_chan_t dma_chan);
+esp_err_t spi_bus_free(spi_host_device_t host);
+esp_err_t spi_bus_add_device(spi_host_device_t host,
+                             const spi_device_interface_config_t *device_config,
+                             spi_device_handle_t *out);
+esp_err_t spi_bus_remove_device(spi_device_handle_t dev);
+esp_err_t spi_device_transmit(spi_device_handle_t handle, spi_transaction_t *trans);
+
 /* --- HTTP server: faked in test_web_download.c --- */
 
 typedef struct {

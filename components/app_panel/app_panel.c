@@ -49,6 +49,12 @@
 #define I2C_OUT_SHOW   12 /* Bytes the OUT label shows in full; past that, "...". */
 #define I2C_OUT_SIZE   48 /* Room for I2C_OUT_SHOW bytes, their spaces and " ...". */
 
+#define SPI_ADDR_DIGITS 6 /* The address field takes six hex digits: the 24-bit space. */
+#define SPI_DATA_MAX    16 /* Bytes the op sheet's data field holds for a program. */
+#define SPI_LEN_MAX     64 /* Bytes the Read ops ask for at most. */
+#define SPI_OUT_SIZE    48 /* Room for the shared renderer's 12 shown bytes, their
+                            * spaces and " ...", as in the I2C OUT label. */
+
 #define NO_BIND       0xFFFFu    /* A slot the current scene does not have. */
 #define COLOR_UNKNOWN 0xFFFFFFFFu /* A cell color not sent yet. */
 
@@ -94,6 +100,16 @@ typedef enum {
     TEXT_I2C_DATA,
     TEXT_I2C_OUT,
     TEXT_I2C_LEN,
+    TEXT_SPI_ID,         /* The JEDEC ID readout. */
+    TEXT_SPI_STATE,      /* The bus state line: down, up, and the wiring warning. */
+    TEXT_SPI_RESULT,     /* The last op's result line. */
+    TEXT_SPI_NOTE,
+    TEXT_SPI_ALERT,
+    TEXT_SPI_OP_TITLE,   /* The op sheet's title: READ, WRITE or ERASE. */
+    TEXT_SPI_ADDR,
+    TEXT_SPI_DATA,
+    TEXT_SPI_OUT,
+    TEXT_SPI_LEN,
     TEXT_RUN_FIRST,
     TEXT_COUNT = TEXT_RUN_FIRST + RUN_SLOTS
 } text_id_t;
@@ -115,14 +131,21 @@ typedef enum {
     MARK_NET_USE_OWN,
     MARK_NET_STEP,
     MARK_QR_BOX,
-    /* The I2C scene's marks; they stay before the run/stop slots, whose indices
-     * are formulas from MARK_RUN_STOP_FIRST. */
+    /* The I2C and SPI scenes' marks; they stay before the run/stop slots, whose
+     * indices are formulas from MARK_RUN_STOP_FIRST. */
     MARK_I2C_SETTINGS_SHEET,
     MARK_I2C_COMM_SHEET,
     MARK_I2C_RUNMK,
     MARK_I2C_SCAN_LAMP,
     MARK_I2C_ON_RATE_100K,
     MARK_I2C_ON_RATE_400K,
+    MARK_SPI_SETTINGS_SHEET,
+    MARK_SPI_OP_SHEET,
+    MARK_SPI_RUNMK,
+    MARK_SPI_ON_CLOCK_100K,
+    MARK_SPI_ON_CLOCK_1M,
+    MARK_SPI_ON_CLOCK_10M,
+    MARK_SPI_ON_CLOCK_40M,
     MARK_RUN_STOP_FIRST,
     /* After the run/stop slots, whose indices are MARK_RUN_STOP_FIRST + 0..RUN_SLOTS-1. */
     MARK_STRIP = MARK_RUN_STOP_FIRST + RUN_SLOTS,    /* Hidden in APP_CHROME_KEYS. */
@@ -193,6 +216,12 @@ enum {
 /* The comm sheet's keypad edits the focused field. */
 enum { I2C_FOCUS_REG = 0, I2C_FOCUS_DATA = 1, I2C_FOCUS_NONE = 2 };
 
+/* The op sheet's keypad edits the focused field, the same way. */
+enum { SPI_FOCUS_ADDR = 0, SPI_FOCUS_DATA = 1, SPI_FOCUS_NONE = 2 };
+
+/* What the op sheet's Run key does; the soft keys that open it choose. */
+enum { SPI_OP_READ = 0, SPI_OP_WRITE = 1, SPI_OP_ERASE = 2 };
+
 /* The post-button ring's capacity: a power of two, and more than a hand can press
  * between two UI ticks, so a full ring means the UI loop has stalled, not that the
  * button was pressed too fast. */
@@ -246,6 +275,18 @@ struct app_panel {
     char i2c_alert_text[TEXT_SIZE];     /* The transfer alert's text; alerts keep pointers. */
     bool i2c_scan_pending;              /* A scan was queued; its outcome is not in yet. */
 
+    /* The SPI scene: the op sheet's editing state and the last result. */
+    alert_t spi_alert;
+    uint8_t spi_mode;                  /* SPI_OP_*: what the op sheet's Run key does. */
+    uint8_t spi_focus;                 /* SPI_FOCUS_*: which field the keypad edits. */
+    uint8_t spi_len;                   /* Bytes the Read/Write ops ask for, 1..SPI_LEN_MAX. */
+    char spi_addr[SPI_ADDR_DIGITS + 1]; /* The address field's hex digits. */
+    char spi_data[SPI_DATA_MAX * 2 + 1]; /* The data field's hex digits. */
+    char spi_out[SPI_OUT_SIZE];        /* The op sheet's last result, as shown. */
+    char spi_result[TEXT_SIZE];        /* The main view's last result line. */
+    char spi_alert_text[TEXT_SIZE];    /* An op alert's text; alerts keep pointers. */
+    bool spi_chip_armed;               /* Erase-chip's first tap; the second one runs it. */
+
     app_chrome_state_t chrome;      /* The AI button's chrome state; the UI loop owns it. */
     /* Button events posted from the button task and drained by the UI loop's tick:
      * one producer, one consumer; a slot holds event + 1, zero means empty. */
@@ -291,6 +332,9 @@ static void sync_ui(struct app_panel *panel)
     } else if (panel->scene == APP_PANEL_SCENE_I2C) {
         text_binds = I2C_TEXT_BINDS;
         mark_binds = I2C_MARK_BINDS;
+    } else if (panel->scene == APP_PANEL_SCENE_SPI) {
+        text_binds = SPI_TEXT_BINDS;
+        mark_binds = SPI_MARK_BINDS;
     } else {
         text_binds = SYSTEM_TEXT_BINDS;
         mark_binds = SYSTEM_MARK_BINDS;
@@ -600,8 +644,8 @@ static int gpio_fallback_tool(int16_t gpio)
     }
 }
 
-/* The scene a tool owns. UART and I2C have scenes; SPI, ADC and PWM arrive in
- * Tasks 8-10, so a tap on their pins does nothing for now. */
+/* The scene a tool owns. UART, I2C and SPI have scenes; ADC and PWM arrive in
+ * Tasks 9-10, so a tap on their pins does nothing for now. */
 static int tool_scene(app_pin_tool_t tool)
 {
     switch (tool) {
@@ -609,6 +653,8 @@ static int tool_scene(app_pin_tool_t tool)
         return APP_PANEL_SCENE_UART;
     case APP_PIN_TOOL_I2C:
         return APP_PANEL_SCENE_I2C;
+    case APP_PIN_TOOL_SPI:
+        return APP_PANEL_SCENE_SPI;
     default:
         return -1;
     }
@@ -839,6 +885,74 @@ static void want_i2c(struct app_panel *panel)
     want_i2c_comm(panel);
 }
 
+/* ---- SPI scene ---- */
+
+/* A clock as the views show it: MHz above 1 MHz, kHz below. */
+static void spi_clock_text(uint32_t hz, char *out, size_t cap)
+{
+    if (hz >= 1000000) {
+        snprintf(out, cap, "%" PRIu32 " MHz", hz / 1000000);
+    } else {
+        snprintf(out, cap, "%" PRIu32 " kHz", hz / 1000);
+    }
+}
+
+/* The op sheet's fields, from the editing state. */
+static void want_spi_op_sheet(struct app_panel *panel)
+{
+    char text[16];
+    const char *title;
+    switch (panel->spi_mode) {
+    case SPI_OP_WRITE:
+        title = "WRITE";
+        break;
+    case SPI_OP_ERASE:
+        title = "ERASE";
+        break;
+    default:
+        title = "READ";
+        break;
+    }
+    want_text(panel, TEXT_SPI_OP_TITLE, title);
+    want_text(panel, TEXT_SPI_ADDR, panel->spi_addr);
+    want_text(panel, TEXT_SPI_DATA, panel->spi_data);
+    want_text(panel, TEXT_SPI_OUT, panel->spi_out);
+    snprintf(text, sizeof(text), "%u", panel->spi_len);
+    want_text(panel, TEXT_SPI_LEN, text);
+}
+
+/* The SPI scene: the ID readout, the bus state line and the last result. The run
+ * marker and the clock marks follow the snapshot; the sheets open on their taps. */
+static void want_spi(struct app_panel *panel)
+{
+    const app_spi_state_t *spi = &panel->status.spi;
+    char text[TEXT_SIZE];
+    if (spi->have_jedec) {
+        snprintf(text, sizeof(text), "%02X %02X %02X", spi->jedec[0], spi->jedec[1],
+                 spi->jedec[2]);
+    } else {
+        text[0] = '\0';
+    }
+    want_text(panel, TEXT_SPI_ID, text);
+    if (!spi->running) {
+        snprintf(text, sizeof(text), "Bus down");
+    } else {
+        char clock[16];
+        spi_clock_text(spi->clock_hz, clock, sizeof(clock));
+        snprintf(text, sizeof(text), "Bus up at %s%s", clock,
+                 spi->wiring_warning ? " - wiring!" : "");
+    }
+    want_text(panel, TEXT_SPI_STATE, text);
+    want_text(panel, TEXT_SPI_RESULT, panel->spi_result);
+    want_note(panel, TEXT_SPI_NOTE, TEXT_SPI_ALERT, &panel->spi_alert, "");
+    panel->wanted[MARK_SPI_RUNMK] = spi->running;
+    panel->wanted[MARK_SPI_ON_CLOCK_100K] = spi->clock_hz == APP_SPI_CLOCK_MIN_HZ;
+    panel->wanted[MARK_SPI_ON_CLOCK_1M] = spi->clock_hz == 1000000;
+    panel->wanted[MARK_SPI_ON_CLOCK_10M] = spi->clock_hz == APP_SPI_CLOCK_DEFAULT_HZ;
+    panel->wanted[MARK_SPI_ON_CLOCK_40M] = spi->clock_hz == APP_SPI_CLOCK_MAX_HZ;
+    want_spi_op_sheet(panel);
+}
+
 static void qr_completed(esp_gsp_handle_t ui, uint16_t bind, gsp_err_t status, void *ctx)
 {
     (void)ui;
@@ -972,10 +1086,10 @@ static void refresh_status(struct app_panel *panel)
 
 /* The AI button toggles between the two confirmed chrome states (R12): the strip visible
  * with the keys hidden, or the keys visible with the strip hidden. The status strip names
- * the tool and shows its key rate. UART shows its baud, I2C its bus rate in kHz; the
- * system scene has no single tool, so its rate stays blank. The run marker and the lamps
- * are authored static, so the panel does not touch them; they hide with the strip
- * container in the keys state. */
+ * the tool and shows its key rate. UART shows its baud, I2C its bus rate in kHz and
+ * SPI its clock; the system scene has no single tool, so its rate stays blank. The
+ * run marker and the lamps are authored static, so the panel does not touch them;
+ * they hide with the strip container in the keys state. */
 static void sync_chrome(struct app_panel *panel)
 {
     panel->wanted[MARK_STRIP] = panel->chrome == APP_CHROME_STRIP;
@@ -989,6 +1103,14 @@ static void sync_chrome(struct app_panel *panel)
         want_text(panel, TEXT_STRIP_LABEL, "I2C");
         char rate[16];
         snprintf(rate, sizeof(rate), "%" PRIu32 " kHz", panel->status.i2c.rate_hz / 1000);
+        want_text(panel, TEXT_RATE, rate);
+    } else if (panel->scene == APP_PANEL_SCENE_SPI) {
+        want_text(panel, TEXT_STRIP_LABEL, "SPI");
+        char rate[16];
+        spi_clock_text(panel->status.spi.clock_hz, rate, sizeof(rate));
+        if (panel->status.spi.wiring_warning) {
+            strncat(rate, "!", sizeof(rate) - strlen(rate) - 1);
+        }
         want_text(panel, TEXT_RATE, rate);
     } else {
         want_text(panel, TEXT_STRIP_LABEL, "System");
@@ -1104,6 +1226,8 @@ static void update_ui(struct app_panel *panel)
         want_rows(panel);
     } else if (panel->scene == APP_PANEL_SCENE_I2C) {
         want_i2c(panel);
+    } else if (panel->scene == APP_PANEL_SCENE_SPI) {
+        want_spi(panel);
     }
     panel->wanted[MARK_PAUSED] = panel->paused;
     sync_chrome(panel);
@@ -1155,6 +1279,9 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
     }
     if (panel->scene == APP_PANEL_SCENE_I2C) {
         age_alert(&panel->i2c_alert); /* Elsewhere it waits to be seen. */
+    }
+    if (panel->scene == APP_PANEL_SCENE_SPI) {
+        age_alert(&panel->spi_alert); /* Elsewhere it waits to be seen. */
     }
     age_alert(&panel->serial_alert);
     if (panel->request_ticks > 0 && --panel->request_ticks == 0) {
@@ -1228,7 +1355,7 @@ static void press_net_button(struct app_panel *panel, void (*request)(void *ctx)
 }
 
 /* A tap on a lit instrument pin goes to the owning tool's scene (R13b): the tool holding the
- * pin now, else the static map. Only UART has a scene, so other taps do nothing. */
+ * pin now, else the static map. A tool without a scene yet gets no tap. */
 static void handle_pin_tap(struct app_panel *panel, uint32_t pin_arg)
 {
     int16_t gpio = -1;
@@ -1511,6 +1638,264 @@ static void handle_i2c_action(struct app_panel *panel, const gsp_i2c_call_event_
     }
 }
 
+/* ---- SPI scene handlers ---- */
+
+/* Start-Stop brings the bus up or down; the strip's run marker follows the next
+ * status, which this asks for at once so the tap shows immediately. */
+static void spi_startstop(struct app_panel *panel)
+{
+    const bool was_running = panel->status.spi.running;
+    const esp_err_t err =
+        was_running ? panel->ports.spi_stop(panel->ports.ctx) : panel->ports.spi_start(panel->ports.ctx);
+    if (err != ESP_OK) {
+        raise_alert(&panel->spi_alert, was_running ? "Stop failed" : "Start failed");
+    }
+    refresh_status(panel);
+}
+
+/* The ID soft key: one JEDEC read. The ID label follows the snapshot; the
+ * result line carries the outcome of this read. */
+static void spi_jedec_action(struct app_panel *panel)
+{
+    if (!panel->status.spi.running) {
+        raise_alert(&panel->spi_alert, "Start the bus first");
+        return;
+    }
+    uint8_t id[3] = { 0 };
+    const esp_err_t err = panel->ports.spi_jedec(panel->ports.ctx, id);
+    if (err != ESP_OK) {
+        snprintf(panel->spi_alert_text, sizeof(panel->spi_alert_text), "ID read failed 0x%03x",
+                 (unsigned)err);
+        raise_alert(&panel->spi_alert, panel->spi_alert_text);
+        return;
+    }
+    drop_key_alerts(&panel->spi_alert); /* A success clears the last failure. */
+    snprintf(panel->spi_result, sizeof(panel->spi_result), "ID: %02X %02X %02X", id[0], id[1],
+             id[2]);
+    refresh_status(panel); /* The ID label picks the read up at once. */
+}
+
+/* The soft keys that open the op sheet choose what Run does; a chip-erase
+ * armed in an earlier visit is disarmed with it. */
+static void spi_open_sheet(struct app_panel *panel, uint8_t mode)
+{
+    panel->spi_mode = mode;
+    /* The form starts clean: stale data must not be programmed again by a
+     * later open of the sheet, so the data field empties with it. The address
+     * and the length stepper stay, as the operator works one spot at a time. */
+    panel->spi_data[0] = '\0';
+    panel->spi_out[0] = '\0';
+    panel->spi_chip_armed = false;
+    panel->wanted[MARK_SPI_OP_SHEET] = true;
+}
+
+/* The address field's hex digits as a 24-bit address; digits stop at the first
+ * invalid one, as the register field's do. An empty field is address 0. */
+static uint32_t spi_parse_addr(const char *hex)
+{
+    uint32_t addr = 0;
+    for (size_t i = 0; i < SPI_ADDR_DIGITS; i++) {
+        const int digit = hex_val(hex[i]);
+        if (digit < 0) {
+            break;
+        }
+        addr = (addr << 4) | (uint32_t)digit;
+    }
+    return addr;
+}
+
+/* An op failure: an alert with its code, shown in place of the result line. */
+static void spi_op_failed(struct app_panel *panel, esp_err_t err, uint32_t addr)
+{
+    if (err == ESP_ERR_INVALID_STATE) {
+        snprintf(panel->spi_alert_text, sizeof(panel->spi_alert_text), "Bus is down");
+    } else if (err == ESP_ERR_TIMEOUT) {
+        snprintf(panel->spi_alert_text, sizeof(panel->spi_alert_text), "Flash busy at 0x%06X",
+                 (unsigned)addr);
+    } else {
+        snprintf(panel->spi_alert_text, sizeof(panel->spi_alert_text), "Op failed 0x%03x",
+                 (unsigned)err);
+    }
+    raise_alert(&panel->spi_alert, panel->spi_alert_text);
+}
+
+/* One op-sheet run: the fields as they are, in the mode the sheet opened in.
+ * A driver error is an alert; the outcome is in the record either way, and the
+ * web page shows its result code. */
+static void spi_run_action(struct app_panel *panel)
+{
+    if (!panel->status.spi.running) {
+        raise_alert(&panel->spi_alert, "Start the bus first");
+        return;
+    }
+    const uint32_t addr = spi_parse_addr(panel->spi_addr);
+    panel->spi_out[0] = '\0';
+    if (panel->spi_mode == SPI_OP_READ) {
+        uint8_t out[SPI_LEN_MAX];
+        size_t len = 0;
+        /* The length stepper sets how many bytes a read asks for; the service
+         * reads exactly that many or fails, as the I2C read does. */
+        const esp_err_t err =
+            panel->ports.spi_read(panel->ports.ctx, addr, out, panel->spi_len, &len);
+        if (err != ESP_OK) {
+            spi_op_failed(panel, err, addr);
+            return;
+        }
+        char hex[SPI_OUT_SIZE];
+        i2c_render_hex(out, len, hex, sizeof(hex));
+        snprintf(panel->spi_result, sizeof(panel->spi_result), "read 0x%06X: %s",
+                 (unsigned)addr, hex);
+        snprintf(panel->spi_out, sizeof(panel->spi_out), "%s", hex);
+    } else if (panel->spi_mode == SPI_OP_WRITE) {
+        uint8_t data[SPI_DATA_MAX];
+        size_t len = 0;
+        i2c_parse_hex(panel->spi_data, data, sizeof(data), &len);
+        if (len == 0) {
+            raise_alert(&panel->spi_alert, "No bytes to write");
+            return;
+        }
+        const esp_err_t err = panel->ports.spi_program(panel->ports.ctx, addr, data, len);
+        if (err != ESP_OK) {
+            spi_op_failed(panel, err, addr);
+            return;
+        }
+        drop_key_alerts(&panel->spi_alert);
+        snprintf(panel->spi_result, sizeof(panel->spi_result), "wrote %u bytes at 0x%06X",
+                 (unsigned)len, (unsigned)addr);
+        snprintf(panel->spi_out, sizeof(panel->spi_out), "wrote %u bytes", (unsigned)len);
+    } else { /* SPI_OP_ERASE: one sector, the service rounds the address down. */
+        const uint32_t sector = addr & ~0xFFFu;
+        const esp_err_t err = panel->ports.spi_erase_sector(panel->ports.ctx, addr);
+        if (err != ESP_OK) {
+            spi_op_failed(panel, err, sector);
+            return;
+        }
+        drop_key_alerts(&panel->spi_alert);
+        snprintf(panel->spi_result, sizeof(panel->spi_result), "sector 0x%06X erased",
+                 (unsigned)sector);
+        snprintf(panel->spi_out, sizeof(panel->spi_out), "sector 0x%06X erased",
+                 (unsigned)sector);
+    }
+}
+
+/* Erase-chip is the op sheet's destructive key and needs a confirmation: the
+ * first tap arms it and says so, the second one runs it; a mode change, a sheet
+ * close or any other opening disarms it. The screen is held while the flash
+ * erases, which for a whole chip can take minutes. */
+static void spi_chip_action(struct app_panel *panel)
+{
+    if (!panel->status.spi.running) {
+        raise_alert(&panel->spi_alert, "Start the bus first");
+        return;
+    }
+    if (!panel->spi_chip_armed) {
+        panel->spi_chip_armed = true;
+        snprintf(panel->spi_out, sizeof(panel->spi_out), "Tap Chip again to erase all");
+        return;
+    }
+    panel->spi_chip_armed = false;
+    const esp_err_t err = panel->ports.spi_erase_chip(panel->ports.ctx, true);
+    if (err != ESP_OK) {
+        snprintf(panel->spi_alert_text, sizeof(panel->spi_alert_text), "Erase failed 0x%03x",
+                 (unsigned)err);
+        raise_alert(&panel->spi_alert, panel->spi_alert_text);
+        return;
+    }
+    drop_key_alerts(&panel->spi_alert);
+    snprintf(panel->spi_result, sizeof(panel->spi_result), "chip erased");
+    snprintf(panel->spi_out, sizeof(panel->spi_out), "chip erased");
+}
+
+static void handle_spi_action(struct app_panel *panel, const gsp_spi_call_event_t *call)
+{
+    switch (call->action) {
+    case GSP_SPI_ACTION_GEAR:
+        panel->wanted[MARK_SPI_SETTINGS_SHEET] = true;
+        break;
+    case GSP_SPI_ACTION_SETTINGS_CLOSE:
+        panel->wanted[MARK_SPI_SETTINGS_SHEET] = false;
+        break;
+    case GSP_SPI_ACTION_STARTSTOP:
+        spi_startstop(panel);
+        break;
+    case GSP_SPI_ACTION_JEDEC:
+        spi_jedec_action(panel);
+        break;
+    case GSP_SPI_ACTION_READ:
+        spi_open_sheet(panel, SPI_OP_READ);
+        break;
+    case GSP_SPI_ACTION_WRITE:
+        spi_open_sheet(panel, SPI_OP_WRITE);
+        break;
+    case GSP_SPI_ACTION_ERASE:
+        spi_open_sheet(panel, SPI_OP_ERASE);
+        break;
+    case GSP_SPI_ACTION_RUN:
+        spi_run_action(panel);
+        break;
+    case GSP_SPI_ACTION_CHIP:
+        spi_chip_action(panel);
+        break;
+    case GSP_SPI_ACTION_OP_CLOSE:
+        panel->spi_chip_armed = false;
+        panel->wanted[MARK_SPI_OP_SHEET] = false;
+        break;
+    case GSP_SPI_ACTION_FOCUS:
+        if (call->arg <= SPI_FOCUS_DATA) {
+            panel->spi_focus = (uint8_t)call->arg;
+        }
+        break;
+    case GSP_SPI_ACTION_LEN_DN:
+        if (panel->spi_len > 1) {
+            panel->spi_len--;
+        }
+        break;
+    case GSP_SPI_ACTION_LEN_UP:
+        if (panel->spi_len < SPI_LEN_MAX) {
+            panel->spi_len++;
+        }
+        break;
+    case GSP_SPI_ACTION_KEY: {
+        static const char DIGITS[] = "0123456789ABCDEF";
+        if (call->arg > 15) {
+            break;
+        }
+        char *const field =
+            panel->spi_focus == SPI_FOCUS_ADDR ? panel->spi_addr : panel->spi_data;
+        const size_t max =
+            panel->spi_focus == SPI_FOCUS_ADDR ? SPI_ADDR_DIGITS : SPI_DATA_MAX * 2;
+        const size_t len = strlen(field);
+        if (len < max) {
+            field[len] = DIGITS[call->arg];
+            field[len + 1] = '\0';
+        }
+        break;
+    }
+    case GSP_SPI_ACTION_DEL: {
+        char *const field =
+            panel->spi_focus == SPI_FOCUS_ADDR ? panel->spi_addr : panel->spi_data;
+        const size_t len = strlen(field);
+        if (len > 0) {
+            field[len - 1] = '\0';
+        }
+        break;
+    }
+    case GSP_SPI_ACTION_CLR: {
+        char *const field =
+            panel->spi_focus == SPI_FOCUS_ADDR ? panel->spi_addr : panel->spi_data;
+        field[0] = '\0';
+        break;
+    }
+    case GSP_SPI_ACTION_CLOCK:
+        if (panel->ports.spi_set_clock(panel->ports.ctx, call->arg) != ESP_OK) {
+            raise_alert(&panel->spi_alert, "Clock not applied");
+        } else {
+            refresh_status(panel); /* The strip and the marks show the clock at once. */
+        }
+        break;
+    }
+}
+
 static void handle_system_action(struct app_panel *panel, const gsp_system_call_event_t *call)
 {
     switch (call->action) {
@@ -1548,6 +1933,9 @@ static void handle_event(esp_gsp_handle_t ui, const esp_gsp_event_t *event, void
         if (panel->scene != APP_PANEL_SCENE_I2C) {
             drop_key_alerts(&panel->i2c_alert); /* Not news while off the I2C view. */
         }
+        if (panel->scene != APP_PANEL_SCENE_SPI) {
+            drop_key_alerts(&panel->spi_alert); /* Not news while off the SPI view. */
+        }
         panel->ports.scene_changed(panel->ports.ctx, event->scene_id);
         refresh_status(panel); /* The connection details are fetched and forgotten here. */
         resync_all(panel);
@@ -1566,6 +1954,12 @@ static void handle_event(esp_gsp_handle_t ui, const esp_gsp_event_t *event, void
     gsp_i2c_call_event_t i2c_call;
     if (gsp_i2c_event_decode_call(event, &i2c_call)) {
         handle_i2c_action(panel, &i2c_call);
+        update_ui(panel);
+        return;
+    }
+    gsp_spi_call_event_t spi_call;
+    if (gsp_spi_event_decode_call(event, &spi_call)) {
+        handle_spi_action(panel, &spi_call);
         update_ui(panel);
         return;
     }
@@ -1616,7 +2010,10 @@ esp_gsp_err_t app_panel_create(esp_gsp_handle_t ui, const app_panel_ports_t *por
             !ports->send_break || !ports->retry_wifi || !ports->use_own_network || !ports->qr ||
             !ports->scene_goto || !ports->scene_changed || !ports->stop_tool ||
             !ports->i2c_start || !ports->i2c_stop || !ports->i2c_scan_request ||
-            !ports->i2c_set_rate || !ports->i2c_transfer) {
+            !ports->i2c_set_rate || !ports->i2c_transfer || !ports->spi_start ||
+            !ports->spi_stop || !ports->spi_jedec || !ports->spi_set_clock ||
+            !ports->spi_read || !ports->spi_program || !ports->spi_erase_sector ||
+            !ports->spi_erase_chip) {
         return ESP_GSP_ERR_INVALID_ARG;
     }
     struct app_panel *panel = calloc(1, sizeof(*panel));
@@ -1629,6 +2026,9 @@ esp_gsp_err_t app_panel_create(esp_gsp_handle_t ui, const app_panel_ports_t *por
     panel->i2c_width = 8;
     panel->i2c_len = 1;
     panel->i2c_focus = I2C_FOCUS_NONE;
+    panel->spi_len = 16; /* The op sheet's default read/write length. */
+    panel->spi_focus = SPI_FOCUS_NONE;
+    snprintf(panel->spi_addr, sizeof(panel->spi_addr), "000000");
     for (int i = 0; i < CELLS_COUNT; i++) {
         panel->cells[i].color = COLOR_UNKNOWN;
     }

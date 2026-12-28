@@ -11,8 +11,10 @@ import { Sender } from "./sender.js";
 import { addTouchScrolling, TerminalFeed } from "./terminal.js";
 import { formatStamp, Timestamper } from "./timestamps.js";
 import {
-  I2C_MAX_READ, I2C_RATES, I2C_SCAN_FIRST, I2C_SCAN_LAST, TOOL_IDS, confirmCommand, createToolState,
-  formatHexResult, handleServerMessage, i2cCommand, parseHexData, parseScalar, scanRows, toolCommand,
+  I2C_MAX_READ, I2C_RATES, I2C_SCAN_FIRST, I2C_SCAN_LAST, SPI_ADDR_MAX, SPI_CLOCKS, SPI_MAX_DATA,
+  SPI_MAX_READ, SPI_WARN_HZ, TOOL_IDS, confirmCommand, createToolState, formatHexResult,
+  formatSpiDump, formatSpiId, handleServerMessage, i2cCommand, parseHexData, parseScalar, scanRows,
+  spiClockText, spiCommand, toolCommand,
 } from "./tools.js";
 import { FitAddon } from "./vendor/addon-fit.js";
 import { Terminal } from "./vendor/xterm.js";
@@ -223,6 +225,7 @@ function receive(message) {
     renderConfirm();
   } else if (message.t === "tool_result") {
     if (message.tool === "i2c") handleI2cResult(message);
+    if (message.tool === "spi") handleSpiResult(message);
     if (message.ok === false) notify(toolResultText(message));
     renderConfirm();
     renderTools();
@@ -500,13 +503,14 @@ function buildRail() {
   }
 }
 
-/* The tool views other than UART and I2C ship as stubs: name, run state,
- * start/stop and a placeholder until their own tasks fill them (Tasks 8–10). */
+/* The tool views other than UART, I2C and SPI ship as stubs: name, run state,
+ * start/stop and a placeholder until their own tasks fill them (Tasks 9–10). */
 function buildStubViews() {
   const views = $("views");
   for (const id of TOOL_IDS) {
     if (id === "uart") continue; /* The UART view is the terminal, already in the page. */
     if (id === "i2c") continue; /* The I2C view is real content, built by buildI2cView(). */
+    if (id === "spi") continue; /* The SPI view is real content, built by buildSpiView(). */
     const view = document.createElement("section");
     view.className = "tool-view tool-stub";
     view.id = `view-${id}`;
@@ -748,6 +752,221 @@ function i2cTransfer(kind) {
 function showI2cOut(text) {
   document.querySelector("#view-i2c [data-i2c-out]").textContent = text;
 }
+
+/* --- The SPI view: the JEDEC readout, the op form and the hex dump --- */
+
+/* The view's own state the wire does not report back: the address and length
+ * the op in flight asked for, so its result line can name them. */
+const spiState = { addr: 0, len: 0 };
+
+/* What the progress note says while an op is in flight, until its answer lands. */
+const SPI_PROGRESS = {
+  jedec: "Reading the ID...",
+  read: "Reading...",
+  program: "Programming...",
+  verify: "Verifying...",
+  erase_sector: "Erasing the sector...",
+  erase_chip: "Erasing the whole chip — this can take a while...",
+  raw: "Sending...",
+};
+
+const hexFlash = (addr) => `0x${addr.toString(16).toUpperCase().padStart(6, "0")}`;
+
+function buildSpiView() {
+  const view = document.createElement("section");
+  view.className = "tool-view tool-spi";
+  view.id = "view-spi";
+  view.dataset.tool = "spi";
+  view.setAttribute("aria-label", "SPI tool");
+  view.innerHTML = `
+    <header>
+      <h2 class="tool-name">SPI</h2>
+      <p class="run-state" data-run="spi" data-running="false">stopped</p>
+      <div class="tools">
+        <div class="segments" role="group" aria-label="Clock">
+          ${SPI_CLOCKS.map((hz) => `<button type="button" data-spi-clock="${hz}"
+            aria-pressed="${String(hz === SPI_CLOCKS[2])}">${spiClockText(hz)}</button>`).join("")}
+        </div>
+        <button type="button" class="primary" data-run-button="spi">Start</button>
+      </div>
+    </header>
+    <div class="spi-body">
+      <p class="spi-help">Reads, programs and erases the bench SPI flash, 3.3 V only
+      (SCLK 55, MOSI 53, MISO 19, CS 48). Programming is explicit: it never erases
+      first, and writing over set bits needs an erase. Above
+      ${spiClockText(SPI_WARN_HZ)} the bench wiring warning applies.</p>
+      <div class="spi-id">
+        <button type="button" data-spi-jedec>JEDEC ID</button>
+        <code class="spi-id-value" data-spi-id>—</code>
+      </div>
+      <section class="spi-op" aria-label="Operation">
+        <div class="spi-fields">
+          <label>Address (hex)<input data-spi-addr type="text" value="000000" inputmode="text" autocomplete="off" spellcheck="false"></label>
+          <label>Data (hex)<input data-spi-data type="text" placeholder="DEADBEEF" inputmode="text" autocomplete="off" spellcheck="false"></label>
+          <label>Length<input data-spi-len type="number" value="16" min="1" max="${SPI_MAX_READ}"></label>
+        </div>
+        <p class="spi-out" data-spi-out aria-live="polite"></p>
+        <div class="tools">
+          <button type="button" data-spi-read>Read</button>
+          <button type="button" data-spi-program>Program</button>
+          <button type="button" data-spi-verify>Verify</button>
+          <button type="button" data-spi-erase_sector>Erase sector</button>
+          <button type="button" data-spi-erase_chip>Erase chip</button>
+          <button type="button" data-spi-raw>Raw</button>
+        </div>
+        <p class="spi-note" data-spi-note hidden></p>
+      </section>
+      <p class="tool-event" data-event="spi" hidden></p>
+    </div>`;
+  $("views").append(view);
+
+  view.querySelector("[data-run-button]").addEventListener("click", () => runTool("spi"));
+  view.querySelector("[data-spi-jedec]").addEventListener("click", () => spiOp("jedec"));
+  for (const button of view.querySelectorAll("[data-spi-clock]")) {
+    button.addEventListener("click", () => {
+      sendSpi(spiCommand("set_clock", { hz: Number(button.dataset.spiClock) }));
+    });
+  }
+  for (const kind of ["read", "program", "verify", "erase_sector", "raw"]) {
+    view.querySelector(`[data-spi-${kind}]`).addEventListener("click", () => spiOp(kind));
+  }
+  /* The chip erase is destructive and holds the bus for its whole duration, so
+   * the page asks first; only the dialog's accept sends the confirmed command. */
+  view.querySelector("[data-spi-erase_chip]").addEventListener("click", () => {
+    $("confirm-spi-erase").showModal();
+  });
+}
+
+/* Sends one SPI command; false when the page could not send it. */
+function sendSpi(message) {
+  if (connection.proto < 2) {
+    notify("The Mosaico speaks protocol 1, which has no tool channels");
+    return false;
+  }
+  if (!connection.command(message)) {
+    notify(NOT_CONNECTED);
+    return false;
+  }
+  return true;
+}
+
+/* One op: read the fields, shape the command, send it, and show the progress
+ * note until the one answer lands. The fields are hex the way the device's
+ * keypad reads them; the length is a read's byte count. */
+function spiOp(kind) {
+  const view = $("view-spi");
+  const args = {};
+  if (kind !== "jedec") {
+    const addr = parseScalar(view.querySelector("[data-spi-addr]").value);
+    if (addr === null || addr < 0 || addr > SPI_ADDR_MAX) {
+      notify(`Address: hex up to ${SPI_ADDR_MAX.toString(16).toUpperCase()}, the 24-bit flash space`);
+      return;
+    }
+    args.addr = addr;
+    spiState.addr = addr;
+  }
+  if (kind === "read") {
+    const len = parseInt(view.querySelector("[data-spi-len]").value, 10);
+    if (!Number.isInteger(len) || len < 1 || len > SPI_MAX_READ) {
+      notify(`Length: 1-${SPI_MAX_READ} bytes`);
+      return;
+    }
+    args.len = len;
+    spiState.len = len;
+  } else if (kind === "program" || kind === "verify" || kind === "raw") {
+    const data = parseHexData(view.querySelector("[data-spi-data]").value);
+    if (data === null || data.length === 0) {
+      notify("Data: whole hex bytes, e.g. DEADBEEF");
+      return;
+    }
+    if (data.length > SPI_MAX_DATA * 2) {
+      notify(`Data: at most ${SPI_MAX_DATA} bytes`);
+      return;
+    }
+    args.data = data;
+    spiState.len = data.length / 2;
+  } else if (kind === "erase_chip") {
+    args.confirmed = true;
+  }
+  const message = spiCommand(kind, args);
+  if (message === null) {
+    notify("The Mosaico could not read the SPI command.");
+    return;
+  }
+  if (!sendSpi(message)) return;
+  const note = view.querySelector("[data-spi-note]");
+  note.textContent = SPI_PROGRESS[kind];
+  note.hidden = false;
+  showSpiOut("");
+}
+
+/* The one answer a command gets: the ID fills its readout, a read fills the
+ * hex dump, and every other op names its outcome in the OUT line. Failures
+ * arrive here too, but receive() has already notified with the code. */
+function handleSpiResult(message) {
+  const { cmd } = message;
+  const view = $("view-spi");
+  view.querySelector("[data-spi-note]").hidden = true;
+  if (cmd === "start") {
+    /* The bus is up: ask what the service holds, the clock and the last ID. */
+    if (message.ok === true) sendSpi(spiCommand("state"));
+    return;
+  }
+  if (message.ok === false) return;
+  if (cmd === "jedec") {
+    const id = formatSpiId(message.data?.id);
+    view.querySelector("[data-spi-id]").textContent = id === "" ? "—" : id;
+    showSpiOut(`ID ${id}`);
+  } else if (cmd === "state") {
+    renderSpiState(message.data);
+  } else if (cmd === "set_clock") {
+    const hz = typeof message.data?.hz === "number" ? message.data.hz : null;
+    if (hz !== null) {
+      renderSpiClock(hz);
+      showSpiOut(message.data.warning === true
+        ? `clock ${spiClockText(hz)} — above ${spiClockText(SPI_WARN_HZ)} the wiring warning applies`
+        : `clock ${spiClockText(hz)}`);
+    }
+  } else if (cmd === "read") {
+    showSpiOut(formatSpiDump(message.data?.data, spiState.addr));
+  } else if (cmd === "program") {
+    showSpiOut(`wrote ${spiState.len} bytes at ${hexFlash(spiState.addr)}`);
+  } else if (cmd === "verify") {
+    const { match, first_bad } = message.data ?? {};
+    showSpiOut(match === true ? "match"
+      : `mismatch at offset 0x${(first_bad ?? 0).toString(16).toUpperCase().padStart(4, "0")}`);
+  } else if (cmd === "erase_sector") {
+    showSpiOut(`sector ${hexFlash(spiState.addr & ~0xfff)} erased`);
+  } else if (cmd === "erase_chip") {
+    showSpiOut("chip erased");
+  } else if (cmd === "raw") {
+    showSpiOut(`sent ${spiState.len} bytes`);
+  }
+}
+
+function showSpiOut(text) {
+  $("view-spi").querySelector("[data-spi-out]").textContent = text;
+}
+
+/* The clock marks follow the clock in force, as the device's strip does. */
+function renderSpiClock(hz) {
+  for (const button of document.querySelectorAll("#view-spi [data-spi-clock]")) {
+    button.setAttribute("aria-pressed", String(Number(button.dataset.spiClock) === hz));
+  }
+}
+
+/* The state answer: the clock in force and the last ID when there is one. */
+function renderSpiState(data) {
+  const hz = typeof data?.clock_hz === "number" ? data.clock_hz : null;
+  if (hz !== null) renderSpiClock(hz);
+  const id = formatSpiId(data?.id);
+  if (id !== "") $("view-spi").querySelector("[data-spi-id]").textContent = id;
+}
+
+$("confirm-spi-erase").addEventListener("close", () => {
+  if ($("confirm-spi-erase").returnValue !== "erase") return;
+  spiOp("erase_chip");
+});
 
 function selectTool(id) {
   if (rail.selected === id) return;
@@ -1025,6 +1244,7 @@ buildRail();
 renderRail();
 buildStubViews();
 buildI2cView();
+buildSpiView();
 renderViews();
 renderTools();
 panels.showCaptures(toolState.captures);

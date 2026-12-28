@@ -245,3 +245,105 @@ export function formatHexResult(hex) {
   }
   return bytes.join(" ");
 }
+
+/* --- SPI shaping ---------------------------------------------------------- */
+/* The wire contract these mirror lives in components/app_spi/app_spi_web.c.
+ * Everything here is pure state in, plain object out, so node can test it;
+ * app.js turns it into DOM and sends the commands back. */
+
+/* The caps the server enforces: a read answers at most WEB_READ_MAX_LEN bytes
+ * and a program/verify/raw frame carries at most WEB_DATA_MAX_LEN, so the page
+ * asks no more than either and the server never truncates what it accepted. */
+export const SPI_MAX_READ = 250;
+export const SPI_MAX_DATA = 320;
+
+/* The flash address space: 24 bits, the whole part. */
+export const SPI_ADDR_MAX = 0xffffff;
+
+/* The clocks the selector offers, in hertz; the device's default is the third. */
+export const SPI_CLOCKS = [100_000, 1_000_000, 10_000_000, 40_000_000];
+
+/* Above this the bench wiring warning applies, as the service sets it. */
+export const SPI_WARN_HZ = 10_000_000;
+
+/* Shape one SPI command's args and return the message, or null when the
+ * arguments are missing or malformed. cmd is one of the server's verbs. */
+export function spiCommand(cmd, args) {
+  if (!WIRE_TOOLS.includes("spi")) throw new Error('the device has no tool channel for "spi"');
+  switch (cmd) {
+    case "jedec":
+      return toolCommand("spi", "jedec");
+    case "state":
+      return toolCommand("spi", "state");
+    case "set_clock": {
+      const hz = parseScalar(args?.hz);
+      if (hz === null || hz <= 0) return null;
+      return toolCommand("spi", "set_clock", { hz });
+    }
+    case "read": {
+      const addr = parseScalar(args?.addr);
+      const len = parseScalar(args?.len);
+      if (addr === null || addr < 0 || addr > SPI_ADDR_MAX) return null;
+      if (len === null || len < 1 || len > SPI_MAX_READ) return null;
+      return toolCommand("spi", "read", { addr, len });
+    }
+    case "program":
+    case "verify":
+    case "raw": {
+      const addr = parseScalar(args?.addr);
+      const data = parseHexData(args?.data);
+      if (addr === null || addr < 0 || addr > SPI_ADDR_MAX) return null;
+      /* All three move whole bytes, and a raw frame is never empty: the server
+       * sends what it is given, verbatim. */
+      if (data === null || data.length === 0) return null;
+      if (data.length > SPI_MAX_DATA * 2) return null;
+      return toolCommand("spi", cmd, { addr, data });
+    }
+    case "erase_sector": {
+      const addr = parseScalar(args?.addr);
+      if (addr === null || addr < 0 || addr > SPI_ADDR_MAX) return null;
+      return toolCommand("spi", "erase_sector", { addr });
+    }
+    case "erase_chip":
+      /* The page asks first (a dialog) and only then sends the true flag; the
+       * server refuses anything else with INVALID_ARG, so the shaping does too. */
+      return args?.confirmed === true ? toolCommand("spi", "erase_chip", { confirmed: true }) : null;
+    default:
+      return null;
+  }
+}
+
+/* The JEDEC ID the server's {"id":"ef4018"} carries, as "EF 40 18". Anything
+ * that is not the six hex digits gives "". */
+export function formatSpiId(hex) {
+  if (typeof hex !== "string" || !/^[0-9a-fA-F]{6}$/.test(hex)) return "";
+  return `${hex.slice(0, 2)} ${hex.slice(2, 4)} ${hex.slice(4, 6)}`.toUpperCase();
+}
+
+/* The read bytes as a hex dump with addresses: sixteen bytes to a line, the
+ * six-digit flash address of each line's first byte, e.g. "001000: DE AD BE EF".
+ * Unpaired or non-hex trailing text stops the run, as formatHexResult does. */
+export function formatSpiDump(hex, addr = 0) {
+  if (typeof hex !== "string") return "";
+  const bytes = [];
+  for (let i = 0; i + 1 < hex.length; i += 2) {
+    const pair = hex.slice(i, i + 2);
+    if (!/^[0-9a-fA-F]{2}$/.test(pair)) break;
+    bytes.push(parseInt(pair, 16));
+  }
+  const lines = [];
+  for (let i = 0; i < bytes.length; i += 16) {
+    const at = (addr + i) & 0xffffff;
+    const row = bytes.slice(i, i + 16)
+      .map((byte) => byte.toString(16).toUpperCase().padStart(2, "0"))
+      .join(" ");
+    lines.push(`${at.toString(16).toUpperCase().padStart(6, "0")}: ${row}`);
+  }
+  return lines.join("\n");
+}
+
+/* A clock as the views spell it: "100 kHz", "1 MHz", "40 MHz". */
+export function spiClockText(hz) {
+  if (typeof hz !== "number" || !Number.isFinite(hz) || hz <= 0) return "";
+  return hz >= 1_000_000 ? `${hz / 1_000_000} MHz` : `${hz / 1000} kHz`;
+}

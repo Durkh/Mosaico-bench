@@ -29,6 +29,7 @@ gsp_add_backend(panel_backend
         "${COMPONENTS_DIR}/app_record/app_record.c"
         "${COMPONENTS_DIR}/app_text/app_text.c"
         "${COMPONENTS_DIR}/app_uart/app_uart_settings.c"
+        "${COMPONENTS_DIR}/app_pins/app_pins.c"
         "${MANAGED_DIR}/espressif__qrcode/qrcodegen.c"
     INCLUDE_DIRECTORIES
         ../include
@@ -37,6 +38,8 @@ gsp_add_backend(panel_backend
         "${COMPONENTS_DIR}/app_record/include"
         "${COMPONENTS_DIR}/app_text/include"
         "${COMPONENTS_DIR}/app_uart/include"
+        "${COMPONENTS_DIR}/app_pins/include"
         "${PROJECT_ROOT}/tests/host/shim" # esp_err.h
         "${MANAGED_DIR}/espressif__qrcode"
-    SCENES ../ui/main.json)
+    # Scene ids are positional: uart.json is scene 0, system.json scene 1.
+    SCENES ../ui/uart.json;../ui/system.json)

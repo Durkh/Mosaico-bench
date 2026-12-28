@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "app_panel.h"
+#include "app_pins.h"
 #include "gsp_sim_bridge.h"
 #include "qrcodegen.h"
 
@@ -47,6 +48,7 @@ static const char *const NET_STATES[] = {
 
 /* The bridge ABI has no caller context, so the pretend device lives here. */
 static struct {
+    esp_gsp_handle_t ui;
     app_panel_handle_t panel;
     app_record_handle_t record;
     uint8_t *ring;
@@ -155,6 +157,7 @@ static void port_status(void *ctx, app_panel_status_t *out)
     out->rx_bytes = device.rx_bytes;
     out->overruns = device.overruns;
     out->pin = "000042";
+    out->ntools = app_pins_snapshot(out->tools, APP_PIN_TOOL_COUNT);
 }
 
 static esp_err_t port_send(void *ctx, const uint8_t *data, size_t len)
@@ -208,6 +211,44 @@ static void port_use_own_network(void *ctx)
     }
 }
 
+/* The fake device has no TX line to hold; the break is only observed in the
+ * log, as on the real device the 250 ms break runs in its own task. */
+static esp_err_t port_send_break(void *ctx)
+{
+    (void)ctx;
+    fprintf(stderr, "panel_backend: break\n");
+    return ESP_OK;
+}
+
+static esp_err_t port_scene_goto(void *ctx, int scene)
+{
+    (void)ctx;
+    if (scene < 0 || scene >= APP_PANEL_SCENE_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    fprintf(stderr, "panel_backend: goto scene %d\n", scene);
+    /* The owner picks the transition; the bundle swipes horizontally. */
+    return esp_gsp_goto_scene(device.ui, (uint16_t)scene, ESP_GSP_SLIDE_LEFT) == ESP_GSP_OK
+               ? ESP_OK
+               : ESP_FAIL;
+}
+
+static void port_scene_changed(void *ctx, int scene)
+{
+    (void)ctx;
+    fprintf(stderr, "panel_backend: scene %d\n", scene);
+}
+
+static esp_err_t port_stop_tool(void *ctx, int tool)
+{
+    (void)ctx;
+    if (tool < 0 || tool >= APP_PIN_TOOL_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    fprintf(stderr, "panel_backend: stop tool %s\n", app_pins_tool_name((app_pin_tool_t)tool));
+    return app_pins_stop((app_pin_tool_t)tool);
+}
+
 static esp_err_t port_qr(void *ctx, const char *text, uint8_t *modules, size_t cap, int *size)
 {
     (void)ctx;
@@ -228,6 +269,78 @@ static esp_err_t port_qr(void *ctx, const char *text, uint8_t *modules, size_t c
     return ESP_OK;
 }
 
+/* True when tool's current grant is degraded (an optional pin is held). */
+static bool degraded_tool(app_pin_tool_t tool)
+{
+    app_pins_grant_t grants[APP_PIN_TOOL_COUNT];
+    return app_pins_snapshot(grants, APP_PIN_TOOL_COUNT) == APP_PIN_TOOL_COUNT &&
+           grants[tool].running && grants[tool].degraded;
+}
+
+/* Starts a tool through the arbiter. The script is authoritative, so a
+ * conflicting start is confirmed instead of waiting for a client. */
+static void start_tool(app_pin_tool_t tool)
+{
+    app_pins_conflict_t conflicts[APP_PIN_TOOL_COUNT];
+    size_t nconflicts = 0;
+    const app_pins_start_t result =
+        app_pins_start(tool, conflicts, APP_PIN_TOOL_COUNT, &nconflicts);
+    if (result == APP_PINS_START_NEED_CONFIRM) {
+        if (app_pins_confirm(tool) != ESP_OK) {
+            fprintf(stderr, "panel_backend: BENCH_SIM_TOOLS: %s not confirmed\n",
+                    app_pins_tool_name(tool));
+            return;
+        }
+    } else if (result != APP_PINS_START_OK) {
+        fprintf(stderr, "panel_backend: BENCH_SIM_TOOLS: %s refused\n",
+                app_pins_tool_name(tool));
+        return;
+    }
+    fprintf(stderr, "panel_backend: tool %s running%s\n", app_pins_tool_name(tool),
+            degraded_tool(tool) ? " (degraded)" : "");
+}
+
+/* One "name:mode" entry of BENCH_SIM_TOOLS. "run" starts the tool; "degraded"
+ * starts it and forces a degraded grant: only the ADC has optional pins, and
+ * only SPI holds them (GPIO48/53), so the sim starts SPI first. The UART is
+ * ignored; it always runs and can never be scripted. */
+static void script_tool(const char *entry)
+{
+    char name[16];
+    size_t used = 0;
+    while (entry[used] != '\0' && entry[used] != ':') {
+        if (used < sizeof(name) - 1) {
+            name[used] = entry[used];
+        }
+        used++;
+    }
+    name[used] = '\0';
+    const char *mode = entry[used] == ':' ? entry + used + 1 : "run";
+    app_pin_tool_t tool = APP_PIN_TOOL_COUNT;
+    for (int t = 0; t < APP_PIN_TOOL_COUNT; t++) {
+        if (strcmp(name, app_pins_tool_name((app_pin_tool_t)t)) == 0) {
+            tool = (app_pin_tool_t)t;
+            break;
+        }
+    }
+    if (tool == APP_PIN_TOOL_UART) {
+        fprintf(stderr, "panel_backend: BENCH_SIM_TOOLS: uart always runs\n");
+        return;
+    }
+    if (tool == APP_PIN_TOOL_COUNT) {
+        fprintf(stderr, "panel_backend: BENCH_SIM_TOOLS: unknown tool '%s'\n", name);
+        return;
+    }
+    if (strcmp(mode, "degraded") == 0 && tool == APP_PIN_TOOL_ADC &&
+        !app_pins_is_running(APP_PIN_TOOL_SPI)) {
+        start_tool(APP_PIN_TOOL_SPI); /* the only holder of the ADC's optional pins */
+    } else if (strcmp(mode, "run") != 0 && strcmp(mode, "degraded") != 0) {
+        fprintf(stderr, "panel_backend: BENCH_SIM_TOOLS: bad mode '%s' for %s\n", mode, name);
+        return;
+    }
+    start_tool(tool);
+}
+
 static void read_options(void)
 {
     device.flood = option("BENCH_SIM_FLOOD");
@@ -240,6 +353,20 @@ static void read_options(void)
             device.net = (app_net_state_t)i;
             device.net_pinned = true;
         }
+    }
+    /* Scripted tool grants, e.g. BENCH_SIM_TOOLS=i2c:run,adc:degraded. */
+    const char *tools = getenv("BENCH_SIM_TOOLS");
+    while (tools != NULL && *tools != '\0') {
+        const char *comma = strchr(tools, ',');
+        size_t len = comma != NULL ? (size_t)(comma - tools) : strlen(tools);
+        char entry[32];
+        if (len >= sizeof(entry)) {
+            len = sizeof(entry) - 1;
+        }
+        memcpy(entry, tools, len);
+        entry[len] = '\0';
+        script_tool(entry);
+        tools = comma != NULL ? comma + 1 : comma;
     }
 }
 
@@ -257,6 +384,8 @@ static esp_err_t create_record(void)
 
 esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
 {
+    device.ui = ui;
+    app_pins_create(NULL, NULL); /* The arbiter state is valid from static init. */
     read_options();
     device.uart = APP_UART_SETTINGS_DEFAULT;
     device.started_ms = device.net_since_ms = gsp_sim_bridge_time_ms();
@@ -269,9 +398,13 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
         .status = port_status,
         .send = port_send,
         .apply = port_apply,
+        .send_break = port_send_break,
         .retry_wifi = port_retry_wifi,
         .use_own_network = port_use_own_network,
         .qr = port_qr,
+        .scene_goto = port_scene_goto,
+        .scene_changed = port_scene_changed,
+        .stop_tool = port_stop_tool,
     };
     const esp_gsp_err_t panel_err = app_panel_create(ui, &ports, &device.panel);
     if (panel_err != ESP_GSP_OK) {

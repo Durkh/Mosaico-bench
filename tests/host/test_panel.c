@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-/* Runs the device screen's controller against a fake GSP that keeps what it is told. */
+/* Runs the device screen's controller against a fake GSP that keeps what it is told.
+ * The bundle has two scenes: the UART terminal (scene 0) and the system scene (scene 1).
+ * A swipe settles as a SCENE_CHANGED event, the only way the panel changes scenes in
+ * these tests; the fake scene_goto port commits it, as the owner does. */
 #define _GNU_SOURCE /* memmem(), malloc_usable_size() */
 #include <malloc.h>
 #include <stdbool.h>
@@ -16,23 +19,29 @@
 #define ALERT_TICKS   40
 #define NET_GUARD_TICKS 20 /* A changed network button does not work for so long. */
 #define REQUEST_TICKS 100 /* How long a requested setting is the base of the next one. */
-#define BIND_LIMIT    128
+#define BIND_LIMIT    192 /* The bundle's largest bind id is 185. */
 #define TEXT_LIMIT    64
 #define BLOCK         "\xe2\x96\x88" /* The cursor. */
 
-#define BIND(name)    GSP_PANEL_BIND_##name
-#define TEXT(name)    gsp.texts[BIND(name)]
-#define ROW(n)        TEXT(ROW_##n)
-#define VISIBLE(name) gsp.visible[BIND(name)]
-#define PRESS(name)   press(GSP_PANEL_ACT_ID_##name, 0)
-#define CHOOSE(name, value) press(GSP_PANEL_ACT_ID_##name, value)
+/* Wiring-table colors, as app_panel.c sends them in native RGB565; kept in step with it. */
+#define COLOR_ACCENT 0xFBC7u /* A running tool holds the pin. */
+#define COLOR_HELD   0xF649u /* Held by another tool: the "owned by" notice. */
+#define COLOR_IDLE   0xA513u /* An instrument pin, its tool not running. */
+#define COLOR_DIM    0x2103u /* Unused, codec-muxed or a power pin. */
+
+#define TEXT(bind)    gsp.texts[bind]
+#define ROW(n)        TEXT(GSP_UART_BIND_ROW_##n)
+#define VISIBLE(bind) gsp.visible[bind]
+#define PRESS_UART(name)   press_uart(GSP_UART_ACTION_##name, 0)
+#define PRESS_SYSTEM(name) press_system(GSP_SYSTEM_ACTION_##name, 0)
+#define CHOOSE_UART(name, value) press_uart(GSP_UART_ACTION_##name, value)
 
 #define CHECK_TEXT(actual, expected) check_text(__LINE__, actual, expected)
 
 #define PASSWORD      "pw23456789"
 #define PASSWORD_TAIL "w23456789" /* Survives if only the first byte is cleared. */
 #define PIN           "271828"
-#define PIN_TAIL      "71828"
+#define PIN_TAIL      "71828" /* Survives if only the first byte is cleared. */
 #define QR_SIZE       21
 #define QR_BLACK      0xA5 /* Distinct, to find the modules in memory. */
 
@@ -41,8 +50,13 @@
 static struct {
     char texts[BIND_LIMIT][TEXT_LIMIT];
     bool visible[BIND_LIMIT];
-    int text_updates, visible_updates;
-    int refuse; /* So many of the next label updates fail. */
+    uint32_t colors[BIND_LIMIT];
+    int text_updates, visible_updates, color_updates;
+    int refuse; /* So many of the next updates fail. */
+
+    int goto_calls;
+    uint16_t last_goto_scene;
+    esp_gsp_transition_t last_transition;
 
     esp_gsp_timer_cb_t tick;
     esp_gsp_event_cb_t event;
@@ -84,6 +98,30 @@ esp_gsp_err_t esp_gsp_set_visible(esp_gsp_handle_t ui, uint16_t bind, bool visib
     return ESP_GSP_OK;
 }
 
+esp_gsp_err_t esp_gsp_set_color(esp_gsp_handle_t ui, uint16_t bind, uint32_t color)
+{
+    CHECK(ui == UI && bind < BIND_LIMIT);
+    if (gsp.refuse > 0) {
+        gsp.refuse--;
+        return ESP_GSP_ERR_TIMEOUT;
+    }
+    gsp.color_updates++;
+    gsp.colors[bind] = color;
+    return ESP_GSP_OK;
+}
+
+/* The panel never switches scenes itself: it asks the owner through scene_goto(). This
+ * fake exists so a direct call would be visible instead of silently doing nothing. */
+esp_gsp_err_t esp_gsp_goto_scene(esp_gsp_handle_t ui, uint16_t scene_id,
+                                 esp_gsp_transition_t transition)
+{
+    CHECK(ui == UI);
+    gsp.goto_calls++;
+    gsp.last_goto_scene = scene_id;
+    gsp.last_transition = transition;
+    return ESP_GSP_OK;
+}
+
 static bool is_blank(const void *data, size_t size)
 {
     uint8_t *blank = malloc(app_panel_qr_bound(0));
@@ -96,7 +134,7 @@ static bool is_blank(const void *data, size_t size)
 esp_gsp_err_t esp_gsp_set_image_ex(esp_gsp_handle_t ui, uint16_t bind, const void *data, size_t size,
                                    const esp_gsp_image_options_t *options)
 {
-    CHECK(ui == UI && bind == BIND(QR));
+    CHECK(ui == UI && bind == GSP_SYSTEM_BIND_QR);
     CHECK(!gsp.decoding);
     CHECK(options->ownership == ESP_GSP_IMAGE_TAKE && options->on_complete);
     if (gsp.image_error != ESP_GSP_OK) {
@@ -125,7 +163,7 @@ static void finish_image(gsp_err_t result)
     if (result == GSP_OK) {
         gsp.shows_code = gsp.decoding_code;
     }
-    gsp.image.on_complete(UI, BIND(QR), result, gsp.image.complete_ctx);
+    gsp.image.on_complete(UI, GSP_SYSTEM_BIND_QR, result, gsp.image.complete_ctx);
 }
 
 void *esp_gsp_timer_create(esp_gsp_handle_t ui, uint32_t period_ms, esp_gsp_timer_cb_t tick, void *ctx)
@@ -159,6 +197,15 @@ esp_gsp_err_t esp_gsp_flush(esp_gsp_handle_t ui, uint32_t timeout_ms)
     return gsp.flush_fails ? ESP_GSP_ERR_TIMEOUT : ESP_GSP_OK;
 }
 
+/* A swipe settles: GSP tells the panel which scene it is now in. */
+static void change_scene(int scene)
+{
+    const esp_gsp_event_t event = {
+        .type = ESP_GSP_EVENT_SCENE_CHANGED, .scene_id = (uint16_t)scene
+    };
+    gsp.event(UI, &event, gsp.event_ctx);
+}
+
 /* ---- The pretend device ---- */
 
 static struct {
@@ -168,6 +215,14 @@ static struct {
     app_uart_settings_t asked;
     bool apply_later; /* Accepted settings do not reach the status by themselves. */
     int retries, own_requests, qr_calls;
+    int breaks;
+    esp_err_t break_result, goto_result, stop_result;
+    int goto_calls;
+    int last_goto;
+    int scene_changes;
+    int last_scene;
+    int stop_calls;
+    int last_stop;
 } device;
 
 static uint8_t ring[1 << 20];
@@ -177,7 +232,7 @@ static app_panel_handle_t panel;
 static void port_status(void *ctx, app_panel_status_t *out)
 {
     CHECK(ctx == &device);
-    *out = device.status;
+    *out = device.status; /* The panel clears its own copy; the tools come along. */
 }
 
 static esp_err_t port_send(void *ctx, const uint8_t *data, size_t len)
@@ -195,6 +250,13 @@ static esp_err_t port_apply(void *ctx, const app_uart_settings_t *settings)
         device.status.uart = *settings;
     }
     return device.apply_result;
+}
+
+static esp_err_t port_send_break(void *ctx)
+{
+    CHECK(ctx == &device);
+    device.breaks++;
+    return device.break_result;
 }
 
 static void port_retry_wifi(void *ctx)
@@ -218,6 +280,58 @@ static esp_err_t port_qr(void *ctx, const char *text, uint8_t *modules, size_t c
     return device.qr_result;
 }
 
+static esp_err_t port_scene_goto(void *ctx, int scene)
+{
+    CHECK(ctx == &device && scene >= 0 && scene < APP_PANEL_SCENE_COUNT);
+    device.goto_calls++;
+    device.last_goto = scene;
+    if (device.goto_result == ESP_OK) {
+        change_scene(scene); /* The owner picks the transition and commits the change. */
+        return ESP_OK;
+    }
+    return device.goto_result;
+}
+
+static void port_scene_changed(void *ctx, int scene)
+{
+    CHECK(ctx == &device);
+    device.scene_changes++;
+    device.last_scene = scene;
+}
+
+static esp_err_t port_stop_tool(void *ctx, int tool)
+{
+    CHECK(ctx == &device);
+    device.stop_calls++;
+    device.last_stop = tool;
+    return device.stop_result;
+}
+
+/* One tool's grant, as the arbiter's snapshot reports it. */
+static void give_tool(app_pins_grant_t *grant, app_pin_tool_t tool, bool running, bool degraded,
+                      const uint8_t *pins, uint8_t npins)
+{
+    memset(grant, 0, sizeof(*grant));
+    grant->tool = tool;
+    grant->running = running;
+    grant->degraded = degraded;
+    for (uint8_t i = 0; i < npins; i++) {
+        grant->pins[i] = pins[i];
+    }
+    grant->npins = npins;
+}
+
+static app_panel_ports_t make_ports(void)
+{
+    const app_panel_ports_t ports = {
+        .ctx = &device, .record = record, .status = port_status, .send = port_send,
+        .apply = port_apply, .send_break = port_send_break, .retry_wifi = port_retry_wifi,
+        .use_own_network = port_use_own_network, .qr = port_qr, .scene_goto = port_scene_goto,
+        .scene_changed = port_scene_changed, .stop_tool = port_stop_tool,
+    };
+    return ports;
+}
+
 static void start(size_t record_size)
 {
     memset(&gsp, 0, sizeof(gsp));
@@ -226,11 +340,7 @@ static void start(size_t record_size)
     device.status.pin = PIN;
     const app_record_config_t config = { .buffer = ring, .capacity = record_size };
     CHECK(app_record_create(&config, &record) == ESP_OK);
-    const app_panel_ports_t ports = {
-        .ctx = &device, .record = record, .status = port_status, .send = port_send,
-        .apply = port_apply, .retry_wifi = port_retry_wifi, .use_own_network = port_use_own_network,
-        .qr = port_qr,
-    };
+    const app_panel_ports_t ports = make_ports();
     CHECK(app_panel_create(UI, &ports, &panel) == ESP_GSP_OK);
 }
 
@@ -251,12 +361,22 @@ static void ticks(int count)
     }
 }
 
-static void press(uint16_t action, uint32_t value)
+static void press(uint16_t scene, uint16_t action, uint32_t value)
 {
     const esp_gsp_event_t event = {
-        .type = ESP_GSP_EVENT_CALL, .action_id = action, .arg = value
+        .type = ESP_GSP_EVENT_CALL, .action_id = action, .arg = value, .scene_id = scene
     };
     gsp.event(UI, &event, gsp.event_ctx);
+}
+
+static void press_uart(uint16_t action, uint32_t value)
+{
+    press(0, action, value);
+}
+
+static void press_system(uint16_t action, uint32_t value)
+{
+    press(1, action, value);
 }
 
 static void receive(const char *text)
@@ -282,6 +402,16 @@ static void check_text(int line, const char *actual, const char *expected)
         fprintf(stderr, "line %d: expected \"%s\", got \"%s\"\n", line, expected, actual);
         CHECK(!"text");
     }
+}
+
+static void set_net(app_net_state_t state, const char *ssid, const char *password, const char *ip)
+{
+    app_net_info_t *net = &device.status.net;
+    memset(net, 0, sizeof(*net));
+    net->state = state;
+    snprintf(net->ssid, sizeof(net->ssid), "%s", ssid);
+    snprintf(net->password, sizeof(net->password), "%s", password);
+    snprintf(net->ip, sizeof(net->ip), "%s", ip);
 }
 
 /* ---- Output ---- */
@@ -339,8 +469,8 @@ static void test_refused_updates_are_repeated(void)
     gsp.refuse = 7;
     ticks(2);
     CHECK_TEXT(ROW(0), "hello" BLOCK);
-    CHECK_TEXT(TEXT(OUTPUT_TITLE), "115200 8N1");
-    CHECK(VISIBLE(VIEW_OUTPUT) && !VISIBLE(TABS));
+    CHECK_TEXT(TEXT(GSP_UART_BIND_SERIAL_TITLE), "115200 8N1");
+    CHECK_TEXT(TEXT(GSP_UART_BIND_STRIP_LABEL), "UART");
     stop();
 }
 
@@ -368,23 +498,23 @@ static void test_pause(void)
     start(sizeof(ring));
     receive("a");
     ticks(1);
-    CHECK(VISIBLE(RX_LIVE) && !VISIBLE(PAUSED));
-    PRESS(PAUSE);
-    CHECK(VISIBLE(PAUSED) && !VISIBLE(RX_LIVE));
+    CHECK(!VISIBLE(GSP_UART_BIND_PAUSED));
+    PRESS_UART(PAUSE);
+    CHECK(VISIBLE(GSP_UART_BIND_PAUSED));
     receive("b");
     ticks(3);
     CHECK_TEXT(ROW(0), "a" BLOCK);
-    PRESS(PAUSE);
+    PRESS_UART(PAUSE);
     ticks(1);
-    CHECK(VISIBLE(RX_LIVE) && !VISIBLE(PAUSED));
+    CHECK(!VISIBLE(GSP_UART_BIND_PAUSED));
     CHECK_TEXT(ROW(0), "ab" BLOCK);
-    CHECK_TEXT(TEXT(OUTPUT_ALERT), "");
+    CHECK_TEXT(TEXT(GSP_UART_BIND_ALERT), "");
 
-    PRESS(PAUSE);
+    PRESS_UART(PAUSE);
     app_record_clear(record);
     ticks(1);
     CHECK_TEXT(ROW(0), "ab" BLOCK);
-    PRESS(PAUSE);
+    PRESS_UART(PAUSE);
     ticks(1);
     CHECK_TEXT(ROW(0), BLOCK);
     stop();
@@ -411,17 +541,17 @@ static void test_gap_after_pause(void)
     start(4096);
     receive("a");
     ticks(1);
-    PRESS(PAUSE);
+    PRESS_UART(PAUSE);
     receive_lines("0123456789\r\n", 400);
     receive("end");
-    PRESS(PAUSE);
+    PRESS_UART(PAUSE);
     ticks(4);
     CHECK_TEXT(ROW(13), "end" BLOCK);
-    CHECK_TEXT(TEXT(OUTPUT_ALERT), "Earlier output was dropped");
-    CHECK_TEXT(TEXT(OUTPUT_NOTE), "");
+    CHECK_TEXT(TEXT(GSP_UART_BIND_ALERT), "Earlier output was dropped");
+    CHECK_TEXT(TEXT(GSP_UART_BIND_NOTE), "");
     ticks(ALERT_TICKS);
-    CHECK_TEXT(TEXT(OUTPUT_ALERT), "");
-    CHECK_TEXT(TEXT(OUTPUT_NOTE), "0 B received, no data lost");
+    CHECK_TEXT(TEXT(GSP_UART_BIND_ALERT), "");
+    CHECK_TEXT(TEXT(GSP_UART_BIND_NOTE), "0 B received, no data lost");
     stop();
 }
 
@@ -429,7 +559,7 @@ static void test_gap_after_pause(void)
 static void pause_through_flood(void)
 {
     char line[32];
-    PRESS(PAUSE);
+    PRESS_UART(PAUSE);
     for (int i = 0; i < 12000; i++) {
         snprintf(line, sizeof(line), "line %07d\r\n", i);
         receive(line);
@@ -439,7 +569,7 @@ static void pause_through_flood(void)
     }
     receive("login: ");
     ticks(1);
-    PRESS(PAUSE);
+    PRESS_UART(PAUSE);
     ticks(1);
 }
 
@@ -449,7 +579,7 @@ static void test_skip(void)
     receive("old");
     ticks(1);
     pause_through_flood();
-    CHECK_TEXT(TEXT(OUTPUT_ALERT), "Skipped to recent output");
+    CHECK_TEXT(TEXT(GSP_UART_BIND_ALERT), "Skipped to recent output");
     ticks(12);
     CHECK_TEXT(ROW(12), "line 0011999");
     CHECK_TEXT(ROW(13), "login: " BLOCK);
@@ -467,7 +597,7 @@ static void test_keeps_up_with_the_fastest_output(void)
             receive(line);
         }
         ticks(1);
-        CHECK_TEXT(TEXT(OUTPUT_ALERT), "");
+        CHECK_TEXT(TEXT(GSP_UART_BIND_ALERT), "");
     }
     receive("last");
     ticks(1);
@@ -487,17 +617,20 @@ static void test_burst_without_marks(void)
     stop();
 }
 
-static void test_alert_waits_for_output_view(void)
+/* An alert that came up off the terminal waits there; it is news again when the
+ * terminal is shown. A press failure about one scene is not news in the other. */
+static void test_alert_waits_off_the_terminal(void)
 {
     start(sizeof(ring));
     ticks(1);
     pause_through_flood();
-    PRESS(SETTINGS);
-    ticks(3 * ALERT_TICKS);
-    PRESS(SHOW_OUTPUT);
-    CHECK_TEXT(TEXT(OUTPUT_ALERT), "Skipped to recent output");
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    ticks(3 * ALERT_TICKS); /* The loss alert does not age while the terminal is hidden. */
+    change_scene(APP_PANEL_SCENE_UART);
+    ticks(1);
+    CHECK_TEXT(TEXT(GSP_UART_BIND_ALERT), "Skipped to recent output");
     ticks(ALERT_TICKS);
-    CHECK_TEXT(TEXT(OUTPUT_ALERT), "");
+    CHECK_TEXT(TEXT(GSP_UART_BIND_ALERT), "");
     stop();
 }
 
@@ -507,12 +640,14 @@ static void test_failed_send_waits_for_loss_alert(void)
     ticks(1);
     pause_through_flood();
     device.send_result = ESP_ERR_TIMEOUT;
-    PRESS(ENTER);
-    CHECK_TEXT(TEXT(OUTPUT_ALERT), "Skipped to recent output");
+    PRESS_UART(ENTER);
+    CHECK_TEXT(TEXT(GSP_UART_BIND_ALERT), "Skipped to recent output");
     ticks(ALERT_TICKS);
-    CHECK_TEXT(TEXT(OUTPUT_ALERT), "Busy: not sent");
-    ticks(ALERT_TICKS);
-    CHECK_TEXT(TEXT(OUTPUT_ALERT), "");
+    CHECK_TEXT(TEXT(GSP_UART_BIND_ALERT), "Busy: not sent");
+    change_scene(APP_PANEL_SCENE_SYSTEM); /* The press failure is not news elsewhere. */
+    change_scene(APP_PANEL_SCENE_UART);
+    ticks(1);
+    CHECK_TEXT(TEXT(GSP_UART_BIND_ALERT), "");
     stop();
 }
 
@@ -520,18 +655,21 @@ static void test_send(void)
 {
     start(sizeof(ring));
     ticks(1);
-    PRESS(ENTER);
+    PRESS_UART(ENTER);
     CHECK(device.sent == 0x0D);
-    PRESS(CTRL_C);
+    PRESS_UART(CTRL_C);
     CHECK(device.sent == 0x03);
-    CHECK_TEXT(TEXT(OUTPUT_ALERT), "");
+    PRESS_UART(BRK);
+    CHECK(device.breaks == 1);
+    CHECK_TEXT(TEXT(GSP_UART_BIND_ALERT), "");
     device.send_result = ESP_ERR_TIMEOUT;
-    PRESS(ENTER);
-    CHECK_TEXT(TEXT(OUTPUT_ALERT), "Busy: not sent");
+    PRESS_UART(ENTER);
+    CHECK_TEXT(TEXT(GSP_UART_BIND_ALERT), "Busy: not sent");
     /* It is about that press only, so it does not wait like a loss. */
-    PRESS(SETTINGS);
-    PRESS(SHOW_OUTPUT);
-    CHECK_TEXT(TEXT(OUTPUT_ALERT), "");
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    change_scene(APP_PANEL_SCENE_UART);
+    ticks(1);
+    CHECK_TEXT(TEXT(GSP_UART_BIND_ALERT), "");
     stop();
 }
 
@@ -542,23 +680,19 @@ static void check_note(uint64_t rx_bytes, uint32_t overruns, const char *expecte
     device.status.rx_bytes = rx_bytes;
     device.status.overruns = overruns;
     ticks(STATUS_TICKS);
-    CHECK_TEXT(TEXT(OUTPUT_NOTE), expected);
+    CHECK_TEXT(TEXT(GSP_UART_BIND_NOTE), expected);
 }
 
 static void test_note(void)
 {
     start(sizeof(ring));
     ticks(1);
-    CHECK(!VISIBLE(RX_ACTIVE));
     check_note(999, 1, "999 B received, data lost 1 time");
-    CHECK(VISIBLE(RX_ACTIVE));
     check_note(1000, 2, "1.0 KB received, data lost 2 times");
     check_note(48249, 0, "48.2 KB received, no data lost");
     check_note(999999, 0, "999.9 KB received, no data lost");
     check_note(1000000, 0, "1.0 MB received, no data lost");
     check_note(UINT64_MAX, UINT32_MAX, "18446744.0 TB received, data lost 4294967295 times");
-    ticks(STATUS_TICKS);
-    CHECK(!VISIBLE(RX_ACTIVE));
     stop();
 }
 
@@ -566,28 +700,29 @@ static void test_settings_shown_are_those_in_force(void)
 {
     start(sizeof(ring));
     ticks(1);
-    PRESS(SETTINGS);
-    CHECK(VISIBLE(VIEW_SERIAL) && VISIBLE(TABS) && !VISIBLE(VIEW_OUTPUT));
-    CHECK(VISIBLE(ON_BAUD_115200) && VISIBLE(ON_PARITY_NONE));
+    PRESS_UART(GEAR);
+    CHECK(VISIBLE(GSP_UART_BIND_SETTINGS_SHEET));
+    CHECK(VISIBLE(GSP_UART_BIND_ON_BAUD_115200) && VISIBLE(GSP_UART_BIND_ON_PARITY_NONE));
     device.apply_later = true;
-    CHOOSE(BAUD, 9600);
+    CHOOSE_UART(BAUD, 9600);
     CHECK(device.asked.baud == 9600);
-    CHECK(VISIBLE(ON_BAUD_115200) && !VISIBLE(ON_BAUD_9600));
-    CHECK_TEXT(TEXT(SERIAL_TITLE), "115200 8N1");
+    CHECK(VISIBLE(GSP_UART_BIND_ON_BAUD_115200) && !VISIBLE(GSP_UART_BIND_ON_BAUD_9600));
+    CHECK_TEXT(TEXT(GSP_UART_BIND_SERIAL_TITLE), "115200 8N1");
 
     /* A second press builds on the first, although that is not in force yet. */
-    CHOOSE(PARITY, 'E');
+    CHOOSE_UART(PARITY, 'E');
     CHECK(device.asked.baud == 9600 && device.asked.parity == 'E');
     device.status.uart = device.asked;
     ticks(STATUS_TICKS);
-    CHECK(VISIBLE(ON_BAUD_9600) && VISIBLE(ON_PARITY_EVEN) && !VISIBLE(ON_BAUD_115200));
-    CHECK_TEXT(TEXT(SERIAL_TITLE), "9600 8E1");
+    CHECK(VISIBLE(GSP_UART_BIND_ON_BAUD_9600) && VISIBLE(GSP_UART_BIND_ON_PARITY_EVEN) &&
+            !VISIBLE(GSP_UART_BIND_ON_BAUD_115200));
+    CHECK_TEXT(TEXT(GSP_UART_BIND_SERIAL_TITLE), "9600 8E1");
 
     /* Once in force, the request no longer hides changes made on the web page. */
     device.status.uart.baud = 250000;
     ticks(STATUS_TICKS);
-    CHECK(!VISIBLE(ON_BAUD_9600));
-    CHOOSE(STOP_BITS, 2);
+    CHECK(!VISIBLE(GSP_UART_BIND_ON_BAUD_9600));
+    CHOOSE_UART(STOP_BITS, 2);
     CHECK(device.asked.baud == 250000 && device.asked.stop_bits == 2);
     stop();
 }
@@ -597,25 +732,25 @@ static void test_settings_from_the_page_are_kept(void)
 {
     start(sizeof(ring));
     ticks(1);
-    PRESS(SETTINGS);
+    PRESS_UART(GEAR);
 
     /* The page first, not polled yet. */
     device.status.uart.parity = 'E';
-    CHOOSE(BAUD, 9600);
+    CHOOSE_UART(BAUD, 9600);
     CHECK(device.asked.baud == 9600 && device.asked.parity == 'E');
 
     /* The screen first, still being applied; then the page. */
     device.apply_later = true;
-    CHOOSE(BAUD, 19200);
+    CHOOSE_UART(BAUD, 19200);
     device.status.uart.parity = 'O';
-    CHOOSE(STOP_BITS, 2);
+    CHOOSE_UART(STOP_BITS, 2);
     CHECK(device.asked.baud == 19200 && device.asked.parity == 'O' && device.asked.stop_bits == 2);
 
     /* One change is seen in force; the page then changes it, while another is pending. */
     device.status.uart.baud = 19200;
     ticks(STATUS_TICKS);
     device.status.uart.baud = 57600;
-    CHOOSE(DATA_BITS, 7);
+    CHOOSE_UART(DATA_BITS, 7);
     CHECK(device.asked.baud == 57600 && device.asked.stop_bits == 2 && device.asked.data_bits == 7);
     CHECK(device.asked.parity == 'O');
     stop();
@@ -625,45 +760,266 @@ static void test_failed_settings_are_forgotten(void)
 {
     start(sizeof(ring));
     ticks(1);
-    PRESS(SETTINGS);
+    PRESS_UART(GEAR);
     device.apply_later = true;
-    CHOOSE(STOP_BITS, 2);
+    CHOOSE_UART(STOP_BITS, 2);
     ticks(REQUEST_TICKS + 1); /* Accepted, but never in force. */
-    CHOOSE(DATA_BITS, 7);
+    CHOOSE_UART(DATA_BITS, 7);
     CHECK(device.asked.stop_bits == 1 && device.asked.data_bits == 7);
 
     device.apply_result = ESP_ERR_TIMEOUT;
-    CHOOSE(BAUD, 19200);
-    CHECK_TEXT(TEXT(SERIAL_ALERT), "Busy: not changed");
+    CHOOSE_UART(BAUD, 19200);
+    CHECK_TEXT(TEXT(GSP_UART_BIND_SERIAL_ALERT), "Busy: not changed");
     device.apply_result = ESP_OK;
-    CHOOSE(PARITY, 'O');
+    CHOOSE_UART(PARITY, 'O');
     CHECK(device.asked.baud == 115200 && device.asked.parity == 'O');
+    stop();
+}
+
+/* ---- Scenes ---- */
+
+static void test_scene_change_reports_the_new_index(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    CHECK(device.scene_changes == 1 && device.last_scene == APP_PANEL_SCENE_SYSTEM);
+    change_scene(APP_PANEL_SCENE_UART);
+    CHECK(device.scene_changes == 2 && device.last_scene == APP_PANEL_SCENE_UART);
+    /* The panel follows the scene: the strip renames itself and the rate clears. */
+    ticks(1);
+    CHECK_TEXT(TEXT(GSP_UART_BIND_STRIP_LABEL), "UART");
+    CHECK_TEXT(TEXT(GSP_UART_BIND_RATE), "115200");
+    stop();
+}
+
+static void test_swiping_keeps_the_run_state(void)
+{
+    start(sizeof(ring));
+    receive("a");
+    ticks(1);
+    PRESS_UART(PAUSE);
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    receive("b");
+    ticks(2); /* The record grows, but the pause holds. */
+    change_scene(APP_PANEL_SCENE_UART);
+    ticks(1);
+    CHECK(VISIBLE(GSP_UART_BIND_PAUSED));
+    CHECK_TEXT(ROW(0), "a" BLOCK);
+    stop();
+}
+
+/* Bind ids are scene-local: the terminal's ALERT and the system scene's
+ * NET_ADDRESS_LONG are both bind 0. Leaving a scene must not leave its text
+ * where the other scene's bind would show it. */
+static void test_leaving_a_scene_clears_its_leftover_text(void)
+{
+    start(sizeof(ring));
+    ticks(1);
+    pause_through_flood(); /* The loss alert fills the terminal's ALERT slot (bind 0). */
+    set_net(APP_NET_JOINED, "Workshop", "", "192.168.178.123");
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    ticks(1); /* The system scene writes its own text into the same bind. */
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_ADDRESS_LONG), "192.168.178.123");
+    change_scene(APP_PANEL_SCENE_UART);
+    ticks(1);
+    CHECK_TEXT(TEXT(GSP_UART_BIND_ALERT), "Skipped to recent output");
+    stop();
+}
+
+/* ---- Chrome ---- */
+
+static void test_strip_names_the_scene_and_the_rate(void)
+{
+    start(sizeof(ring));
+    ticks(1);
+    CHECK_TEXT(TEXT(GSP_UART_BIND_STRIP_LABEL), "UART");
+    CHECK_TEXT(TEXT(GSP_UART_BIND_RATE), "115200");
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    ticks(1);
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_STRIP_LABEL), "System");
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_RATE), "");
+    stop();
+}
+
+static void test_gear_opens_and_closes_the_sheet(void)
+{
+    start(sizeof(ring));
+    ticks(1);
+    CHECK(!VISIBLE(GSP_UART_BIND_SETTINGS_SHEET));
+    PRESS_UART(GEAR);
+    CHECK(VISIBLE(GSP_UART_BIND_SETTINGS_SHEET));
+    PRESS_UART(SETTINGS_CLOSE);
+    CHECK(!VISIBLE(GSP_UART_BIND_SETTINGS_SHEET));
+    stop();
+}
+
+/* ---- Wiring table ---- */
+
+static void test_wiring_table_colors(void)
+{
+    start(sizeof(ring));
+    give_tool(&device.status.tools[APP_PIN_TOOL_UART], APP_PIN_TOOL_UART, true, false,
+              (const uint8_t[]) { 10, 11 }, 2);
+    device.status.ntools = 1;
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    ticks(1);
+    /* A running tool holds its pins. */
+    CHECK(gsp.colors[GSP_SYSTEM_BIND_PIN_H1_P6] == COLOR_ACCENT); /* GPIO 11, RX. */
+    CHECK(gsp.colors[GSP_SYSTEM_BIND_PIN_H1_P8] == COLOR_ACCENT); /* GPIO 10, TX. */
+    /* An instrument pin whose tool does not run is outlined. */
+    CHECK(gsp.colors[GSP_SYSTEM_BIND_PIN_H1_P2] == COLOR_IDLE); /* GPIO 46, ADC1. */
+    /* Unused, codec-muxed and power pins are dim. */
+    CHECK(gsp.colors[GSP_SYSTEM_BIND_PIN_H1_P1] == COLOR_DIM); /* GPIO 49, codec. */
+    CHECK(gsp.colors[GSP_SYSTEM_BIND_PIN_H1_P17] == COLOR_DIM); /* A power pin. */
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_PIN_H1_P6_FN), "RX");
+    stop();
+}
+
+/* A degraded ADC whose optional pins a running tool holds shows who owns them. */
+static void test_degraded_adc_renders_owned_by_spi(void)
+{
+    start(sizeof(ring));
+    give_tool(&device.status.tools[APP_PIN_TOOL_UART], APP_PIN_TOOL_UART, true, false,
+              (const uint8_t[]) { 10, 11 }, 2);
+    give_tool(&device.status.tools[APP_PIN_TOOL_SPI], APP_PIN_TOOL_SPI, true, false,
+              (const uint8_t[]) { 19, 48, 53, 55 }, 4);
+    give_tool(&device.status.tools[APP_PIN_TOOL_ADC], APP_PIN_TOOL_ADC, true, true, NULL, 0);
+    device.status.ntools = APP_PIN_TOOL_COUNT;
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    ticks(1);
+    /* The ADC's optional pins SPI holds show who owns them, in warning color. */
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_PIN_H2_P2_FN), "owned by SPI"); /* GPIO 53. */
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_PIN_H2_P4_FN), "owned by SPI"); /* GPIO 48. */
+    CHECK(gsp.colors[GSP_SYSTEM_BIND_PIN_H2_P2] == COLOR_HELD);
+    CHECK(gsp.colors[GSP_SYSTEM_BIND_PIN_H2_P4] == COLOR_HELD);
+    /* The rest of the table is unaffected. */
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_PIN_H2_P1_FN), "CLK");
+    CHECK(gsp.colors[GSP_SYSTEM_BIND_PIN_H2_P1] == COLOR_ACCENT); /* SPI holds GPIO 55. */
+    CHECK(gsp.colors[GSP_SYSTEM_BIND_PIN_H1_P11] == COLOR_IDLE); /* GPIO 38, PWM idle. */
+    /* The notice goes away when the holding tool stops. */
+    give_tool(&device.status.tools[APP_PIN_TOOL_SPI], APP_PIN_TOOL_SPI, false, false, NULL, 0);
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_PIN_H2_P2_FN), "MOSI");
+    CHECK(gsp.colors[GSP_SYSTEM_BIND_PIN_H2_P2] == COLOR_IDLE);
+    stop();
+}
+
+/* R13b: a tap on a lit instrument pin goes to the owning tool's scene. The running
+ * tool holding the pin wins over the static map; only UART has a scene so far. */
+static void test_pin_tap_goes_to_the_owning_scene(void)
+{
+    start(sizeof(ring));
+    give_tool(&device.status.tools[APP_PIN_TOOL_UART], APP_PIN_TOOL_UART, true, false,
+              (const uint8_t[]) { 10, 11 }, 2);
+    device.status.ntools = 1;
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    ticks(1);
+    press_system(GSP_SYSTEM_ACTION_PIN, 8); /* H1 P8, GPIO 10: the running UART holds it. */
+    CHECK(device.goto_calls == 1 && device.last_goto == APP_PANEL_SCENE_UART);
+    /* The owner committed the change, and the panel was told about it. */
+    CHECK(device.scene_changes == 2 && device.last_scene == APP_PANEL_SCENE_UART);
+    CHECK(gsp.goto_calls == 0); /* The panel went through the port, not behind it. */
+    stop();
+}
+
+static void test_pin_tap_prefers_the_snapshot_holder(void)
+{
+    start(sizeof(ring));
+    give_tool(&device.status.tools[APP_PIN_TOOL_SPI], APP_PIN_TOOL_SPI, true, false,
+              (const uint8_t[]) { 10, 19, 48, 53, 55 }, 5);
+    device.status.ntools = APP_PIN_TOOL_COUNT;
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    ticks(1);
+    /* GPIO 10: the static map would say UART, but a running tool holds it, and that
+     * tool has no scene yet, so the tap does nothing. */
+    press_system(GSP_SYSTEM_ACTION_PIN, 8);
+    CHECK(device.goto_calls == 0);
+    stop();
+}
+
+static void test_pin_tap_without_a_scene_does_nothing(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    ticks(1);
+    /* No tool runs: the static map answers, and its tools have no scene yet. */
+    press_system(GSP_SYSTEM_ACTION_PIN, 16); /* H1 P16, GPIO 0: I2C. */
+    press_system(GSP_SYSTEM_ACTION_PIN, 33); /* H2 P1, GPIO 55: SPI. */
+    press_system(GSP_SYSTEM_ACTION_PIN, 2);  /* H1 P2, GPIO 46: unmapped. */
+    press_system(GSP_SYSTEM_ACTION_PIN, 20); /* H1 P20, a power pin. */
+    CHECK(device.goto_calls == 0);
+    stop();
+}
+
+/* ---- Running tools ---- */
+
+static void test_run_rows_list_the_running_tools(void)
+{
+    start(sizeof(ring));
+    give_tool(&device.status.tools[APP_PIN_TOOL_UART], APP_PIN_TOOL_UART, true, false,
+              (const uint8_t[]) { 10, 11 }, 2);
+    give_tool(&device.status.tools[APP_PIN_TOOL_I2C], APP_PIN_TOOL_I2C, true, false,
+              (const uint8_t[]) { 0, 1 }, 2);
+    give_tool(&device.status.tools[APP_PIN_TOOL_ADC], APP_PIN_TOOL_ADC, true, true, NULL, 0);
+    device.status.ntools = APP_PIN_TOOL_COUNT;
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    ticks(1);
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_RUN_0), "I2C");
+    CHECK(VISIBLE(GSP_SYSTEM_BIND_STOP_0));
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_RUN_1), ""); /* SPI is idle. */
+    CHECK(!VISIBLE(GSP_SYSTEM_BIND_STOP_1));
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_RUN_2), "ADC"); /* A degraded tool still runs. */
+    CHECK(VISIBLE(GSP_SYSTEM_BIND_STOP_2));
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_RUN_3), "");
+    CHECK(!VISIBLE(GSP_SYSTEM_BIND_STOP_3));
+    /* UART always runs, but it is never listed. */
+    stop();
+}
+
+/* A stop button calls the tool-stop port for its own tool only; slots address the
+ * stoppable tools in tool-enum order, and UART is never one of them. */
+static void test_stop_button_stops_only_its_tool(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    ticks(1);
+    const app_pin_tool_t expected[] = {
+        APP_PIN_TOOL_I2C, APP_PIN_TOOL_SPI, APP_PIN_TOOL_ADC, APP_PIN_TOOL_PWM
+    };
+    for (uint32_t slot = 0; slot < sizeof(expected) / sizeof(expected[0]); slot++) {
+        press_system(GSP_SYSTEM_ACTION_STOP, slot);
+        CHECK(device.stop_calls == (int)slot + 1);
+        CHECK(device.last_stop == (int)expected[slot]);
+    }
+    press_system(GSP_SYSTEM_ACTION_STOP, 9); /* Beyond the rows: ignored. */
+    CHECK(device.stop_calls == 4);
+    stop();
+}
+
+static void test_suite_info(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    ticks(1);
+    const char *info = TEXT(GSP_SYSTEM_BIND_SUITE_INFO);
+    CHECK(strncmp(info, "record ", 7) == 0);
+    const size_t len = strlen(info);
+    CHECK(len > 15 && strcmp(info + len - 8, " kB free") == 0);
     stop();
 }
 
 /* ---- Connection ---- */
 
-static void set_net(app_net_state_t state, const char *ssid, const char *password, const char *ip)
-{
-    app_net_info_t *net = &device.status.net;
-    memset(net, 0, sizeof(*net));
-    net->state = state;
-    snprintf(net->ssid, sizeof(net->ssid), "%s", ssid);
-    snprintf(net->password, sizeof(net->password), "%s", password);
-    snprintf(net->ip, sizeof(net->ip), "%s", ip);
-}
-
-/* Shows the own network's first step with its code drawn. */
+/* Shows the own network's first step with its code drawn, on the system scene. */
 static void show_own_network(void)
 {
     set_net(APP_NET_OWN, "Mosaico-AB12", PASSWORD, "192.168.4.1");
-    ticks(STATUS_TICKS);
-    PRESS(SHOW_CONNECT);
-    CHECK(!VISIBLE(QR_BOX));
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    CHECK(!VISIBLE(GSP_SYSTEM_BIND_QR_BOX));
     finish_image(GSP_OK);
     ticks(1);
-    CHECK(VISIBLE(QR_BOX) && gsp.shows_code);
-    CHECK_TEXT(TEXT(NET_PASSWORD), PASSWORD);
+    CHECK(VISIBLE(GSP_SYSTEM_BIND_QR_BOX) && gsp.shows_code);
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_PASSWORD), PASSWORD);
 }
 
 static bool panel_holds(const void *data, size_t len)
@@ -671,15 +1027,16 @@ static bool panel_holds(const void *data, size_t len)
     return memmem(panel, malloc_usable_size(panel), data, len) != NULL;
 }
 
-/* Neither the panel nor GSP may keep anything that lets someone in. */
+/* Neither the panel nor GSP may keep anything that lets someone in. Only callable
+ * while the system scene is shown, where the credentials' elements live. */
 static void check_forgotten(void)
 {
     static const uint8_t modules[] = { QR_BLACK, QR_BLACK, QR_BLACK, QR_BLACK };
-    CHECK(!VISIBLE(QR_BOX));
-    CHECK_TEXT(TEXT(NET_VALUE_0), "");
-    CHECK_TEXT(TEXT(NET_ADDRESS_LONG), "");
-    CHECK_TEXT(TEXT(NET_PASSWORD), "");
-    CHECK_TEXT(TEXT(NET_PIN), "");
+    CHECK(!VISIBLE(GSP_SYSTEM_BIND_QR_BOX));
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_VALUE_0), "");
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_ADDRESS_LONG), "");
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_PASSWORD), "");
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_PIN), "");
     CHECK(!panel_holds(PASSWORD_TAIL, strlen(PASSWORD_TAIL)));
     CHECK(!panel_holds(PIN_TAIL, strlen(PIN_TAIL)));
     CHECK(!panel_holds(modules, sizeof(modules)));
@@ -690,12 +1047,16 @@ static void test_code_is_drawn_once(void)
 {
     start(sizeof(ring));
     ticks(1);
-    CHECK(VISIBLE(NET_MESSAGE) && !VISIBLE(NET_DETAILS) && !VISIBLE(NET_RETRY));
     set_net(APP_NET_OWN, "Mosaico-AB12", PASSWORD, "192.168.4.1");
     ticks(STATUS_TICKS);
-    CHECK(gsp.codes == 0); /* Not while another view is shown. */
-    show_own_network();
-    CHECK(VISIBLE(NET_DETAILS) && VISIBLE(NET_RETRY) && VISIBLE(NET_STEP));
+    CHECK(gsp.codes == 0); /* Not while the terminal is shown. */
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    CHECK(!VISIBLE(GSP_SYSTEM_BIND_QR_BOX));
+    finish_image(GSP_OK);
+    ticks(1);
+    CHECK(VISIBLE(GSP_SYSTEM_BIND_QR_BOX) && gsp.shows_code);
+    CHECK(VISIBLE(GSP_SYSTEM_BIND_NET_DETAILS) && VISIBLE(GSP_SYSTEM_BIND_NET_STEP));
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_PASSWORD), PASSWORD);
     ticks(5 * STATUS_TICKS);
     CHECK(device.qr_calls == 1 && gsp.codes == 1 && gsp.blanks == 0);
     stop();
@@ -706,18 +1067,18 @@ static void test_code_changes_while_decoding(void)
     start(sizeof(ring));
     ticks(1);
     show_own_network();
-    PRESS(STEP);
-    CHECK(!VISIBLE(QR_BOX) && gsp.codes == 2);
-    CHECK_TEXT(TEXT(NET_PASSWORD), "");
-    CHECK_TEXT(TEXT(NET_PIN), PIN);
-    PRESS(STEP); /* Back, while the page's code is still being decoded. */
-    CHECK(!VISIBLE(QR_BOX) && gsp.codes == 2);
+    press_system(GSP_SYSTEM_ACTION_STEP, 0);
+    CHECK(!VISIBLE(GSP_SYSTEM_BIND_QR_BOX) && gsp.codes == 2);
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_PASSWORD), "");
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_PIN), PIN);
+    press_system(GSP_SYSTEM_ACTION_STEP, 0); /* Back, while the page's code is still being decoded. */
+    CHECK(!VISIBLE(GSP_SYSTEM_BIND_QR_BOX) && gsp.codes == 2);
     finish_image(GSP_OK);
     ticks(1);
-    CHECK(!VISIBLE(QR_BOX) && gsp.codes == 3); /* The page's code is never shown. */
+    CHECK(!VISIBLE(GSP_SYSTEM_BIND_QR_BOX) && gsp.codes == 3); /* The page's code is never shown. */
     finish_image(GSP_OK);
     ticks(1);
-    CHECK(VISIBLE(QR_BOX));
+    CHECK(VISIBLE(GSP_SYSTEM_BIND_QR_BOX));
     stop();
 }
 
@@ -728,10 +1089,11 @@ static void test_credentials_go_with_their_network(void)
     show_own_network();
     ticks(NET_GUARD_TICKS);
     set_net(APP_NET_JOINING, "Caf\xc3\xa9", "", "");
-    PRESS(RETRY);
-    CHECK(device.retries == 1);
-    CHECK(VISIBLE(NET_MESSAGE) && !VISIBLE(NET_DETAILS) && !VISIBLE(NET_RETRY));
-    CHECK_TEXT(TEXT(NET_NAME), "Caf?");
+    ticks(STATUS_TICKS); /* The state change is seen; the code is forgotten. */
+    CHECK(device.retries == 0);
+    CHECK(VISIBLE(GSP_SYSTEM_BIND_NET_MESSAGE) && !VISIBLE(GSP_SYSTEM_BIND_NET_DETAILS) &&
+            !VISIBLE(GSP_SYSTEM_BIND_NET_RETRY));
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_NAME), "Caf?");
     CHECK(gsp.blanks == 1);
     finish_image(GSP_OK);
     check_forgotten();
@@ -740,12 +1102,12 @@ static void test_credentials_go_with_their_network(void)
 
     set_net(APP_NET_JOINED, "Caf\xc3\xa9", "", "192.168.178.123");
     ticks(STATUS_TICKS);
-    CHECK(gsp.codes == 2 && !VISIBLE(NET_STEP) && !VISIBLE(NET_RETRY));
-    CHECK_TEXT(TEXT(NET_ADDRESS_LONG), "192.168.178.123");
-    CHECK_TEXT(TEXT(NET_PIN), PIN);
+    CHECK(gsp.codes == 2 && !VISIBLE(GSP_SYSTEM_BIND_NET_STEP) && !VISIBLE(GSP_SYSTEM_BIND_NET_RETRY));
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_ADDRESS_LONG), "192.168.178.123");
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_PIN), PIN);
     finish_image(GSP_OK);
     ticks(1);
-    CHECK(VISIBLE(QR_BOX));
+    CHECK(VISIBLE(GSP_SYSTEM_BIND_QR_BOX));
     set_net(APP_NET_RETRYING, "Caf\xc3\xa9", "", "");
     ticks(STATUS_TICKS);
     finish_image(GSP_OK);
@@ -757,24 +1119,24 @@ static void test_own_network_can_be_chosen(void)
 {
     start(sizeof(ring));
     ticks(1);
-    PRESS(SHOW_CONNECT);
+    change_scene(APP_PANEL_SCENE_SYSTEM);
     set_net(APP_NET_JOINING, "Guests", "", "");
     ticks(STATUS_TICKS);
-    CHECK(!VISIBLE(NET_USE_OWN) && !VISIBLE(NET_RETRY));
+    CHECK(!VISIBLE(GSP_SYSTEM_BIND_NET_USE_OWN) && !VISIBLE(GSP_SYSTEM_BIND_NET_RETRY));
     set_net(APP_NET_JOINED, "Guests", "", "192.168.1.7");
     ticks(STATUS_TICKS);
-    CHECK(VISIBLE(NET_USE_OWN) && !VISIBLE(NET_RETRY));
-    CHECK_TEXT(TEXT(NET_NAME), "Guests");
+    CHECK(VISIBLE(GSP_SYSTEM_BIND_NET_USE_OWN) && !VISIBLE(GSP_SYSTEM_BIND_NET_RETRY));
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_NAME), "Guests");
     finish_image(GSP_OK);
     ticks(NET_GUARD_TICKS);
-    PRESS(USE_OWN);
+    PRESS_SYSTEM(USE_OWN);
     CHECK(device.own_requests == 1);
 
     set_net(APP_NET_OWN, "Mosaico-AB12", PASSWORD, "192.168.4.1");
     device.status.net.own_chosen = true;
     ticks(STATUS_TICKS);
-    CHECK(!VISIBLE(NET_USE_OWN) && VISIBLE(NET_RETRY));
-    CHECK_TEXT(TEXT(NET_NOTE), "Chosen instead of saved Wi-Fi");
+    CHECK(!VISIBLE(GSP_SYSTEM_BIND_NET_USE_OWN) && VISIBLE(GSP_SYSTEM_BIND_NET_RETRY));
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_NOTE), "Chosen instead of saved Wi-Fi");
     CHECK(device.retries == 0);
     stop();
 }
@@ -785,47 +1147,46 @@ static void test_second_tap_does_not_undo_the_first(void)
     start(sizeof(ring));
     ticks(1);
     set_net(APP_NET_JOINED, "Guests", "", "192.168.1.7");
-    PRESS(SHOW_CONNECT);
+    change_scene(APP_PANEL_SCENE_SYSTEM);
     finish_image(GSP_OK);
     ticks(NET_GUARD_TICKS);
-    PRESS(USE_OWN);
+    PRESS_SYSTEM(USE_OWN);
     set_net(APP_NET_OWN, "Mosaico-AB12", PASSWORD, "192.168.4.1");
     device.status.net.own_chosen = true;
-    PRESS(USE_OWN); /* Shows the change. */
-    CHECK(VISIBLE(NET_RETRY));
-    PRESS(RETRY);
+    PRESS_SYSTEM(USE_OWN); /* Shows the change. */
+    CHECK(VISIBLE(GSP_SYSTEM_BIND_NET_RETRY));
+    PRESS_SYSTEM(RETRY);
     ticks(NET_GUARD_TICKS - 1);
-    PRESS(RETRY);
+    PRESS_SYSTEM(RETRY);
     CHECK(device.retries == 0);
     ticks(1);
-    PRESS(RETRY);
+    PRESS_SYSTEM(RETRY);
     CHECK(device.retries == 1);
     stop();
 }
 
-static void test_credentials_go_when_leaving_view(void)
+static void test_credentials_go_when_leaving_scene(void)
 {
-    static const uint16_t views[] = {
-        GSP_PANEL_ACT_ID_SHOW_OUTPUT, GSP_PANEL_ACT_ID_SHOW_SERIAL, GSP_PANEL_ACT_ID_SHOW_WIRING
-    };
-    for (size_t i = 0; i < sizeof(views) / sizeof(views[0]); i++) {
-        start(sizeof(ring));
-        ticks(1);
-        show_own_network();
-        press(views[i], 0);
-        CHECK(gsp.blanks == 1);
-        finish_image(GSP_OK);
-        check_forgotten();
-        ticks(3 * STATUS_TICKS); /* Later status calls do not bring them back. */
-        check_forgotten();
-        PRESS(SHOW_CONNECT);
-        CHECK_TEXT(TEXT(NET_PASSWORD), PASSWORD);
-        CHECK(gsp.codes == 2);
-        finish_image(GSP_OK);
-        ticks(1);
-        CHECK(VISIBLE(QR_BOX));
-        stop();
-    }
+    start(sizeof(ring));
+    ticks(1);
+    show_own_network();
+    change_scene(APP_PANEL_SCENE_UART);
+    CHECK(gsp.blanks == 1);
+    finish_image(GSP_OK);
+    /* The panel keeps nothing that lets someone in; the scene it left holds only
+     * what GSP itself renders when the scene comes back, and it is redrawn then. */
+    CHECK(!panel_holds(PASSWORD_TAIL, strlen(PASSWORD_TAIL)));
+    CHECK(!panel_holds(PIN_TAIL, strlen(PIN_TAIL)));
+    CHECK(!gsp.shows_code);
+    ticks(3 * STATUS_TICKS); /* Later status calls do not bring them back. */
+    CHECK(!panel_holds(PASSWORD_TAIL, strlen(PASSWORD_TAIL)));
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_PASSWORD), PASSWORD);
+    CHECK(gsp.codes == 2);
+    finish_image(GSP_OK);
+    ticks(1);
+    CHECK(VISIBLE(GSP_SYSTEM_BIND_QR_BOX));
+    stop();
 }
 
 static void test_leaving_while_decoding(void)
@@ -833,20 +1194,20 @@ static void test_leaving_while_decoding(void)
     start(sizeof(ring));
     ticks(1);
     set_net(APP_NET_OWN, "Mosaico-AB12", PASSWORD, "192.168.4.1");
-    PRESS(SHOW_CONNECT);
-    PRESS(SHOW_OUTPUT);
+    change_scene(APP_PANEL_SCENE_SYSTEM); /* Submits the code; it is being decoded. */
+    change_scene(APP_PANEL_SCENE_UART);
     CHECK(gsp.codes == 1 && gsp.blanks == 0); /* One image at a time. */
     finish_image(GSP_OK);
     ticks(1);
     CHECK(gsp.blanks == 1);
-    PRESS(SHOW_CONNECT); /* Back, while the blank image is being decoded. */
+    change_scene(APP_PANEL_SCENE_SYSTEM); /* Back, while the blank image is being decoded. */
     finish_image(GSP_OK);
-    CHECK(!VISIBLE(QR_BOX));
+    CHECK(!VISIBLE(GSP_SYSTEM_BIND_QR_BOX));
     ticks(1);
-    CHECK(gsp.codes == 2 && !VISIBLE(QR_BOX));
+    CHECK(gsp.codes == 2 && !VISIBLE(GSP_SYSTEM_BIND_QR_BOX));
     finish_image(GSP_OK);
     ticks(1);
-    CHECK(VISIBLE(QR_BOX) && gsp.shows_code);
+    CHECK(VISIBLE(GSP_SYSTEM_BIND_QR_BOX) && gsp.shows_code);
     stop();
 }
 
@@ -856,8 +1217,9 @@ static void test_blank_image_is_repeated(void)
     ticks(1);
     show_own_network();
     gsp.image_error = ESP_GSP_ERR_TIMEOUT;
-    PRESS(SHOW_OUTPUT);
-    CHECK(gsp.blanks == 0);
+    set_net(APP_NET_JOINING, "Guest", "", ""); /* The code is no longer wanted. */
+    ticks(STATUS_TICKS);
+    CHECK(gsp.blanks == 0); /* A full queue is not a failure: it is repeated. */
     gsp.image_error = ESP_GSP_OK;
     ticks(STATUS_TICKS);
     CHECK(gsp.blanks == 1);
@@ -876,39 +1238,39 @@ static void test_code_failures(void)
     start(sizeof(ring));
     ticks(1);
     set_net(APP_NET_JOINED, "Workshop", "", "192.168.1.7");
-    PRESS(SHOW_CONNECT);
+    change_scene(APP_PANEL_SCENE_SYSTEM);
     finish_image(GSP_ERR_LIMIT_EXCEEDED);
     ticks(ALERT_TICKS);
-    CHECK(gsp.codes == 1 && !VISIBLE(QR_BOX));
-    CHECK_TEXT(TEXT(QR_NOTE), "No code: type the details");
-    CHECK_TEXT(TEXT(NET_VALUE_0), "192.168.1.7");
-    PRESS(SHOW_WIRING); /* Coming back tries again. */
+    CHECK(gsp.codes == 1 && !VISIBLE(GSP_SYSTEM_BIND_QR_BOX));
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_QR_NOTE), "No code: type the details");
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_VALUE_0), "192.168.1.7");
+    change_scene(APP_PANEL_SCENE_UART); /* Coming back tries again. */
     if (gsp.decoding) {
         finish_image(GSP_OK);
     }
-    PRESS(SHOW_CONNECT);
+    change_scene(APP_PANEL_SCENE_SYSTEM);
     CHECK(gsp.codes == 2);
     finish_image(GSP_OK);
     ticks(1);
-    CHECK(VISIBLE(QR_BOX));
+    CHECK(VISIBLE(GSP_SYSTEM_BIND_QR_BOX));
 
     gsp.image_error = ESP_GSP_ERR_TIMEOUT; /* A full queue is not a failure. */
     device.status.pin = "111111";
     ticks(STATUS_TICKS + 2);
-    CHECK(gsp.codes == 2 && !VISIBLE(QR_BOX));
-    CHECK_TEXT(TEXT(QR_NOTE), "Drawing the code");
+    CHECK(gsp.codes == 2 && !VISIBLE(GSP_SYSTEM_BIND_QR_BOX));
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_QR_NOTE), "Drawing the code");
     gsp.image_error = ESP_GSP_OK;
     ticks(1);
     CHECK(gsp.codes == 3);
     finish_image(GSP_OK);
     ticks(1);
-    CHECK(VISIBLE(QR_BOX));
+    CHECK(VISIBLE(GSP_SYSTEM_BIND_QR_BOX));
 
     device.qr_result = ESP_FAIL;
     device.status.pin = "222222";
     ticks(STATUS_TICKS);
-    CHECK(gsp.codes == 3 && !VISIBLE(QR_BOX));
-    CHECK_TEXT(TEXT(QR_NOTE), "No code: type the details");
+    CHECK(gsp.codes == 3 && !VISIBLE(GSP_SYSTEM_BIND_QR_BOX));
+    CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_QR_NOTE), "No code: type the details");
     stop();
 }
 
@@ -923,6 +1285,31 @@ static void test_arguments(void)
     CHECK(app_panel_create(UI, &ports, NULL) == ESP_GSP_ERR_INVALID_ARG);
     CHECK(app_panel_destroy(NULL) == ESP_GSP_ERR_INVALID_ARG);
     CHECK(app_panel_destroy(&handle) == ESP_GSP_OK);
+
+    /* Every port is required: one missing is refused before anything is created.
+     * The record is a dummy here: it is never touched on the refused paths. */
+    app_panel_ports_t full = make_ports();
+    full.record = (app_record_handle_t)&instance;
+#define REQUIRE_PORT(member) \
+    do { \
+        typeof(full.member) saved = full.member; \
+        full.member = NULL; \
+        CHECK(app_panel_create(UI, &full, &handle) == ESP_GSP_ERR_INVALID_ARG); \
+        CHECK(handle == NULL); \
+        full.member = saved; \
+    } while (0)
+    REQUIRE_PORT(record);
+    REQUIRE_PORT(status);
+    REQUIRE_PORT(send);
+    REQUIRE_PORT(apply);
+    REQUIRE_PORT(send_break);
+    REQUIRE_PORT(retry_wifi);
+    REQUIRE_PORT(use_own_network);
+    REQUIRE_PORT(qr);
+    REQUIRE_PORT(scene_goto);
+    REQUIRE_PORT(scene_changed);
+    REQUIRE_PORT(stop_tool);
+#undef REQUIRE_PORT
 }
 
 static void test_destroy_flushes_first(void)
@@ -943,7 +1330,8 @@ static void test_destroy_waits_for_image(void)
     start(sizeof(ring));
     ticks(1);
     set_net(APP_NET_JOINED, "Workshop", "", "192.168.1.7");
-    PRESS(SHOW_CONNECT);
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    CHECK(gsp.decoding);
     CHECK(app_panel_destroy(&panel) == ESP_GSP_ERR_INVALID_STATE);
     CHECK(panel != NULL && !gsp.tick && !gsp.event && gsp.flushes == 1);
     finish_image(GSP_ERR_CANCELLED);
@@ -965,19 +1353,32 @@ int main(void)
     RUN_TEST(test_skip);
     RUN_TEST(test_keeps_up_with_the_fastest_output);
     RUN_TEST(test_burst_without_marks);
-    RUN_TEST(test_alert_waits_for_output_view);
+    RUN_TEST(test_alert_waits_off_the_terminal);
     RUN_TEST(test_failed_send_waits_for_loss_alert);
     RUN_TEST(test_send);
     RUN_TEST(test_note);
     RUN_TEST(test_settings_shown_are_those_in_force);
     RUN_TEST(test_settings_from_the_page_are_kept);
     RUN_TEST(test_failed_settings_are_forgotten);
+    RUN_TEST(test_scene_change_reports_the_new_index);
+    RUN_TEST(test_swiping_keeps_the_run_state);
+    RUN_TEST(test_leaving_a_scene_clears_its_leftover_text);
+    RUN_TEST(test_strip_names_the_scene_and_the_rate);
+    RUN_TEST(test_gear_opens_and_closes_the_sheet);
+    RUN_TEST(test_wiring_table_colors);
+    RUN_TEST(test_degraded_adc_renders_owned_by_spi);
+    RUN_TEST(test_pin_tap_goes_to_the_owning_scene);
+    RUN_TEST(test_pin_tap_prefers_the_snapshot_holder);
+    RUN_TEST(test_pin_tap_without_a_scene_does_nothing);
+    RUN_TEST(test_run_rows_list_the_running_tools);
+    RUN_TEST(test_stop_button_stops_only_its_tool);
+    RUN_TEST(test_suite_info);
     RUN_TEST(test_code_is_drawn_once);
     RUN_TEST(test_code_changes_while_decoding);
     RUN_TEST(test_credentials_go_with_their_network);
     RUN_TEST(test_own_network_can_be_chosen);
     RUN_TEST(test_second_tap_does_not_undo_the_first);
-    RUN_TEST(test_credentials_go_when_leaving_view);
+    RUN_TEST(test_credentials_go_when_leaving_scene);
     RUN_TEST(test_leaving_while_decoding);
     RUN_TEST(test_blank_image_is_repeated);
     RUN_TEST(test_code_failures);

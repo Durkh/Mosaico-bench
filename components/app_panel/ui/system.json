@@ -1,0 +1,3157 @@
+{
+ "screen": "system",
+ "w": 480,
+ "h": 480,
+ "screen_bg": "#000000",
+ "font": "fonts/DejaVuSansCondensed.ttf",
+ "default_font_size": 17,
+ "swipe": true,
+ "styles": {
+  "strip_name": {
+   "font": "fonts/DejaVuSansCondensed-Bold.ttf",
+   "font_size": 16,
+   "fg_color": "#EFECE4"
+  },
+  "strip_meta": {
+   "font": "fonts/DejaVuSansMono.ttf",
+   "font_size": 14,
+   "fg_color": "#A5A198",
+   "text_align": "right"
+  },
+  "gear": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 18,
+   "fg_color": "#A5A198"
+  },
+  "heading": {
+   "font": "fonts/DejaVuSansCondensed-Bold.ttf",
+   "font_size": 19,
+   "fg_color": "#EFECE4"
+  },
+  "heading_small": {
+   "font": "fonts/DejaVuSansCondensed-Bold.ttf",
+   "font_size": 16,
+   "fg_color": "#EFECE4"
+  },
+  "small": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 15,
+   "fg_color": "#A5A198"
+  },
+  "small_mono": {
+   "font": "fonts/DejaVuSansMono.ttf",
+   "font_size": 14,
+   "fg_color": "#A5A198"
+  },
+  "body": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 17,
+   "fg_color": "#EFECE4"
+  },
+  "value": {
+   "font": "fonts/DejaVuSansMono.ttf",
+   "font_size": 15,
+   "fg_color": "#EFECE4"
+  },
+  "pin_mono": {
+   "font": "fonts/DejaVuSansMono-Bold.ttf",
+   "font_size": 18,
+   "fg_color": "#EFECE4"
+  },
+  "btn": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 14,
+   "fg_color": "#EFECE4",
+   "bg_color": "#23221F",
+   "border_color": "#4A4741",
+   "border_width": 1,
+   "radius": 10,
+   "text_align": "center"
+  },
+  "stop_key": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 11,
+   "fg_color": "#EFECE4",
+   "bg_color": "#23221F",
+   "border_color": "#4A4741",
+   "border_width": 1,
+   "radius": 8,
+   "text_align": "center"
+  },
+  "tiny": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 12,
+   "fg_color": "#8B877E"
+  },
+  "tiny11c": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 11,
+   "fg_color": "#8B877E",
+   "text_align": "center"
+  },
+  "legend": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 11,
+   "fg_color": "#A5A198"
+  },
+  "hdr": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 12,
+   "fg_color": "#8B877E"
+  },
+  "run_name": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 13,
+   "fg_color": "#EFECE4"
+  },
+  "cell": {
+   "bg_color": "#14130F",
+   "border_color": "#23221F",
+   "border_width": 1,
+   "radius": 2
+  },
+  "pin_gpio": {
+   "font": "fonts/DejaVuSansCondensed-Bold.ttf",
+   "font_size": 12,
+   "fg_color": "#4A4741",
+   "text_align": "center"
+  },
+  "tiny8": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 8,
+   "fg_color": "#4A4741"
+  },
+  "tiny7": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 7,
+   "fg_color": "#4A4741"
+  }
+ },
+ "objects": [
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 0,
+   "y": 0,
+   "w": 480,
+   "h": 38,
+   "bg_color": "#000000"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 0,
+   "y": 37,
+   "w": 480,
+   "h": 1,
+   "bg_color": "#3A3833"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 32,
+   "y": 10,
+   "w": 76,
+   "h": 22,
+   "style": "strip_name",
+   "text": "",
+   "name": "strip_label",
+   "bind": "strip_label",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 114,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#FF7A3D",
+   "radius": 2,
+   "name": "runmk",
+   "bind": "runmk",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 130,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#4A4741",
+   "radius": 4,
+   "name": "dot_0"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 143,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#4A4741",
+   "radius": 4,
+   "name": "dot_1"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 156,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#4A4741",
+   "radius": 4,
+   "name": "dot_2"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 169,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#4A4741",
+   "radius": 4,
+   "name": "dot_3"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 182,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#4A4741",
+   "radius": 4,
+   "name": "dot_4"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 195,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#FF7A3D",
+   "radius": 4,
+   "name": "dot_5"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 250,
+   "y": 10,
+   "w": 118,
+   "h": 22,
+   "style": "strip_meta",
+   "text": "",
+   "name": "rate",
+   "bind": "rate",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 376,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#56C8E8",
+   "radius": 4,
+   "name": "rx_lamp"
+  },
+  {
+   "type": "button",
+   "parent": -1,
+   "x": 406,
+   "y": 7,
+   "w": 34,
+   "h": 26,
+   "style": "gear",
+   "text": "⚙",
+   "callback": "gear"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 42,
+   "w": 262,
+   "h": 24,
+   "style": "heading",
+   "text": "",
+   "name": "net_title",
+   "bind": "net_title",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}…"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 66,
+   "w": 262,
+   "h": 18,
+   "style": "small",
+   "text": "",
+   "name": "net_note",
+   "bind": "net_note",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}…"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 84,
+   "w": 262,
+   "h": 18,
+   "style": "small_mono",
+   "text": "",
+   "name": "net_name",
+   "bind": "net_name",
+   "bind_target": "text",
+   "overflow": "ellipsis",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}…"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 22,
+   "y": 104,
+   "w": 262,
+   "h": 60,
+   "name": "net_message",
+   "bind": "net_message",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "label",
+   "parent_name": "net_message",
+   "x": 0,
+   "y": 0,
+   "w": 262,
+   "h": 22,
+   "style": "body",
+   "text": "",
+   "name": "net_line_0",
+   "bind": "net_line_0",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}…"
+  },
+  {
+   "type": "label",
+   "parent_name": "net_message",
+   "x": 0,
+   "y": 24,
+   "w": 262,
+   "h": 16,
+   "style": "small",
+   "text": "",
+   "name": "net_line_1",
+   "bind": "net_line_1",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}…"
+  },
+  {
+   "type": "label",
+   "parent_name": "net_message",
+   "x": 0,
+   "y": 42,
+   "w": 262,
+   "h": 16,
+   "style": "small",
+   "text": "",
+   "name": "net_line_2",
+   "bind": "net_line_2",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}…"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 22,
+   "y": 104,
+   "w": 262,
+   "h": 60,
+   "name": "net_details",
+   "bind": "net_details",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "label",
+   "parent_name": "net_details",
+   "x": 0,
+   "y": 0,
+   "w": 262,
+   "h": 20,
+   "style": "heading_small",
+   "text": "",
+   "name": "net_heading",
+   "bind": "net_heading",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}…"
+  },
+  {
+   "type": "label",
+   "parent_name": "net_details",
+   "x": 0,
+   "y": 24,
+   "w": 80,
+   "h": 14,
+   "style": "tiny",
+   "text": "",
+   "name": "net_caption_0",
+   "bind": "net_caption_0",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}…"
+  },
+  {
+   "type": "label",
+   "parent_name": "net_details",
+   "x": 84,
+   "y": 22,
+   "w": 178,
+   "h": 18,
+   "style": "value",
+   "text": "",
+   "name": "net_value_0",
+   "bind": "net_value_0",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}…"
+  },
+  {
+   "type": "label",
+   "parent_name": "net_details",
+   "x": 84,
+   "y": 22,
+   "w": 178,
+   "h": 18,
+   "style": "value",
+   "text": "",
+   "name": "net_address_long",
+   "bind": "net_address_long",
+   "bind_target": "text",
+   "font_size": 13,
+   "font_charset": " .0123456789"
+  },
+  {
+   "type": "label",
+   "parent_name": "net_details",
+   "x": 0,
+   "y": 44,
+   "w": 80,
+   "h": 14,
+   "style": "tiny",
+   "text": "",
+   "name": "net_caption_1",
+   "bind": "net_caption_1",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}…"
+  },
+  {
+   "type": "label",
+   "parent_name": "net_details",
+   "x": 84,
+   "y": 42,
+   "w": 178,
+   "h": 18,
+   "style": "value",
+   "text": "",
+   "name": "net_password",
+   "bind": "net_password",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}…"
+  },
+  {
+   "type": "label",
+   "parent_name": "net_details",
+   "x": 84,
+   "y": 42,
+   "w": 178,
+   "h": 20,
+   "style": "pin_mono",
+   "text": "",
+   "name": "net_pin",
+   "bind": "net_pin",
+   "bind_target": "text",
+   "font_charset": " 0123456789"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 22,
+   "y": 168,
+   "w": 126,
+   "h": 28,
+   "name": "net_retry",
+   "bind": "net_retry",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "net_retry",
+   "x": 0,
+   "y": 0,
+   "w": 126,
+   "h": 28,
+   "style": "btn",
+   "text": "Retry Wi-Fi",
+   "callback": "retry"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 154,
+   "y": 168,
+   "w": 148,
+   "h": 28,
+   "name": "net_use_own",
+   "bind": "net_use_own",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "net_use_own",
+   "x": 0,
+   "y": 0,
+   "w": 148,
+   "h": 28,
+   "style": "btn",
+   "text": "Use own network",
+   "font_size": 13,
+   "callback": "use_own"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 154,
+   "y": 168,
+   "w": 148,
+   "h": 28,
+   "name": "net_step",
+   "bind": "net_step",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "net_step",
+   "x": 0,
+   "y": 0,
+   "w": 148,
+   "h": 28,
+   "style": "btn",
+   "text": "",
+   "name": "step_text",
+   "bind": "step_text",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}…",
+   "callback": "step"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 306,
+   "y": 42,
+   "w": 152,
+   "h": 144,
+   "bg_color": "#14130F",
+   "border_color": "#23221F",
+   "border_width": 1,
+   "radius": 6
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 306,
+   "y": 46,
+   "w": 152,
+   "h": 13,
+   "style": "tiny11c",
+   "text": "",
+   "name": "qr_note",
+   "bind": "qr_note",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 326,
+   "y": 62,
+   "w": 112,
+   "h": 112,
+   "name": "qr_box",
+   "bind": "qr_box",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "image",
+   "parent_name": "qr_box",
+   "x": 0,
+   "y": 0,
+   "w": 112,
+   "h": 112,
+   "name": "qr",
+   "image": "qr_blank.png",
+   "codec": "lossless",
+   "bind": "qr",
+   "bind_target": "resource"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 22,
+   "y": 203,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#FF7A3D",
+   "radius": 2
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 32,
+   "y": 201,
+   "w": 30,
+   "h": 13,
+   "style": "legend",
+   "text": "run"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 66,
+   "y": 203,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#F2C94C",
+   "radius": 2
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 76,
+   "y": 201,
+   "w": 34,
+   "h": 13,
+   "style": "legend",
+   "text": "held"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 114,
+   "y": 203,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#14130F",
+   "border_color": "#A5A198",
+   "border_width": 1,
+   "radius": 2
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 124,
+   "y": 201,
+   "w": 28,
+   "h": 13,
+   "style": "legend",
+   "text": "idle"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 156,
+   "y": 203,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#14130F",
+   "border_color": "#23221F",
+   "border_width": 1,
+   "radius": 2
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 166,
+   "y": 201,
+   "w": 44,
+   "h": 13,
+   "style": "legend",
+   "text": "unused"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 218,
+   "y": 201,
+   "w": 240,
+   "h": 13,
+   "style": "legend",
+   "text": "tap a lit pin → tool scene"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 216,
+   "w": 300,
+   "h": 14,
+   "style": "hdr",
+   "text": "H1 · right slot — numbers as printed"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 322,
+   "y": 216,
+   "w": 136,
+   "h": 14,
+   "style": "hdr",
+   "text": "pin 1 →",
+   "text_align": "right"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 22,
+   "y": 234,
+   "w": 438,
+   "h": 66,
+   "layout": "grid",
+   "grid_columns": 10,
+   "gap": 2,
+   "name": "grid_h1"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p1",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 1
+    }
+   ],
+   "bind": "pin_h1_p1",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p1",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "1",
+   "text_align": "center",
+   "name": "pin_h1_p1_pos",
+   "bind": "pin_h1_p1_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p1",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "49*",
+   "name": "pin_h1_p1_gpio",
+   "bind": "pin_h1_p1_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p1",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "codec",
+   "text_align": "center",
+   "name": "pin_h1_p1_fn",
+   "bind": "pin_h1_p1_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p3",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 3
+    }
+   ],
+   "bind": "pin_h1_p3",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p3",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "3",
+   "text_align": "center",
+   "name": "pin_h1_p3_pos",
+   "bind": "pin_h1_p3_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p3",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "52*",
+   "name": "pin_h1_p3_gpio",
+   "bind": "pin_h1_p3_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p3",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "codec",
+   "text_align": "center",
+   "name": "pin_h1_p3_fn",
+   "bind": "pin_h1_p3_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p5",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 5
+    }
+   ],
+   "bind": "pin_h1_p5",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p5",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "5",
+   "text_align": "center",
+   "name": "pin_h1_p5_pos",
+   "bind": "pin_h1_p5_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p5",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "54*",
+   "name": "pin_h1_p5_gpio",
+   "bind": "pin_h1_p5_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p5",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "codec",
+   "text_align": "center",
+   "name": "pin_h1_p5_fn",
+   "bind": "pin_h1_p5_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p7",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 7
+    }
+   ],
+   "bind": "pin_h1_p7",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p7",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "7",
+   "text_align": "center",
+   "name": "pin_h1_p7_pos",
+   "bind": "pin_h1_p7_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p7",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "37*",
+   "name": "pin_h1_p7_gpio",
+   "bind": "pin_h1_p7_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p7",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "codec",
+   "text_align": "center",
+   "name": "pin_h1_p7_fn",
+   "bind": "pin_h1_p7_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p9",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 9
+    }
+   ],
+   "bind": "pin_h1_p9",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p9",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "9",
+   "text_align": "center",
+   "name": "pin_h1_p9_pos",
+   "bind": "pin_h1_p9_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p9",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "40*",
+   "name": "pin_h1_p9_gpio",
+   "bind": "pin_h1_p9_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p9",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "codec",
+   "text_align": "center",
+   "name": "pin_h1_p9_fn",
+   "bind": "pin_h1_p9_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p11",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 11
+    }
+   ],
+   "bind": "pin_h1_p11",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p11",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "11",
+   "text_align": "center",
+   "name": "pin_h1_p11_pos",
+   "bind": "pin_h1_p11_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p11",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "38",
+   "name": "pin_h1_p11_gpio",
+   "bind": "pin_h1_p11_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p11",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "PWM",
+   "text_align": "center",
+   "name": "pin_h1_p11_fn",
+   "bind": "pin_h1_p11_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p13",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 13
+    }
+   ],
+   "bind": "pin_h1_p13",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p13",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "13",
+   "text_align": "center",
+   "name": "pin_h1_p13_pos",
+   "bind": "pin_h1_p13_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p13",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "59",
+   "name": "pin_h1_p13_gpio",
+   "bind": "pin_h1_p13_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p13",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "RX0",
+   "text_align": "center",
+   "name": "pin_h1_p13_fn",
+   "bind": "pin_h1_p13_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p15",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 15
+    }
+   ],
+   "bind": "pin_h1_p15",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p15",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "15",
+   "text_align": "center",
+   "name": "pin_h1_p15_pos",
+   "bind": "pin_h1_p15_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p15",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "58",
+   "name": "pin_h1_p15_gpio",
+   "bind": "pin_h1_p15_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p15",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "TX0",
+   "text_align": "center",
+   "name": "pin_h1_p15_fn",
+   "bind": "pin_h1_p15_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p17",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 17
+    }
+   ],
+   "bind": "pin_h1_p17",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p17",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "17",
+   "text_align": "center",
+   "name": "pin_h1_p17_pos",
+   "bind": "pin_h1_p17_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p17",
+   "x": 0,
+   "y": 12,
+   "w": 42,
+   "h": 10,
+   "style": "tiny8",
+   "text": "5V IN",
+   "text_align": "center",
+   "name": "pin_h1_p17_fn",
+   "bind": "pin_h1_p17_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p19",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 19
+    }
+   ],
+   "bind": "pin_h1_p19",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p19",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "19",
+   "text_align": "center",
+   "name": "pin_h1_p19_pos",
+   "bind": "pin_h1_p19_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p19",
+   "x": 0,
+   "y": 12,
+   "w": 42,
+   "h": 10,
+   "style": "tiny8",
+   "text": "3V3",
+   "text_align": "center",
+   "name": "pin_h1_p19_fn",
+   "bind": "pin_h1_p19_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p2",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 2
+    }
+   ],
+   "bind": "pin_h1_p2",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p2",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "2",
+   "text_align": "center",
+   "name": "pin_h1_p2_pos",
+   "bind": "pin_h1_p2_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p2",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "46",
+   "name": "pin_h1_p2_gpio",
+   "bind": "pin_h1_p2_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p2",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "ADC1",
+   "text_align": "center",
+   "name": "pin_h1_p2_fn",
+   "bind": "pin_h1_p2_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p4",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 4
+    }
+   ],
+   "bind": "pin_h1_p4",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p4",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "4",
+   "text_align": "center",
+   "name": "pin_h1_p4_pos",
+   "bind": "pin_h1_p4_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p4",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "47",
+   "name": "pin_h1_p4_gpio",
+   "bind": "pin_h1_p4_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p4",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "ADC2",
+   "text_align": "center",
+   "name": "pin_h1_p4_fn",
+   "bind": "pin_h1_p4_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p6",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 6
+    }
+   ],
+   "bind": "pin_h1_p6",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p6",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "6",
+   "text_align": "center",
+   "name": "pin_h1_p6_pos",
+   "bind": "pin_h1_p6_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p6",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "11",
+   "name": "pin_h1_p6_gpio",
+   "bind": "pin_h1_p6_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p6",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "RX",
+   "text_align": "center",
+   "name": "pin_h1_p6_fn",
+   "bind": "pin_h1_p6_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p8",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 8
+    }
+   ],
+   "bind": "pin_h1_p8",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p8",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "8",
+   "text_align": "center",
+   "name": "pin_h1_p8_pos",
+   "bind": "pin_h1_p8_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p8",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "10",
+   "name": "pin_h1_p8_gpio",
+   "bind": "pin_h1_p8_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p8",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "TX",
+   "text_align": "center",
+   "name": "pin_h1_p8_fn",
+   "bind": "pin_h1_p8_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p10",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 10
+    }
+   ],
+   "bind": "pin_h1_p10",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p10",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "10",
+   "text_align": "center",
+   "name": "pin_h1_p10_pos",
+   "bind": "pin_h1_p10_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p10",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "39",
+   "name": "pin_h1_p10_gpio",
+   "bind": "pin_h1_p10_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p10",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "SEL",
+   "text_align": "center",
+   "name": "pin_h1_p10_fn",
+   "bind": "pin_h1_p10_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p12",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 12
+    }
+   ],
+   "bind": "pin_h1_p12",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p12",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "12",
+   "text_align": "center",
+   "name": "pin_h1_p12_pos",
+   "bind": "pin_h1_p12_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p12",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "5",
+   "name": "pin_h1_p12_gpio",
+   "bind": "pin_h1_p12_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p12",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "DAC",
+   "text_align": "center",
+   "name": "pin_h1_p12_fn",
+   "bind": "pin_h1_p12_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p14",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 14
+    }
+   ],
+   "bind": "pin_h1_p14",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p14",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "14",
+   "text_align": "center",
+   "name": "pin_h1_p14_pos",
+   "bind": "pin_h1_p14_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p14",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "1",
+   "name": "pin_h1_p14_gpio",
+   "bind": "pin_h1_p14_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p14",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "SCL",
+   "text_align": "center",
+   "name": "pin_h1_p14_fn",
+   "bind": "pin_h1_p14_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p16",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 16
+    }
+   ],
+   "bind": "pin_h1_p16",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p16",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "16",
+   "text_align": "center",
+   "name": "pin_h1_p16_pos",
+   "bind": "pin_h1_p16_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p16",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "0",
+   "name": "pin_h1_p16_gpio",
+   "bind": "pin_h1_p16_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p16",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "SDA",
+   "text_align": "center",
+   "name": "pin_h1_p16_fn",
+   "bind": "pin_h1_p16_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p18",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 18
+    }
+   ],
+   "bind": "pin_h1_p18",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p18",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "18",
+   "text_align": "center",
+   "name": "pin_h1_p18_pos",
+   "bind": "pin_h1_p18_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p18",
+   "x": 0,
+   "y": 12,
+   "w": 42,
+   "h": 10,
+   "style": "tiny8",
+   "text": "5V OUT",
+   "text_align": "center",
+   "name": "pin_h1_p18_fn",
+   "bind": "pin_h1_p18_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h1",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h1_p20",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 20
+    }
+   ],
+   "bind": "pin_h1_p20",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p20",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "20",
+   "text_align": "center",
+   "name": "pin_h1_p20_pos",
+   "bind": "pin_h1_p20_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h1_p20",
+   "x": 0,
+   "y": 12,
+   "w": 42,
+   "h": 10,
+   "style": "tiny8",
+   "text": "GND",
+   "text_align": "center",
+   "name": "pin_h1_p20_fn",
+   "bind": "pin_h1_p20_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 306,
+   "w": 300,
+   "h": 14,
+   "style": "hdr",
+   "text": "H2 · left slot — SPI wiring side"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 322,
+   "y": 306,
+   "w": 136,
+   "h": 14,
+   "style": "hdr",
+   "text": "pin 1 →",
+   "text_align": "right"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 22,
+   "y": 324,
+   "w": 438,
+   "h": 66,
+   "layout": "grid",
+   "grid_columns": 10,
+   "gap": 2,
+   "name": "grid_h2"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p1",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 33
+    }
+   ],
+   "bind": "pin_h2_p1",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p1",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "1",
+   "text_align": "center",
+   "name": "pin_h2_p1_pos",
+   "bind": "pin_h2_p1_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p1",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "55",
+   "name": "pin_h2_p1_gpio",
+   "bind": "pin_h2_p1_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p1",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "CLK",
+   "text_align": "center",
+   "name": "pin_h2_p1_fn",
+   "bind": "pin_h2_p1_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p3",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 35
+    }
+   ],
+   "bind": "pin_h2_p3",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p3",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "3",
+   "text_align": "center",
+   "name": "pin_h2_p3_pos",
+   "bind": "pin_h2_p3_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p3",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "19",
+   "name": "pin_h2_p3_gpio",
+   "bind": "pin_h2_p3_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p3",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "MISO",
+   "text_align": "center",
+   "name": "pin_h2_p3_fn",
+   "bind": "pin_h2_p3_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p5",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 37
+    }
+   ],
+   "bind": "pin_h2_p5",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p5",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "5",
+   "text_align": "center",
+   "name": "pin_h2_p5_pos",
+   "bind": "pin_h2_p5_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p5",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "18",
+   "name": "pin_h2_p5_gpio",
+   "bind": "pin_h2_p5_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p5",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "LA·3",
+   "text_align": "center",
+   "name": "pin_h2_p5_fn",
+   "bind": "pin_h2_p5_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p7",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 39
+    }
+   ],
+   "bind": "pin_h2_p7",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p7",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "7",
+   "text_align": "center",
+   "name": "pin_h2_p7_pos",
+   "bind": "pin_h2_p7_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p7",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "17",
+   "name": "pin_h2_p7_gpio",
+   "bind": "pin_h2_p7_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p7",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "LA·3",
+   "text_align": "center",
+   "name": "pin_h2_p7_fn",
+   "bind": "pin_h2_p7_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p9",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 41
+    }
+   ],
+   "bind": "pin_h2_p9",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p9",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "9",
+   "text_align": "center",
+   "name": "pin_h2_p9_pos",
+   "bind": "pin_h2_p9_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p9",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "16",
+   "name": "pin_h2_p9_gpio",
+   "bind": "pin_h2_p9_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p9",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "LA·3",
+   "text_align": "center",
+   "name": "pin_h2_p9_fn",
+   "bind": "pin_h2_p9_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p11",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 43
+    }
+   ],
+   "bind": "pin_h2_p11",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p11",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "11",
+   "text_align": "center",
+   "name": "pin_h2_p11_pos",
+   "bind": "pin_h2_p11_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p11",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "15",
+   "name": "pin_h2_p11_gpio",
+   "bind": "pin_h2_p11_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p11",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "LA·3",
+   "text_align": "center",
+   "name": "pin_h2_p11_fn",
+   "bind": "pin_h2_p11_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p13",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 45
+    }
+   ],
+   "bind": "pin_h2_p13",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p13",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "13",
+   "text_align": "center",
+   "name": "pin_h2_p13_pos",
+   "bind": "pin_h2_p13_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p13",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "33",
+   "name": "pin_h2_p13_gpio",
+   "bind": "pin_h2_p13_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p13",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "USB−",
+   "text_align": "center",
+   "name": "pin_h2_p13_fn",
+   "bind": "pin_h2_p13_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p15",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 47
+    }
+   ],
+   "bind": "pin_h2_p15",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p15",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "15",
+   "text_align": "center",
+   "name": "pin_h2_p15_pos",
+   "bind": "pin_h2_p15_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p15",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "34",
+   "name": "pin_h2_p15_gpio",
+   "bind": "pin_h2_p15_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p15",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "USB+",
+   "text_align": "center",
+   "name": "pin_h2_p15_fn",
+   "bind": "pin_h2_p15_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p17",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 49
+    }
+   ],
+   "bind": "pin_h2_p17",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p17",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "17",
+   "text_align": "center",
+   "name": "pin_h2_p17_pos",
+   "bind": "pin_h2_p17_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p17",
+   "x": 0,
+   "y": 12,
+   "w": 42,
+   "h": 10,
+   "style": "tiny8",
+   "text": "5V IN",
+   "text_align": "center",
+   "name": "pin_h2_p17_fn",
+   "bind": "pin_h2_p17_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p19",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 51
+    }
+   ],
+   "bind": "pin_h2_p19",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p19",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "19",
+   "text_align": "center",
+   "name": "pin_h2_p19_pos",
+   "bind": "pin_h2_p19_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p19",
+   "x": 0,
+   "y": 12,
+   "w": 42,
+   "h": 10,
+   "style": "tiny8",
+   "text": "3V3",
+   "text_align": "center",
+   "name": "pin_h2_p19_fn",
+   "bind": "pin_h2_p19_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p2",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 34
+    }
+   ],
+   "bind": "pin_h2_p2",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p2",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "2",
+   "text_align": "center",
+   "name": "pin_h2_p2_pos",
+   "bind": "pin_h2_p2_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p2",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "53",
+   "name": "pin_h2_p2_gpio",
+   "bind": "pin_h2_p2_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p2",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "MOSI",
+   "text_align": "center",
+   "name": "pin_h2_p2_fn",
+   "bind": "pin_h2_p2_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p4",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 36
+    }
+   ],
+   "bind": "pin_h2_p4",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p4",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "4",
+   "text_align": "center",
+   "name": "pin_h2_p4_pos",
+   "bind": "pin_h2_p4_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p4",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "48",
+   "name": "pin_h2_p4_gpio",
+   "bind": "pin_h2_p4_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p4",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "CS·A3",
+   "text_align": "center",
+   "name": "pin_h2_p4_fn",
+   "bind": "pin_h2_p4_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p6",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 38
+    }
+   ],
+   "bind": "pin_h2_p6",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p6",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "6",
+   "text_align": "center",
+   "name": "pin_h2_p6_pos",
+   "bind": "pin_h2_p6_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p6",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "13",
+   "name": "pin_h2_p6_gpio",
+   "bind": "pin_h2_p6_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p6",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "LA·3",
+   "text_align": "center",
+   "name": "pin_h2_p6_fn",
+   "bind": "pin_h2_p6_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p8",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 40
+    }
+   ],
+   "bind": "pin_h2_p8",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p8",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "8",
+   "text_align": "center",
+   "name": "pin_h2_p8_pos",
+   "bind": "pin_h2_p8_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p8",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "12",
+   "name": "pin_h2_p8_gpio",
+   "bind": "pin_h2_p8_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p8",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "LA·3",
+   "text_align": "center",
+   "name": "pin_h2_p8_fn",
+   "bind": "pin_h2_p8_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p10",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 42
+    }
+   ],
+   "bind": "pin_h2_p10",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p10",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "10",
+   "text_align": "center",
+   "name": "pin_h2_p10_pos",
+   "bind": "pin_h2_p10_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p10",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "14",
+   "name": "pin_h2_p10_gpio",
+   "bind": "pin_h2_p10_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p10",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "SEL",
+   "text_align": "center",
+   "name": "pin_h2_p10_fn",
+   "bind": "pin_h2_p10_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p12",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 44
+    }
+   ],
+   "bind": "pin_h2_p12",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p12",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "12",
+   "text_align": "center",
+   "name": "pin_h2_p12_pos",
+   "bind": "pin_h2_p12_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p12",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "4",
+   "name": "pin_h2_p12_gpio",
+   "bind": "pin_h2_p12_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p12",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "DAC",
+   "text_align": "center",
+   "name": "pin_h2_p12_fn",
+   "bind": "pin_h2_p12_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p14",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 46
+    }
+   ],
+   "bind": "pin_h2_p14",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p14",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "14",
+   "text_align": "center",
+   "name": "pin_h2_p14_pos",
+   "bind": "pin_h2_p14_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p14",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "1",
+   "name": "pin_h2_p14_gpio",
+   "bind": "pin_h2_p14_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p14",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "SCL",
+   "text_align": "center",
+   "name": "pin_h2_p14_fn",
+   "bind": "pin_h2_p14_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p16",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 48
+    }
+   ],
+   "bind": "pin_h2_p16",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p16",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "16",
+   "text_align": "center",
+   "name": "pin_h2_p16_pos",
+   "bind": "pin_h2_p16_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p16",
+   "x": 0,
+   "y": 9,
+   "w": 42,
+   "h": 14,
+   "style": "pin_gpio",
+   "text": "0",
+   "name": "pin_h2_p16_gpio",
+   "bind": "pin_h2_p16_gpio",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p16",
+   "x": 0,
+   "y": 23,
+   "w": 42,
+   "h": 9,
+   "style": "tiny7",
+   "text": "SDA",
+   "text_align": "center",
+   "name": "pin_h2_p16_fn",
+   "bind": "pin_h2_p16_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p18",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 50
+    }
+   ],
+   "bind": "pin_h2_p18",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p18",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "18",
+   "text_align": "center",
+   "name": "pin_h2_p18_pos",
+   "bind": "pin_h2_p18_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p18",
+   "x": 0,
+   "y": 12,
+   "w": 42,
+   "h": 10,
+   "style": "tiny8",
+   "text": "5V OUT",
+   "text_align": "center",
+   "name": "pin_h2_p18_fn",
+   "bind": "pin_h2_p18_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "button",
+   "parent_name": "grid_h2",
+   "h": 32,
+   "style": "cell",
+   "name": "pin_h2_p20",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "pin",
+     "arg": 52
+    }
+   ],
+   "bind": "pin_h2_p20",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p20",
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "h": 9,
+   "style": "tiny8",
+   "text": "20",
+   "text_align": "center",
+   "name": "pin_h2_p20_pos",
+   "bind": "pin_h2_p20_pos",
+   "bind_target": "color"
+  },
+  {
+   "type": "label",
+   "parent_name": "pin_h2_p20",
+   "x": 0,
+   "y": 12,
+   "w": 42,
+   "h": 10,
+   "style": "tiny8",
+   "text": "GND",
+   "text_align": "center",
+   "name": "pin_h2_p20_fn",
+   "bind": "pin_h2_p20_fn",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 400,
+   "w": 34,
+   "h": 16,
+   "style": "tiny",
+   "text": "RUN"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 60,
+   "y": 400,
+   "w": 58,
+   "h": 16,
+   "style": "run_name",
+   "text": "",
+   "name": "run_0",
+   "bind": "run_0",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 158,
+   "y": 400,
+   "w": 58,
+   "h": 16,
+   "style": "run_name",
+   "text": "",
+   "name": "run_1",
+   "bind": "run_1",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 256,
+   "y": 400,
+   "w": 58,
+   "h": 16,
+   "style": "run_name",
+   "text": "",
+   "name": "run_2",
+   "bind": "run_2",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 354,
+   "y": 400,
+   "w": 58,
+   "h": 16,
+   "style": "run_name",
+   "text": "",
+   "name": "run_3",
+   "bind": "run_3",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}"
+  },
+  {
+   "type": "button",
+   "parent": -1,
+   "x": 120,
+   "y": 398,
+   "w": 34,
+   "h": 20,
+   "style": "stop_key",
+   "text": "stop",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "stop",
+     "arg": 0
+    }
+   ],
+   "name": "stop_0",
+   "bind": "stop_0",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent": -1,
+   "x": 218,
+   "y": 398,
+   "w": 34,
+   "h": 20,
+   "style": "stop_key",
+   "text": "stop",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "stop",
+     "arg": 1
+    }
+   ],
+   "name": "stop_1",
+   "bind": "stop_1",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent": -1,
+   "x": 316,
+   "y": 398,
+   "w": 34,
+   "h": 20,
+   "style": "stop_key",
+   "text": "stop",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "stop",
+     "arg": 2
+    }
+   ],
+   "name": "stop_2",
+   "bind": "stop_2",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent": -1,
+   "x": 414,
+   "y": 398,
+   "w": 34,
+   "h": 20,
+   "style": "stop_key",
+   "text": "stop",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "stop",
+     "arg": 3
+    }
+   ],
+   "name": "stop_3",
+   "bind": "stop_3",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 28,
+   "y": 428,
+   "w": 424,
+   "h": 16,
+   "style": "tiny",
+   "text": "",
+   "name": "suite_info",
+   "bind": "suite_info",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}·"
+  }
+ ]
+}

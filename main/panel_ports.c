@@ -5,6 +5,7 @@
 #include <stdlib.h>
 
 #include "app_net.h"
+#include "app_pins.h"
 #include "app_uart.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -20,9 +21,17 @@
 
 static const char *TAG = "panel_ports";
 
+/* One queue slot serves both slow serial operations: a newer request replaces
+ * a waiting one, as the single-slot design has always done. */
 typedef struct {
+    bool do_break;                  /* false: apply settings; true: send a break. */
+    app_uart_settings_t settings;   /* Valid when !do_break. */
+} control_request_t;
+
+typedef struct {
+    esp_gsp_handle_t ui;
     app_auth_handle_t auth;
-    QueueHandle_t settings;         /* One slot; a newer request replaces a waiting one. */
+    QueueHandle_t control;          /* One slot; a newer request replaces a waiting one. */
     uint8_t qr[QR_BUFFER_SIZE];     /* UI loop only, as is the next; cleared after use. */
     uint8_t qr_work[QR_BUFFER_SIZE];
 } panel_ports_t;
@@ -37,6 +46,7 @@ static void status(void *ctx, app_panel_status_t *out)
     out->rx_bytes = stats.rx_bytes;
     out->overruns = stats.overruns;
     out->pin = app_auth_pin(ports->auth);
+    out->ntools = app_pins_snapshot(out->tools, APP_PIN_TOOL_COUNT);
 }
 
 static esp_err_t send(void *ctx, const uint8_t *data, size_t len)
@@ -45,28 +55,68 @@ static esp_err_t send(void *ctx, const uint8_t *data, size_t len)
     return app_uart_send(data, len); /* Waits 20 ms at most. */
 }
 
-static void apply_task(void *arg)
+static void control_task(void *arg)
 {
     const QueueHandle_t requests = arg;
     while (true) {
-        app_uart_settings_t settings;
-        if (xQueueReceive(requests, &settings, portMAX_DELAY) != pdTRUE) {
+        control_request_t request;
+        if (xQueueReceive(requests, &request, portMAX_DELAY) != pdTRUE) {
             continue;
         }
-        /* The screen shows the settings in force, so a failure is seen as no change. */
-        const esp_err_t err = app_uart_apply(&settings);
+        /* The screen shows the state in force, so a failure is seen as no change. */
+        const esp_err_t err = request.do_break ? app_uart_send_break()
+                                               : app_uart_apply(&request.settings);
         if (err != ESP_OK) {
-            ESP_LOGW(TAG, "serial settings not changed: %s", esp_err_to_name(err));
+            ESP_LOGW(TAG, "serial %s not completed: %s",
+                     request.do_break ? "break" : "settings", esp_err_to_name(err));
         }
     }
 }
 
-/* app_uart_apply() can wait 3 s for a break and for queued data, so another task calls it. */
+/* app_uart_apply() can wait 3 s for a break and for queued data, and
+ * app_uart_send_break() up to 1 s plus the 250 ms break, so another task calls
+ * them; the ports return promptly. */
 static esp_err_t apply(void *ctx, const app_uart_settings_t *settings)
 {
     const panel_ports_t *ports = ctx;
-    (void)xQueueOverwrite(ports->settings, settings); /* Always succeeds. */
+    const control_request_t request = { .do_break = false, .settings = *settings };
+    (void)xQueueOverwrite(ports->control, &request); /* Always succeeds. */
     return ESP_OK;
+}
+
+static esp_err_t send_break(void *ctx)
+{
+    const panel_ports_t *ports = ctx;
+    const control_request_t request = { .do_break = true };
+    (void)xQueueOverwrite(ports->control, &request); /* Always succeeds. */
+    return ESP_OK;
+}
+
+static esp_err_t scene_goto(void *ctx, int scene)
+{
+    const panel_ports_t *ports = ctx;
+    if (scene < 0 || scene >= APP_PANEL_SCENE_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* The owner picks the transition; the bundle swipes horizontally. */
+    return esp_gsp_goto_scene(ports->ui, (uint16_t)scene, ESP_GSP_SLIDE_LEFT) == ESP_GSP_OK
+               ? ESP_OK
+               : ESP_FAIL;
+}
+
+static void scene_changed(void *ctx, int scene)
+{
+    (void)ctx;
+    ESP_LOGI(TAG, "scene %d", scene);
+}
+
+static esp_err_t stop_tool(void *ctx, int tool)
+{
+    (void)ctx;
+    if (tool < 0 || tool >= APP_PIN_TOOL_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return app_pins_stop((app_pin_tool_t)tool);
 }
 
 static void retry_wifi(void *ctx)
@@ -117,20 +167,21 @@ static esp_err_t encode_qr(void *ctx, const char *text, uint8_t *modules, size_t
     return err;
 }
 
-esp_err_t panel_ports_create(app_record_handle_t record, app_auth_handle_t auth,
-                             app_panel_ports_t *out)
+esp_err_t panel_ports_create(esp_gsp_handle_t ui, app_record_handle_t record,
+                             app_auth_handle_t auth, app_panel_ports_t *out)
 {
     panel_ports_t *ports = calloc(1, sizeof(*ports));
     if (!ports) {
         return ESP_ERR_NO_MEM;
     }
+    ports->ui = ui;
     ports->auth = auth;
-    ports->settings = xQueueCreate(1, sizeof(app_uart_settings_t));
-    if (!ports->settings) {
+    ports->control = xQueueCreate(1, sizeof(control_request_t));
+    if (!ports->control) {
         goto free_ports;
     }
-    if (xTaskCreate(apply_task, "panel_apply", APPLY_STACK_SIZE, ports->settings, APPLY_PRIORITY,
-                    NULL) != pdPASS) {
+    if (xTaskCreate(control_task, "panel_apply", APPLY_STACK_SIZE, ports->control,
+                    APPLY_PRIORITY, NULL) != pdPASS) {
         goto delete_queue;
     }
     *out = (app_panel_ports_t) {
@@ -139,14 +190,18 @@ esp_err_t panel_ports_create(app_record_handle_t record, app_auth_handle_t auth,
         .status = status,
         .send = send,
         .apply = apply,
+        .send_break = send_break,
         .retry_wifi = retry_wifi,
         .use_own_network = use_own_network,
         .qr = encode_qr,
+        .scene_goto = scene_goto,
+        .scene_changed = scene_changed,
+        .stop_tool = stop_tool,
     };
     return ESP_OK;
 
 delete_queue:
-    vQueueDelete(ports->settings);
+    vQueueDelete(ports->control);
 free_ports:
     free(ports);
     return ESP_ERR_NO_MEM;

@@ -1,0 +1,1231 @@
+{
+ "screen": "uart",
+ "w": 480,
+ "h": 480,
+ "screen_bg": "#000000",
+ "font": "fonts/DejaVuSansCondensed.ttf",
+ "default_font_size": 17,
+ "swipe": true,
+ "styles": {
+  "strip_name": {
+   "font": "fonts/DejaVuSansCondensed-Bold.ttf",
+   "font_size": 16,
+   "fg_color": "#EFECE4"
+  },
+  "strip_meta": {
+   "font": "fonts/DejaVuSansMono.ttf",
+   "font_size": 14,
+   "fg_color": "#A5A198",
+   "text_align": "right"
+  },
+  "gear": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 18,
+   "fg_color": "#A5A198"
+  },
+  "row": {
+   "font": "fonts/DejaVuSansMono.ttf",
+   "font_size": 18,
+   "fg_color": "#EFECE4",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~█"
+  },
+  "small": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 15,
+   "fg_color": "#A5A198"
+  },
+  "small_mono": {
+   "font": "fonts/DejaVuSansMono.ttf",
+   "font_size": 14,
+   "fg_color": "#A5A198"
+  },
+  "alert": {
+   "font": "fonts/DejaVuSansCondensed-Bold.ttf",
+   "font_size": 15,
+   "fg_color": "#FF7A3D"
+  },
+  "heading": {
+   "font": "fonts/DejaVuSansCondensed-Bold.ttf",
+   "font_size": 19,
+   "fg_color": "#EFECE4"
+  },
+  "body": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 17,
+   "fg_color": "#EFECE4"
+  },
+  "title_mono": {
+   "font": "fonts/DejaVuSansMono-Bold.ttf",
+   "font_size": 22,
+   "fg_color": "#EFECE4"
+  },
+  "value": {
+   "font": "fonts/DejaVuSansMono.ttf",
+   "font_size": 15,
+   "fg_color": "#EFECE4"
+  },
+  "key": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 20,
+   "fg_color": "#EFECE4",
+   "bg_color": "#23221F",
+   "border_color": "#4A4741",
+   "border_width": 1,
+   "radius": 16,
+   "text_align": "center"
+  },
+  "key_small": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 17,
+   "fg_color": "#EFECE4",
+   "bg_color": "#23221F",
+   "border_color": "#4A4741",
+   "border_width": 1,
+   "radius": 12,
+   "text_align": "center"
+  },
+  "key_mono": {
+   "font": "fonts/DejaVuSansMono.ttf",
+   "font_size": 18,
+   "fg_color": "#EFECE4",
+   "bg_color": "#23221F",
+   "border_color": "#4A4741",
+   "border_width": 1,
+   "radius": 14,
+   "text_align": "center"
+  },
+  "on": {
+   "font": "fonts/DejaVuSansCondensed-Bold.ttf",
+   "font_size": 20,
+   "fg_color": "#000000",
+   "bg_color": "#EFECE4",
+   "radius": 16,
+   "text_align": "center"
+  },
+  "on_mono": {
+   "font": "fonts/DejaVuSansMono-Bold.ttf",
+   "font_size": 18,
+   "fg_color": "#000000",
+   "bg_color": "#EFECE4",
+   "radius": 14,
+   "text_align": "center"
+  },
+  "on_small": {
+   "font": "fonts/DejaVuSansCondensed-Bold.ttf",
+   "font_size": 15,
+   "fg_color": "#000000",
+   "bg_color": "#EFECE4",
+   "radius": 12,
+   "text_align": "center"
+  }
+ },
+ "objects": [
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 0,
+   "y": 0,
+   "w": 480,
+   "h": 38,
+   "bg_color": "#000000"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 0,
+   "y": 37,
+   "w": 480,
+   "h": 1,
+   "bg_color": "#3A3833"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 32,
+   "y": 10,
+   "w": 76,
+   "h": 22,
+   "style": "strip_name",
+   "text": "",
+   "name": "strip_label",
+   "bind": "strip_label",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 114,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#FF7A3D",
+   "radius": 2,
+   "name": "runmk",
+   "bind": "runmk",
+   "bind_target": "visible",
+   "hidden": false
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 130,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#FF7A3D",
+   "radius": 4,
+   "name": "dot_0"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 143,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#4A4741",
+   "radius": 4,
+   "name": "dot_1"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 156,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#4A4741",
+   "radius": 4,
+   "name": "dot_2"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 169,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#4A4741",
+   "radius": 4,
+   "name": "dot_3"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 182,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#4A4741",
+   "radius": 4,
+   "name": "dot_4"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 195,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#4A4741",
+   "radius": 4,
+   "name": "dot_5"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 250,
+   "y": 10,
+   "w": 118,
+   "h": 22,
+   "style": "strip_meta",
+   "text": "",
+   "name": "rate",
+   "bind": "rate",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 376,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#56C8E8",
+   "radius": 4,
+   "name": "rx_lamp"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 390,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#FF7A3D",
+   "radius": 4,
+   "name": "tx_lamp"
+  },
+  {
+   "type": "button",
+   "parent": -1,
+   "x": 406,
+   "y": 7,
+   "w": 34,
+   "h": 26,
+   "style": "gear",
+   "text": "⚙",
+   "callback": "gear"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 18,
+   "y": 46,
+   "w": 460,
+   "h": 22,
+   "style": "row",
+   "text": "",
+   "name": "row_0",
+   "bind": "row_0",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 18,
+   "y": 68,
+   "w": 460,
+   "h": 22,
+   "style": "row",
+   "text": "",
+   "name": "row_1",
+   "bind": "row_1",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 18,
+   "y": 90,
+   "w": 460,
+   "h": 22,
+   "style": "row",
+   "text": "",
+   "name": "row_2",
+   "bind": "row_2",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 18,
+   "y": 112,
+   "w": 460,
+   "h": 22,
+   "style": "row",
+   "text": "",
+   "name": "row_3",
+   "bind": "row_3",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 18,
+   "y": 134,
+   "w": 460,
+   "h": 22,
+   "style": "row",
+   "text": "",
+   "name": "row_4",
+   "bind": "row_4",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 18,
+   "y": 156,
+   "w": 460,
+   "h": 22,
+   "style": "row",
+   "text": "",
+   "name": "row_5",
+   "bind": "row_5",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 18,
+   "y": 178,
+   "w": 460,
+   "h": 22,
+   "style": "row",
+   "text": "",
+   "name": "row_6",
+   "bind": "row_6",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 18,
+   "y": 200,
+   "w": 460,
+   "h": 22,
+   "style": "row",
+   "text": "",
+   "name": "row_7",
+   "bind": "row_7",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 18,
+   "y": 222,
+   "w": 460,
+   "h": 22,
+   "style": "row",
+   "text": "",
+   "name": "row_8",
+   "bind": "row_8",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 18,
+   "y": 244,
+   "w": 460,
+   "h": 22,
+   "style": "row",
+   "text": "",
+   "name": "row_9",
+   "bind": "row_9",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 18,
+   "y": 266,
+   "w": 460,
+   "h": 22,
+   "style": "row",
+   "text": "",
+   "name": "row_10",
+   "bind": "row_10",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 18,
+   "y": 288,
+   "w": 460,
+   "h": 22,
+   "style": "row",
+   "text": "",
+   "name": "row_11",
+   "bind": "row_11",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 18,
+   "y": 310,
+   "w": 460,
+   "h": 22,
+   "style": "row",
+   "text": "",
+   "name": "row_12",
+   "bind": "row_12",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 18,
+   "y": 332,
+   "w": 460,
+   "h": 22,
+   "style": "row",
+   "text": "",
+   "name": "row_13",
+   "bind": "row_13",
+   "bind_target": "text"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 362,
+   "w": 436,
+   "h": 20,
+   "style": "small",
+   "text": "",
+   "name": "note",
+   "bind": "note",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~…"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 362,
+   "w": 436,
+   "h": 20,
+   "style": "alert",
+   "text": "",
+   "name": "alert",
+   "bind": "alert",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~…"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 0,
+   "y": 398,
+   "w": 480,
+   "h": 70,
+   "bg_color": "#000000",
+   "name": "softkeys",
+   "bind": "softkeys",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "container",
+   "parent_name": "softkeys",
+   "x": 0,
+   "y": 0,
+   "w": 480,
+   "h": 1,
+   "bg_color": "#3A3833"
+  },
+  {
+   "type": "button",
+   "parent_name": "softkeys",
+   "x": 22,
+   "y": 8,
+   "w": 100,
+   "h": 56,
+   "style": "key",
+   "text": "Pause",
+   "callback": "pause"
+  },
+  {
+   "type": "button",
+   "parent_name": "softkeys",
+   "x": 134,
+   "y": 8,
+   "w": 100,
+   "h": 56,
+   "style": "key",
+   "text": "Enter",
+   "callback": "enter"
+  },
+  {
+   "type": "button",
+   "parent_name": "softkeys",
+   "x": 246,
+   "y": 8,
+   "w": 100,
+   "h": 56,
+   "style": "key",
+   "text": "Ctrl-C",
+   "callback": "ctrl_c"
+  },
+  {
+   "type": "button",
+   "parent_name": "softkeys",
+   "x": 358,
+   "y": 8,
+   "w": 100,
+   "h": 56,
+   "style": "key",
+   "text": "Break",
+   "callback": "brk"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 0,
+   "y": 0,
+   "w": 480,
+   "h": 480,
+   "name": "paused",
+   "bind": "paused",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "label",
+   "parent_name": "paused",
+   "x": 350,
+   "y": 46,
+   "w": 100,
+   "h": 28,
+   "style": "on_small",
+   "text": "PAUSED",
+   "radius": 14
+  },
+  {
+   "type": "button",
+   "parent_name": "paused",
+   "x": 22,
+   "y": 402,
+   "w": 100,
+   "h": 56,
+   "style": "on",
+   "text": "Resume",
+   "callback": "pause"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 0,
+   "y": 0,
+   "w": 480,
+   "h": 480,
+   "bg_color": "#000000",
+   "name": "settings_sheet",
+   "bind": "settings_sheet",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 14,
+   "w": 436,
+   "h": 28,
+   "style": "title_mono",
+   "text": "",
+   "name": "serial_title",
+   "bind": "serial_title",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~…"
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 44,
+   "w": 436,
+   "h": 20,
+   "style": "small",
+   "text": "",
+   "name": "serial_note",
+   "bind": "serial_note",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~…"
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 44,
+   "w": 436,
+   "h": 20,
+   "style": "alert",
+   "text": "",
+   "name": "serial_alert",
+   "bind": "serial_alert",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~…"
+  },
+  {
+   "type": "container",
+   "parent_name": "settings_sheet",
+   "x": 0,
+   "y": 70,
+   "w": 480,
+   "h": 1,
+   "bg_color": "#3A3833"
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 26,
+   "y": 78,
+   "w": 160,
+   "h": 20,
+   "style": "small",
+   "text": "Baud rate"
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 200,
+   "y": 78,
+   "w": 254,
+   "h": 20,
+   "style": "small",
+   "text": "Other rates: use the web page",
+   "text_align": "right"
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 104,
+   "w": 140,
+   "h": 54,
+   "style": "key_mono",
+   "text": "9600",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "baud",
+     "arg": 9600
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 104,
+   "w": 140,
+   "h": 54,
+   "style": "on_mono",
+   "text": "9600",
+   "name": "on_baud_9600",
+   "bind": "on_baud_9600",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 170,
+   "y": 104,
+   "w": 140,
+   "h": 54,
+   "style": "key_mono",
+   "text": "19200",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "baud",
+     "arg": 19200
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 170,
+   "y": 104,
+   "w": 140,
+   "h": 54,
+   "style": "on_mono",
+   "text": "19200",
+   "name": "on_baud_19200",
+   "bind": "on_baud_19200",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 318,
+   "y": 104,
+   "w": 140,
+   "h": 54,
+   "style": "key_mono",
+   "text": "38400",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "baud",
+     "arg": 38400
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 318,
+   "y": 104,
+   "w": 140,
+   "h": 54,
+   "style": "on_mono",
+   "text": "38400",
+   "name": "on_baud_38400",
+   "bind": "on_baud_38400",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 166,
+   "w": 140,
+   "h": 54,
+   "style": "key_mono",
+   "text": "57600",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "baud",
+     "arg": 57600
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 166,
+   "w": 140,
+   "h": 54,
+   "style": "on_mono",
+   "text": "57600",
+   "name": "on_baud_57600",
+   "bind": "on_baud_57600",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 170,
+   "y": 166,
+   "w": 140,
+   "h": 54,
+   "style": "key_mono",
+   "text": "115200",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "baud",
+     "arg": 115200
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 170,
+   "y": 166,
+   "w": 140,
+   "h": 54,
+   "style": "on_mono",
+   "text": "115200",
+   "name": "on_baud_115200",
+   "bind": "on_baud_115200",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 318,
+   "y": 166,
+   "w": 140,
+   "h": 54,
+   "style": "key_mono",
+   "text": "230400",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "baud",
+     "arg": 230400
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 318,
+   "y": 166,
+   "w": 140,
+   "h": 54,
+   "style": "on_mono",
+   "text": "230400",
+   "name": "on_baud_230400",
+   "bind": "on_baud_230400",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 228,
+   "w": 140,
+   "h": 54,
+   "style": "key_mono",
+   "text": "460800",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "baud",
+     "arg": 460800
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 228,
+   "w": 140,
+   "h": 54,
+   "style": "on_mono",
+   "text": "460800",
+   "name": "on_baud_460800",
+   "bind": "on_baud_460800",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 170,
+   "y": 228,
+   "w": 140,
+   "h": 54,
+   "style": "key_mono",
+   "text": "921600",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "baud",
+     "arg": 921600
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 170,
+   "y": 228,
+   "w": 140,
+   "h": 54,
+   "style": "on_mono",
+   "text": "921600",
+   "name": "on_baud_921600",
+   "bind": "on_baud_921600",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 318,
+   "y": 228,
+   "w": 140,
+   "h": 54,
+   "style": "key_mono",
+   "text": "1500000",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "baud",
+     "arg": 1500000
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 318,
+   "y": 228,
+   "w": 140,
+   "h": 54,
+   "style": "on_mono",
+   "text": "1500000",
+   "name": "on_baud_1500000",
+   "bind": "on_baud_1500000",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 26,
+   "y": 292,
+   "w": 110,
+   "h": 20,
+   "style": "small",
+   "text": "Data bits"
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 149,
+   "y": 292,
+   "w": 110,
+   "h": 20,
+   "style": "small",
+   "text": "Parity"
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 348,
+   "y": 292,
+   "w": 110,
+   "h": 20,
+   "style": "small",
+   "text": "Stop bits"
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 316,
+   "w": 56,
+   "h": 54,
+   "style": "key_small",
+   "text": "7",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "data_bits",
+     "arg": 7
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 316,
+   "w": 56,
+   "h": 54,
+   "style": "on_small",
+   "text": "7",
+   "name": "on_data_bits_7",
+   "bind": "on_data_bits_7",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 80,
+   "y": 316,
+   "w": 56,
+   "h": 54,
+   "style": "key_small",
+   "text": "8",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "data_bits",
+     "arg": 8
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 80,
+   "y": 316,
+   "w": 56,
+   "h": 54,
+   "style": "on_small",
+   "text": "8",
+   "name": "on_data_bits_8",
+   "bind": "on_data_bits_8",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 145,
+   "y": 316,
+   "w": 62,
+   "h": 54,
+   "style": "key_small",
+   "text": "None",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "parity",
+     "arg": 78
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 145,
+   "y": 316,
+   "w": 62,
+   "h": 54,
+   "style": "on_small",
+   "text": "None",
+   "name": "on_parity_none",
+   "bind": "on_parity_none",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 209,
+   "y": 316,
+   "w": 62,
+   "h": 54,
+   "style": "key_small",
+   "text": "Even",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "parity",
+     "arg": 69
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 209,
+   "y": 316,
+   "w": 62,
+   "h": 54,
+   "style": "on_small",
+   "text": "Even",
+   "name": "on_parity_even",
+   "bind": "on_parity_even",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 273,
+   "y": 316,
+   "w": 62,
+   "h": 54,
+   "style": "key_small",
+   "text": "Odd",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "parity",
+     "arg": 79
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 273,
+   "y": 316,
+   "w": 62,
+   "h": 54,
+   "style": "on_small",
+   "text": "Odd",
+   "name": "on_parity_odd",
+   "bind": "on_parity_odd",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 344,
+   "y": 316,
+   "w": 56,
+   "h": 54,
+   "style": "key_small",
+   "text": "1",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "stop_bits",
+     "arg": 1
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 344,
+   "y": 316,
+   "w": 56,
+   "h": 54,
+   "style": "on_small",
+   "text": "1",
+   "name": "on_stop_bits_1",
+   "bind": "on_stop_bits_1",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 402,
+   "y": 316,
+   "w": 56,
+   "h": 54,
+   "style": "key_small",
+   "text": "2",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "stop_bits",
+     "arg": 2
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 402,
+   "y": 316,
+   "w": 56,
+   "h": 54,
+   "style": "on_small",
+   "text": "2",
+   "name": "on_stop_bits_2",
+   "bind": "on_stop_bits_2",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 396,
+   "w": 100,
+   "h": 56,
+   "style": "key",
+   "text": "Close",
+   "callback": "settings_close"
+  }
+ ]
+}

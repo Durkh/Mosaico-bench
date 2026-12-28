@@ -38,16 +38,30 @@
 #define KEY_ENTER  0x0D
 #define KEY_CTRL_C 0x03
 
-typedef enum { VIEW_OUTPUT, VIEW_SERIAL, VIEW_CONNECT, VIEW_WIRING } view_t;
+#define BAUD_KEYS  9  /* The baud buttons the settings sheet offers. */
+#define RUN_SLOTS  4  /* Running-tool rows; UART always runs and is never listed. */
+#define CELLS_COUNT 40 /* Wiring-table cells: H1 P1..P20 then H2 P1..P20. */
 
+#define NO_BIND       0xFFFFu    /* A slot the current scene does not have. */
+#define COLOR_UNKNOWN 0xFFFFFFFFu /* A cell color not sent yet. */
+
+/* Wiring-table colors, pre-converted to the profile's native RGB565 (R13a). GSP has no
+ * dashed border, so a power pin is approximated by the dim color; see the README. */
+#define COLOR_ACCENT 0xFBC7u /* #FF7A3D, a running tool holds the pin. */
+#define COLOR_HELD   0xF649u /* #F2C94C, held by another tool: the degraded notice. */
+#define COLOR_IDLE   0xA513u /* #A5A198, an instrument pin, its tool not running. */
+#define COLOR_DIM    0x2103u /* #23221F, unused, codec-muxed or a power pin. */
+
+/* The tool name the run rows and the "owned by" notice show, in upper case. */
 typedef enum {
     TEXT_ROW_FIRST,
-    TEXT_OUTPUT_TITLE = TEXT_ROW_FIRST + ROWS,
-    TEXT_OUTPUT_NOTE,
-    TEXT_OUTPUT_ALERT,
+    TEXT_NOTE = TEXT_ROW_FIRST + ROWS,
+    TEXT_ALERT,
     TEXT_SERIAL_TITLE,
     TEXT_SERIAL_NOTE,
     TEXT_SERIAL_ALERT,
+    TEXT_STRIP_LABEL,
+    TEXT_RATE,
     TEXT_NET_TITLE,
     TEXT_NET_NOTE,
     TEXT_NET_NAME,
@@ -63,101 +77,53 @@ typedef enum {
     TEXT_NET_PIN,
     TEXT_STEP,
     TEXT_QR_NOTE,
-    TEXT_COUNT
+    TEXT_SUITE_INFO,
+    TEXT_RUN_FIRST,
+    TEXT_COUNT = TEXT_RUN_FIRST + RUN_SLOTS
 } text_id_t;
 
-static const uint16_t TEXT_BINDS[TEXT_COUNT] = {
-    GSP_PANEL_BIND_ROW_0, GSP_PANEL_BIND_ROW_1, GSP_PANEL_BIND_ROW_2, GSP_PANEL_BIND_ROW_3,
-    GSP_PANEL_BIND_ROW_4, GSP_PANEL_BIND_ROW_5, GSP_PANEL_BIND_ROW_6, GSP_PANEL_BIND_ROW_7,
-    GSP_PANEL_BIND_ROW_8, GSP_PANEL_BIND_ROW_9, GSP_PANEL_BIND_ROW_10, GSP_PANEL_BIND_ROW_11,
-    GSP_PANEL_BIND_ROW_12, GSP_PANEL_BIND_ROW_13,
-    [TEXT_OUTPUT_TITLE] = GSP_PANEL_BIND_OUTPUT_TITLE,
-    [TEXT_OUTPUT_NOTE] = GSP_PANEL_BIND_OUTPUT_NOTE,
-    [TEXT_OUTPUT_ALERT] = GSP_PANEL_BIND_OUTPUT_ALERT,
-    [TEXT_SERIAL_TITLE] = GSP_PANEL_BIND_SERIAL_TITLE,
-    [TEXT_SERIAL_NOTE] = GSP_PANEL_BIND_SERIAL_NOTE,
-    [TEXT_SERIAL_ALERT] = GSP_PANEL_BIND_SERIAL_ALERT,
-    [TEXT_NET_TITLE] = GSP_PANEL_BIND_NET_TITLE,
-    [TEXT_NET_NOTE] = GSP_PANEL_BIND_NET_NOTE,
-    [TEXT_NET_NAME] = GSP_PANEL_BIND_NET_NAME,
-    [TEXT_NET_LINE_0] = GSP_PANEL_BIND_NET_LINE_0,
-    [TEXT_NET_LINE_1] = GSP_PANEL_BIND_NET_LINE_1,
-    [TEXT_NET_LINE_2] = GSP_PANEL_BIND_NET_LINE_2,
-    [TEXT_NET_HEADING] = GSP_PANEL_BIND_NET_HEADING,
-    [TEXT_NET_CAPTION_0] = GSP_PANEL_BIND_NET_CAPTION_0,
-    [TEXT_NET_VALUE_0] = GSP_PANEL_BIND_NET_VALUE_0,
-    [TEXT_NET_ADDRESS_LONG] = GSP_PANEL_BIND_NET_ADDRESS_LONG,
-    [TEXT_NET_CAPTION_1] = GSP_PANEL_BIND_NET_CAPTION_1,
-    [TEXT_NET_PASSWORD] = GSP_PANEL_BIND_NET_PASSWORD,
-    [TEXT_NET_PIN] = GSP_PANEL_BIND_NET_PIN,
-    [TEXT_STEP] = GSP_PANEL_BIND_STEP_TEXT,
-    [TEXT_QR_NOTE] = GSP_PANEL_BIND_QR_NOTE,
-};
-
-#define BAUD_KEYS 9
-static const struct {
-    uint32_t baud;
-    uint16_t bind;
-} BAUD_MARKS[BAUD_KEYS] = {
-    { 9600, GSP_PANEL_BIND_ON_BAUD_9600 },
-    { 19200, GSP_PANEL_BIND_ON_BAUD_19200 },
-    { 38400, GSP_PANEL_BIND_ON_BAUD_38400 },
-    { 57600, GSP_PANEL_BIND_ON_BAUD_57600 },
-    { 115200, GSP_PANEL_BIND_ON_BAUD_115200 },
-    { 230400, GSP_PANEL_BIND_ON_BAUD_230400 },
-    { 460800, GSP_PANEL_BIND_ON_BAUD_460800 },
-    { 921600, GSP_PANEL_BIND_ON_BAUD_921600 },
-    { 1500000, GSP_PANEL_BIND_ON_BAUD_1500000 },
-};
-
 typedef enum {
-    MARK_VIEW_OUTPUT,
-    MARK_VIEW_SERIAL,
-    MARK_VIEW_CONNECT,
-    MARK_VIEW_WIRING,
-    MARK_TABS,
     MARK_PAUSED,
-    MARK_RX_LIVE,
-    MARK_RX_ACTIVE,
-    MARK_NET_RETRY,
-    MARK_NET_USE_OWN,
-    MARK_NET_MESSAGE,
-    MARK_NET_DETAILS,
-    MARK_NET_STEP,
-    MARK_QR_BOX,
+    MARK_SETTINGS_SHEET,
     MARK_DATA_7,
     MARK_DATA_8,
     MARK_PARITY_NONE,
     MARK_PARITY_EVEN,
     MARK_PARITY_ODD,
-    MARK_STOP_1,
-    MARK_STOP_2,
+    MARK_STOP_BITS_1,
+    MARK_STOP_BITS_2,
     MARK_BAUD_FIRST,
-    MARK_COUNT = MARK_BAUD_FIRST + BAUD_KEYS
+    MARK_NET_DETAILS = MARK_BAUD_FIRST + BAUD_KEYS,
+    MARK_NET_MESSAGE,
+    MARK_NET_RETRY,
+    MARK_NET_USE_OWN,
+    MARK_NET_STEP,
+    MARK_QR_BOX,
+    MARK_RUN_STOP_FIRST,
+    MARK_COUNT = MARK_RUN_STOP_FIRST + RUN_SLOTS
 } mark_id_t;
 
-static const uint16_t MARK_BINDS[MARK_BAUD_FIRST] = {
-    [MARK_VIEW_OUTPUT] = GSP_PANEL_BIND_VIEW_OUTPUT,
-    [MARK_VIEW_SERIAL] = GSP_PANEL_BIND_VIEW_SERIAL,
-    [MARK_VIEW_CONNECT] = GSP_PANEL_BIND_VIEW_CONNECT,
-    [MARK_VIEW_WIRING] = GSP_PANEL_BIND_VIEW_WIRING,
-    [MARK_TABS] = GSP_PANEL_BIND_TABS,
-    [MARK_PAUSED] = GSP_PANEL_BIND_PAUSED,
-    [MARK_RX_LIVE] = GSP_PANEL_BIND_RX_LIVE,
-    [MARK_RX_ACTIVE] = GSP_PANEL_BIND_RX_ACTIVE,
-    [MARK_NET_RETRY] = GSP_PANEL_BIND_NET_RETRY,
-    [MARK_NET_USE_OWN] = GSP_PANEL_BIND_NET_USE_OWN,
-    [MARK_NET_MESSAGE] = GSP_PANEL_BIND_NET_MESSAGE,
-    [MARK_NET_DETAILS] = GSP_PANEL_BIND_NET_DETAILS,
-    [MARK_NET_STEP] = GSP_PANEL_BIND_NET_STEP,
-    [MARK_QR_BOX] = GSP_PANEL_BIND_QR_BOX,
-    [MARK_DATA_7] = GSP_PANEL_BIND_ON_DATA_BITS_7,
-    [MARK_DATA_8] = GSP_PANEL_BIND_ON_DATA_BITS_8,
-    [MARK_PARITY_NONE] = GSP_PANEL_BIND_ON_PARITY_NONE,
-    [MARK_PARITY_EVEN] = GSP_PANEL_BIND_ON_PARITY_EVEN,
-    [MARK_PARITY_ODD] = GSP_PANEL_BIND_ON_PARITY_ODD,
-    [MARK_STOP_1] = GSP_PANEL_BIND_ON_STOP_BITS_1,
-    [MARK_STOP_2] = GSP_PANEL_BIND_ON_STOP_BITS_2,
+#include "bundle_binds.inc" /* Per-scene text and mark binds; NO_BIND where a scene lacks one. */
+
+/* Baud values, in the order MARK_BAUD_FIRST counts them. */
+static const uint32_t BAUD_VALUES[BAUD_KEYS] = {
+    9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1500000,
+};
+
+#include "bundle_cells.inc" /* The authored wiring-table cells, in bundle order. */
+
+/* GPIOs an instrument tool can hold, the union of the arbiter's maps in app_pins.c. A pin
+ * outside this set is unused or codec-muxed and stays dim. Kept in step with app_pins.c by
+ * hand: it does not expose its maps. */
+static const int16_t INSTRUMENT_GPIOS[] = { 0, 1, 10, 11, 19, 38, 46, 47, 48, 53, 55 };
+
+/* ADC's optional pins: held while free, "owned by" another tool once taken (spec section 15). */
+static const int16_t ADC_OPTIONAL_GPIOS[] = { 48, 53 };
+
+/* The tools a stop button can name, in tool-enum order; UART always runs and is never
+ * stoppable, so it is left out. Run row N and stop button N both address this slot. */
+static const app_pin_tool_t STOPPABLE[RUN_SLOTS] = {
+    APP_PIN_TOOL_I2C, APP_PIN_TOOL_SPI, APP_PIN_TOOL_ADC, APP_PIN_TOOL_PWM,
 };
 
 typedef enum { SHOWN_UNKNOWN, SHOWN_NO, SHOWN_YES } shown_t;
@@ -168,6 +134,13 @@ typedef struct {
     char shown[TEXT_SIZE];
     bool known; /* shown is valid. */
 } text_slot_t;
+
+/* What one wiring cell should show: its fill color and its function label. */
+typedef struct {
+    uint32_t color;      /* RGB565; COLOR_UNKNOWN until the first send. */
+    char fn[TEXT_SIZE];  /* The label last sent, authored or an "owned by" notice. */
+    bool fn_known;
+} cell_slot_t;
 
 typedef struct {
     const char *text; /* A literal, or NULL. */
@@ -195,10 +168,11 @@ struct app_panel {
     app_panel_ports_t ports;
     void *timer;
 
-    view_t view;
+    int scene; /* app_panel_scene_t; the bundle's current scene. */
     text_slot_t texts[TEXT_COUNT];
     bool wanted[MARK_COUNT];
     shown_t shown[MARK_COUNT];
+    cell_slot_t cells[CELLS_COUNT];
     alert_t output_alert, serial_alert;
 
     app_text_handle_t text;
@@ -210,7 +184,6 @@ struct app_panel {
     uint8_t payload[APP_RECORD_MAX_PAYLOAD + 1]; /* One more to end an event's text. */
 
     app_panel_status_t status;
-    uint64_t seen_rx_bytes;
     uint8_t status_ticks;           /* Until the next refresh. */
     app_uart_settings_t requested;  /* Valid for the settings in pending. */
     uint8_t pending;                /* SETTING_* asked for here and not yet seen in force. */
@@ -251,21 +224,31 @@ static void want_text(struct app_panel *panel, text_id_t id, const char *text)
     memset(out + len, 0, TEXT_SIZE - len); /* Leaves nothing of a longer password. */
 }
 
-/* A failed update, such as a full command queue, is repeated on the next tick. */
+/* A failed update, such as a full command queue, is repeated on the next tick. Bind ids are
+ * scene-local, so the tables switch with the scene; a slot the scene lacks is left alone. */
 static void sync_ui(struct app_panel *panel)
 {
+    const bool uart = panel->scene == APP_PANEL_SCENE_UART;
+    const uint16_t *text_binds = uart ? UART_TEXT_BINDS : SYSTEM_TEXT_BINDS;
+    const uint16_t *mark_binds = uart ? UART_MARK_BINDS : SYSTEM_MARK_BINDS;
     for (size_t i = 0; i < TEXT_COUNT; i++) {
         text_slot_t *slot = &panel->texts[i];
+        const uint16_t bind = text_binds[i];
+        if (bind == NO_BIND) {
+            continue;
+        }
         if ((!slot->known || strcmp(slot->wanted, slot->shown) != 0) &&
-                esp_gsp_set_text(panel->ui, TEXT_BINDS[i], slot->wanted) == ESP_GSP_OK) {
+                esp_gsp_set_text(panel->ui, bind, slot->wanted) == ESP_GSP_OK) {
             memcpy(slot->shown, slot->wanted, sizeof(slot->shown));
             slot->known = true;
         }
     }
     for (size_t i = 0; i < MARK_COUNT; i++) {
+        const uint16_t bind = mark_binds[i];
+        if (bind == NO_BIND) {
+            continue;
+        }
         const shown_t wanted = panel->wanted[i] ? SHOWN_YES : SHOWN_NO;
-        const uint16_t bind = i < MARK_BAUD_FIRST ? MARK_BINDS[i]
-                              : BAUD_MARKS[i - MARK_BAUD_FIRST].bind;
         if (panel->shown[i] != wanted &&
                 esp_gsp_set_visible(panel->ui, bind, panel->wanted[i]) == ESP_GSP_OK) {
             panel->shown[i] = wanted;
@@ -454,18 +437,110 @@ static void want_uart(struct app_panel *panel)
     if (app_uart_settings_valid(uart)) {
         app_uart_settings_format(uart, title);
     }
-    want_text(panel, TEXT_OUTPUT_TITLE, title);
     want_text(panel, TEXT_SERIAL_TITLE, title);
     for (size_t i = 0; i < BAUD_KEYS; i++) {
-        panel->wanted[MARK_BAUD_FIRST + i] = uart->baud == BAUD_MARKS[i].baud;
+        panel->wanted[MARK_BAUD_FIRST + i] = uart->baud == BAUD_VALUES[i];
     }
     panel->wanted[MARK_DATA_7] = uart->data_bits == 7;
     panel->wanted[MARK_DATA_8] = uart->data_bits == 8;
     panel->wanted[MARK_PARITY_NONE] = uart->parity == 'N';
     panel->wanted[MARK_PARITY_EVEN] = uart->parity == 'E';
     panel->wanted[MARK_PARITY_ODD] = uart->parity == 'O';
-    panel->wanted[MARK_STOP_1] = uart->stop_bits == 1;
-    panel->wanted[MARK_STOP_2] = uart->stop_bits == 2;
+    panel->wanted[MARK_STOP_BITS_1] = uart->stop_bits == 1;
+    panel->wanted[MARK_STOP_BITS_2] = uart->stop_bits == 2;
+}
+
+/* ---- Wiring table helpers ---- */
+
+/* The tool name in upper case, for the run rows and the "owned by" notice. */
+static void tool_name_upper(app_pin_tool_t tool, char *out, size_t cap)
+{
+    const char *name = app_pins_tool_name(tool);
+    size_t i = 0;
+    for (; name[i] != '\0' && i + 1 < cap; i++) {
+        out[i] = name[i] >= 'a' && name[i] <= 'z' ? (char)(name[i] - ('a' - 'A')) : name[i];
+    }
+    out[i] = '\0';
+}
+
+static bool is_instrument_gpio(int16_t gpio)
+{
+    for (size_t k = 0; k < sizeof(INSTRUMENT_GPIOS) / sizeof(INSTRUMENT_GPIOS[0]); k++) {
+        if (INSTRUMENT_GPIOS[k] == gpio) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A running tool holds the pin? */
+static bool is_held_by_running(struct app_panel *panel, int16_t gpio)
+{
+    for (size_t t = 0; t < panel->status.ntools; t++) {
+        const app_pins_grant_t *grant = &panel->status.tools[t];
+        if (!grant->running) {
+            continue;
+        }
+        for (uint8_t p = 0; p < grant->npins; p++) {
+            if (grant->pins[p] == gpio) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* The pin is an optional pin of a running, degraded tool and a running tool holds it, so the
+ * degraded tool's UI marks it "owned by" that tool. Returns the holding tool. */
+static bool is_contested(struct app_panel *panel, int16_t gpio, app_pin_tool_t *holder)
+{
+    for (size_t t = 0; t < panel->status.ntools; t++) {
+        const app_pins_grant_t *grant = &panel->status.tools[t];
+        if (!grant->running || !grant->degraded || grant->tool != APP_PIN_TOOL_ADC) {
+            continue; /* Only ADC has optional pins for now (app_pins.c). */
+        }
+        bool optional = false;
+        for (size_t k = 0; k < sizeof(ADC_OPTIONAL_GPIOS) / sizeof(ADC_OPTIONAL_GPIOS[0]); k++) {
+            if (ADC_OPTIONAL_GPIOS[k] == gpio) {
+                optional = true;
+                break;
+            }
+        }
+        if (!optional) {
+            continue;
+        }
+        for (size_t u = 0; u < panel->status.ntools; u++) {
+            const app_pins_grant_t *other = &panel->status.tools[u];
+            if (!other->running) {
+                continue;
+            }
+            for (uint8_t p = 0; p < other->npins; p++) {
+                if (other->pins[p] == gpio) {
+                    *holder = other->tool;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+/* The static fallback for a tap when no running tool holds the pin (R13b). */
+static int gpio_fallback_tool(int16_t gpio)
+{
+    switch (gpio) {
+    case 10: case 11: return APP_PIN_TOOL_UART;
+    case 0:  case 1:  return APP_PIN_TOOL_I2C;
+    case 55: case 19: case 53: case 48: return APP_PIN_TOOL_SPI;
+    default: return -1;
+    }
+}
+
+/* The scene a tool owns. Only UART and SYSTEM exist; tool scenes arrive in Tasks 7-10, so
+ * every other tool has no scene and a tap on its pin does nothing. */
+static int tool_scene(app_pin_tool_t tool)
+{
+    return tool == APP_PIN_TOOL_UART ? APP_PANEL_SCENE_UART : -1;
 }
 
 /* ---- Connection ---- */
@@ -542,7 +617,7 @@ static void want_net_details(struct app_panel *panel)
     }
 }
 
-/* What lets someone in is held only while the connection view shows it. */
+/* What lets someone in is held only while the system scene shows it. */
 static void forget_net_details(struct app_panel *panel)
 {
     want_text(panel, TEXT_NET_VALUE_0, "");
@@ -569,7 +644,7 @@ static void want_net(struct app_panel *panel)
     if (!usable) {
         want_net_message(panel);
     }
-    if (usable && panel->view == VIEW_CONNECT) {
+    if (usable && panel->scene == APP_PANEL_SCENE_SYSTEM) {
         want_net_details(panel);
     } else {
         forget_net_details(panel);
@@ -619,7 +694,7 @@ static qr_state_t submit_image(struct app_panel *panel, int size)
         .complete_ctx = panel,
     };
     atomic_store(&panel->qr_state, QR_BUSY); /* Completion may come before the call returns. */
-    const esp_gsp_err_t err = esp_gsp_set_image_ex(panel->ui, GSP_PANEL_BIND_QR, image->data, len,
+    const esp_gsp_err_t err = esp_gsp_set_image_ex(panel->ui, GSP_SYSTEM_BIND_QR, image->data, len,
                                                    &options);
     if (err == ESP_GSP_OK) {
         return atomic_load(&panel->qr_state);
@@ -682,9 +757,6 @@ static void update_qr(struct app_panel *panel)
               ? "No code: type the details" : "Drawing the code");
 }
 
-/* ---- Event loop ---- */
-
-/* Which settings differ, as SETTING_* bits. */
 static uint8_t changed_settings(const app_uart_settings_t *a, const app_uart_settings_t *b)
 {
     return (uint8_t)((a->baud != b->baud ? SETTING_BAUD : 0) |
@@ -697,10 +769,125 @@ static void refresh_status(struct app_panel *panel)
 {
     memset(&panel->status, 0, sizeof(panel->status));
     panel->ports.status(panel->ports.ctx, &panel->status);
+    panel->status.scene = panel->scene;
     panel->status_ticks = STATUS_TICKS;
     panel->pending &= changed_settings(&panel->requested, &panel->status.uart);
     want_uart(panel);
     want_net(panel);
+}
+
+/* ---- Scene chrome and the system scene's extra content ---- */
+
+/* The status strip names the tool and shows its key rate. UART shows its baud; the system
+ * scene has no single tool, so its rate stays blank. The run marker and the lamps are
+ * authored static, so the panel does not touch them. */
+static void sync_chrome(struct app_panel *panel)
+{
+    if (panel->scene == APP_PANEL_SCENE_UART) {
+        want_text(panel, TEXT_STRIP_LABEL, "UART");
+        char rate[16];
+        snprintf(rate, sizeof(rate), "%" PRIu32, panel->status.uart.baud);
+        want_text(panel, TEXT_RATE, rate);
+    } else {
+        want_text(panel, TEXT_STRIP_LABEL, "System");
+        want_text(panel, TEXT_RATE, "");
+    }
+}
+
+/* Colors each wiring cell from the arbiter snapshot and marks the contested pins. GSP has no
+ * dashed border, so power pins take the dim color; the fn label carries the "owned by" notice. */
+static void sync_wiring(struct app_panel *panel)
+{
+    for (int i = 0; i < CELLS_COUNT; i++) {
+        uint32_t color;
+        const char *fn;
+        char owned[32];
+        if (CELLS[i].gpio < 0) {
+            color = COLOR_DIM; /* A power pin. */
+            fn = CELLS[i].fn;
+        } else {
+            app_pin_tool_t holder;
+            if (is_contested(panel, CELLS[i].gpio, &holder)) {
+                char upper[8];
+                tool_name_upper(holder, upper, sizeof(upper));
+                snprintf(owned, sizeof(owned), "owned by %s", upper);
+                color = COLOR_HELD;
+                fn = owned;
+            } else if (is_held_by_running(panel, CELLS[i].gpio)) {
+                color = COLOR_ACCENT;
+                fn = CELLS[i].fn;
+            } else if (!is_instrument_gpio(CELLS[i].gpio)) {
+                color = COLOR_DIM; /* Unused or codec-muxed. */
+                fn = CELLS[i].fn;
+            } else {
+                color = COLOR_IDLE; /* An instrument pin, its tool not running. */
+                fn = CELLS[i].fn;
+            }
+        }
+        cell_slot_t *slot = &panel->cells[i];
+        if (slot->color != color &&
+                esp_gsp_set_color(panel->ui, CELLS[i].cell, color) == ESP_GSP_OK) {
+            slot->color = color;
+        }
+        if ((!slot->fn_known || strcmp(slot->fn, fn) != 0) &&
+                esp_gsp_set_text(panel->ui, CELLS[i].fn_bind, fn) == ESP_GSP_OK) {
+            memcpy(slot->fn, fn, strlen(fn) + 1);
+            slot->fn_known = true;
+        }
+    }
+}
+
+/* The running-tool rows list the stoppable tools in tool-enum order; a row shows its tool's
+ * name while it runs, and its stop button appears with it. UART is never listed. */
+static void want_run_rows(struct app_panel *panel)
+{
+    for (int slot = 0; slot < RUN_SLOTS; slot++) {
+        const app_pin_tool_t tool = STOPPABLE[slot];
+        bool running = false;
+        for (size_t t = 0; t < panel->status.ntools; t++) {
+            if (panel->status.tools[t].tool == tool) {
+                running = panel->status.tools[t].running;
+                break;
+            }
+        }
+        char name[12];
+        if (running) {
+            tool_name_upper(tool, name, sizeof(name));
+        } else {
+            name[0] = '\0';
+        }
+        want_text(panel, TEXT_RUN_FIRST + slot, name);
+        panel->wanted[MARK_RUN_STOP_FIRST + slot] = running;
+    }
+}
+
+static void want_suite_info(struct app_panel *panel)
+{
+    const app_record_stats_t stats = app_record_stats(panel->ports.record);
+    const uint64_t used = stats.head - stats.tail;
+    const uint64_t free_bytes = stats.capacity > used ? stats.capacity - used : 0;
+    char info[48];
+    snprintf(info, sizeof(info), "record %" PRIu64 " kB free", free_bytes / 1024);
+    want_text(panel, TEXT_SUITE_INFO, info);
+}
+
+/* Bind ids are scene-local, so a scene change re-sends every element: the shown state above
+ * describes the scene just left, not the one arriving. */
+static void resync_all(struct app_panel *panel)
+{
+    for (size_t i = 0; i < TEXT_COUNT; i++) {
+        panel->texts[i].known = false;
+        /* The diff cache must not keep a secret of the scene being left: a bind the
+         * new scene lacks is never sent again, so its last text is cleared here. */
+        memset(panel->texts[i].shown, 0, sizeof(panel->texts[i].shown));
+    }
+    for (size_t i = 0; i < MARK_COUNT; i++) {
+        panel->shown[i] = SHOWN_UNKNOWN;
+    }
+    for (int i = 0; i < CELLS_COUNT; i++) {
+        panel->cells[i].color = COLOR_UNKNOWN;
+        panel->cells[i].fn_known = false;
+    }
 }
 
 /* Runs after every event and tick, so that an action shows at once. */
@@ -708,20 +895,20 @@ static void update_ui(struct app_panel *panel)
 {
     char note[TEXT_SIZE];
     format_note(panel, note, sizeof(note));
-    want_note(panel, TEXT_OUTPUT_NOTE, TEXT_OUTPUT_ALERT, &panel->output_alert, note);
+    want_note(panel, TEXT_NOTE, TEXT_ALERT, &panel->output_alert, note);
     want_note(panel, TEXT_SERIAL_NOTE, TEXT_SERIAL_ALERT, &panel->serial_alert,
               "Changes apply at once");
-    if (panel->view == VIEW_OUTPUT) {
+    if (panel->scene == APP_PANEL_SCENE_UART) {
         want_rows(panel);
     }
-    panel->wanted[MARK_VIEW_OUTPUT] = panel->view == VIEW_OUTPUT;
-    panel->wanted[MARK_VIEW_SERIAL] = panel->view == VIEW_SERIAL;
-    panel->wanted[MARK_VIEW_CONNECT] = panel->view == VIEW_CONNECT;
-    panel->wanted[MARK_VIEW_WIRING] = panel->view == VIEW_WIRING;
-    panel->wanted[MARK_TABS] = panel->view != VIEW_OUTPUT;
     panel->wanted[MARK_PAUSED] = panel->paused;
-    panel->wanted[MARK_RX_LIVE] = !panel->paused;
+    sync_chrome(panel);
     update_qr(panel);
+    if (panel->scene == APP_PANEL_SCENE_SYSTEM) {
+        sync_wiring(panel);
+        want_run_rows(panel);
+        want_suite_info(panel);
+    }
     sync_ui(panel);
 }
 
@@ -733,7 +920,7 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
     if (!panel->paused) {
         read_record(panel);
     }
-    if (panel->view == VIEW_OUTPUT) {
+    if (panel->scene == APP_PANEL_SCENE_UART) {
         age_alert(&panel->output_alert); /* Elsewhere it waits to be seen. */
     }
     age_alert(&panel->serial_alert);
@@ -748,8 +935,6 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
     }
     if (panel->status_ticks == 0) {
         refresh_status(panel);
-        panel->wanted[MARK_RX_ACTIVE] = panel->status.rx_bytes != panel->seen_rx_bytes;
-        panel->seen_rx_bytes = panel->status.rx_bytes;
     }
     update_ui(panel);
 }
@@ -757,7 +942,7 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
 /* Changes one setting. The others are those in force now, which the web page may just
  * have changed, except for earlier presses that are still being applied: without them a
  * quick second press would undo the first. */
-static void change_setting(struct app_panel *panel, gsp_panel_action_t action, uint32_t value)
+static void change_setting(struct app_panel *panel, gsp_uart_action_t action, uint32_t value)
 {
     refresh_status(panel);
     app_uart_settings_t *settings = &panel->requested;
@@ -775,13 +960,13 @@ static void change_setting(struct app_panel *panel, gsp_panel_action_t action, u
         settings->stop_bits = current->stop_bits;
     }
     switch (action) {
-    case GSP_PANEL_ACTION_BAUD:
+    case GSP_UART_ACTION_BAUD:
         settings->baud = value;
         break;
-    case GSP_PANEL_ACTION_DATA_BITS:
+    case GSP_UART_ACTION_DATA_BITS:
         settings->data_bits = (uint8_t)value;
         break;
-    case GSP_PANEL_ACTION_PARITY:
+    case GSP_UART_ACTION_PARITY:
         settings->parity = (char)value;
         break;
     default:
@@ -798,15 +983,6 @@ static void change_setting(struct app_panel *panel, gsp_panel_action_t action, u
     refresh_status(panel);
 }
 
-static void show_view(struct app_panel *panel, view_t view)
-{
-    panel->view = view;
-    if (view != VIEW_OUTPUT) {
-        drop_key_alerts(&panel->output_alert);
-    }
-    refresh_status(panel); /* The connection details are fetched and forgotten here. */
-}
-
 /* The two buttons share a place. The second tap on one must not press the other, which
  * undoes the first, so neither works just after the network has changed. */
 static void press_net_button(struct app_panel *panel, void (*request)(void *ctx))
@@ -817,55 +993,140 @@ static void press_net_button(struct app_panel *panel, void (*request)(void *ctx)
     refresh_status(panel);
 }
 
+/* A tap on a lit instrument pin goes to the owning tool's scene (R13b): the tool holding the
+ * pin now, else the static map. Only UART has a scene, so other taps do nothing. */
+static void handle_pin_tap(struct app_panel *panel, uint32_t pin_arg)
+{
+    int16_t gpio = -1;
+    for (int i = 0; i < CELLS_COUNT; i++) {
+        if (CELLS[i].pin_arg == pin_arg) {
+            gpio = CELLS[i].gpio;
+            break;
+        }
+    }
+    if (gpio < 0) {
+        return; /* A power pin: no tool owns it. */
+    }
+    int tool = -1;
+    for (size_t t = 0; t < panel->status.ntools && tool < 0; t++) {
+        const app_pins_grant_t *grant = &panel->status.tools[t];
+        if (!grant->running) {
+            continue;
+        }
+        for (uint8_t p = 0; p < grant->npins; p++) {
+            if (grant->pins[p] == (uint8_t)gpio) {
+                tool = grant->tool;
+                break;
+            }
+        }
+    }
+    if (tool < 0) {
+        tool = gpio_fallback_tool(gpio);
+    }
+    if (tool < 0) {
+        return;
+    }
+    const int scene = tool_scene((app_pin_tool_t)tool);
+    if (scene < 0) {
+        return; /* That tool's scene does not exist yet. */
+    }
+    panel->ports.scene_goto(panel->ports.ctx, scene);
+}
+
+/* Stop button slot N stops the stoppable tool at slot N; the owner refuses a tool that is
+ * not running, and UART is never a slot. */
+static void handle_stop(struct app_panel *panel, uint32_t slot)
+{
+    if (slot >= RUN_SLOTS) {
+        return;
+    }
+    panel->ports.stop_tool(panel->ports.ctx, STOPPABLE[slot]);
+}
+
+static void handle_uart_action(struct app_panel *panel, const gsp_uart_call_event_t *call)
+{
+    switch (call->action) {
+    case GSP_UART_ACTION_PAUSE:
+        panel->paused = !panel->paused;
+        break;
+    case GSP_UART_ACTION_ENTER:
+        send_key(panel, KEY_ENTER);
+        break;
+    case GSP_UART_ACTION_CTRL_C:
+        send_key(panel, KEY_CTRL_C);
+        break;
+    case GSP_UART_ACTION_BRK:
+        panel->ports.send_break(panel->ports.ctx);
+        break;
+    case GSP_UART_ACTION_GEAR:
+        panel->wanted[MARK_SETTINGS_SHEET] = true;
+        break;
+    case GSP_UART_ACTION_SETTINGS_CLOSE:
+        panel->wanted[MARK_SETTINGS_SHEET] = false;
+        break;
+    case GSP_UART_ACTION_BAUD:
+    case GSP_UART_ACTION_DATA_BITS:
+    case GSP_UART_ACTION_PARITY:
+    case GSP_UART_ACTION_STOP_BITS:
+        change_setting(panel, call->action, call->arg);
+        break;
+    }
+}
+
+static void handle_system_action(struct app_panel *panel, const gsp_system_call_event_t *call)
+{
+    switch (call->action) {
+    case GSP_SYSTEM_ACTION_GEAR:
+        break; /* The system scene has no settings sheet. */
+    case GSP_SYSTEM_ACTION_PIN:
+        handle_pin_tap(panel, call->arg);
+        break;
+    case GSP_SYSTEM_ACTION_STOP:
+        handle_stop(panel, call->arg);
+        break;
+    case GSP_SYSTEM_ACTION_STEP:
+        panel->page_step = !panel->page_step;
+        refresh_status(panel);
+        break;
+    case GSP_SYSTEM_ACTION_RETRY:
+        press_net_button(panel, panel->ports.retry_wifi);
+        break;
+    case GSP_SYSTEM_ACTION_USE_OWN:
+        press_net_button(panel, panel->ports.use_own_network);
+        break;
+    }
+}
+
 static void handle_event(esp_gsp_handle_t ui, const esp_gsp_event_t *event, void *ctx)
 {
     (void)ui;
     struct app_panel *panel = ctx;
-    gsp_panel_call_event_t call;
-    if (!gsp_panel_event_decode_call(event, &call)) {
+    if (event->type == ESP_GSP_EVENT_SCENE_CHANGED) {
+        panel->scene = event->scene_id;
+        panel->status.scene = event->scene_id;
+        if (panel->scene != APP_PANEL_SCENE_UART) {
+            drop_key_alerts(&panel->output_alert); /* Not news while off the terminal. */
+        }
+        panel->ports.scene_changed(panel->ports.ctx, event->scene_id);
+        refresh_status(panel); /* The connection details are fetched and forgotten here. */
+        resync_all(panel);
+        update_ui(panel);
         return;
     }
-    switch (call.action) {
-    case GSP_PANEL_ACTION_PAUSE:
-        panel->paused = !panel->paused;
-        break;
-    case GSP_PANEL_ACTION_ENTER:
-        send_key(panel, KEY_ENTER);
-        break;
-    case GSP_PANEL_ACTION_CTRL_C:
-        send_key(panel, KEY_CTRL_C);
-        break;
-    case GSP_PANEL_ACTION_SHOW_OUTPUT:
-        show_view(panel, VIEW_OUTPUT);
-        break;
-    case GSP_PANEL_ACTION_SETTINGS:
-    case GSP_PANEL_ACTION_SHOW_SERIAL:
-        show_view(panel, VIEW_SERIAL);
-        break;
-    case GSP_PANEL_ACTION_SHOW_CONNECT:
-        show_view(panel, VIEW_CONNECT);
-        break;
-    case GSP_PANEL_ACTION_SHOW_WIRING:
-        show_view(panel, VIEW_WIRING);
-        break;
-    case GSP_PANEL_ACTION_BAUD:
-    case GSP_PANEL_ACTION_DATA_BITS:
-    case GSP_PANEL_ACTION_PARITY:
-    case GSP_PANEL_ACTION_STOP_BITS:
-        change_setting(panel, call.action, call.arg);
-        break;
-    case GSP_PANEL_ACTION_STEP:
-        panel->page_step = !panel->page_step;
-        refresh_status(panel);
-        break;
-    case GSP_PANEL_ACTION_RETRY:
-        press_net_button(panel, panel->ports.retry_wifi);
-        break;
-    case GSP_PANEL_ACTION_USE_OWN:
-        press_net_button(panel, panel->ports.use_own_network);
-        break;
+    if (event->type != ESP_GSP_EVENT_CALL) {
+        return;
     }
-    update_ui(panel);
+    gsp_uart_call_event_t uart_call;
+    if (gsp_uart_event_decode_call(event, &uart_call)) {
+        handle_uart_action(panel, &uart_call);
+        update_ui(panel);
+        return;
+    }
+    gsp_system_call_event_t system_call;
+    if (gsp_system_event_decode_call(event, &system_call)) {
+        handle_system_action(panel, &system_call);
+        update_ui(panel);
+    }
 }
 
 static void free_panel(struct app_panel *panel)
@@ -883,7 +1144,8 @@ esp_gsp_err_t app_panel_create(esp_gsp_handle_t ui, const app_panel_ports_t *por
     }
     *out = NULL;
     if (!ui || !ports || !ports->record || !ports->status || !ports->send || !ports->apply ||
-            !ports->retry_wifi || !ports->use_own_network || !ports->qr) {
+            !ports->send_break || !ports->retry_wifi || !ports->use_own_network || !ports->qr ||
+            !ports->scene_goto || !ports->scene_changed || !ports->stop_tool) {
         return ESP_GSP_ERR_INVALID_ARG;
     }
     struct app_panel *panel = calloc(1, sizeof(*panel));
@@ -892,6 +1154,10 @@ esp_gsp_err_t app_panel_create(esp_gsp_handle_t ui, const app_panel_ports_t *por
     }
     panel->ui = ui;
     panel->ports = *ports;
+    panel->scene = APP_PANEL_SCENE_UART;
+    for (int i = 0; i < CELLS_COUNT; i++) {
+        panel->cells[i].color = COLOR_UNKNOWN;
+    }
     atomic_init(&panel->qr_state, QR_IDLE);
     if (app_text_create(COLS, ROWS, &panel->text) != ESP_OK) {
         free_panel(panel);

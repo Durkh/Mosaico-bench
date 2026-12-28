@@ -144,7 +144,8 @@ static void start_screen(void)
         (void)succeeded(iris_screen_mirror_attach(application.ui), "screen mirror");
     }
     app_panel_ports_t ports;
-    if (!succeeded(panel_ports_create(application.record, application.auth, &ports),
+    if (!succeeded(panel_ports_create(application.ui, application.record, application.auth,
+                                      &ports),
                    "screen connections")) {
         return;
     }

@@ -108,21 +108,25 @@ endif()
 set(PANEL_UI "${COMPONENTS_DIR}/app_panel/ui")
 set(PANEL_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/panel_ui")
 file(GLOB PANEL_ASSETS CONFIGURE_DEPENDS "${PANEL_UI}/*.png" "${PANEL_UI}/fonts/*.ttf")
+# Scene ids are assigned by position, so uart.json must stay first (scene 0) and
+# system.json second (scene 1), matching app_panel.h's app_panel_scene_t.
 add_custom_command(OUTPUT "${PANEL_GENERATED}/bundle_gsp.h"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${PANEL_GENERATED}"
-    COMMAND "${gspc}" pack "${PANEL_UI}/main.json" --deployable
+    COMMAND "${gspc}" pack "${PANEL_UI}/uart.json" "${PANEL_UI}/system.json" --deployable
         --gen-dir "${PANEL_GENERATED}" --api-header "${PANEL_GENERATED}/bundle_gsp.h"
         -o "${PANEL_GENERATED}/app.gspb"
-    DEPENDS "${PANEL_UI}/main.json" ${PANEL_ASSETS} "${gspc}"
+    DEPENDS "${PANEL_UI}/uart.json" "${PANEL_UI}/system.json" ${PANEL_ASSETS} "${gspc}"
     VERBATIM)
 
 add_component_test(panel_qr app_panel app_panel_qr.c)
 add_component_test(panel app_panel app_panel.c app_panel_qr.c ../app_net/app_net_qr.c
-    ../app_record/app_record.c ../app_text/app_text.c ../app_uart/app_uart_settings.c)
+    ../app_record/app_record.c ../app_text/app_text.c ../app_uart/app_uart_settings.c
+    ../app_pins/app_pins.c)
 target_sources(test_panel PRIVATE "${PANEL_GENERATED}/bundle_gsp.h")
 target_include_directories(test_panel PRIVATE
     "${COMPONENTS_DIR}/app_net/include"
     "${COMPONENTS_DIR}/app_record/include"
     "${COMPONENTS_DIR}/app_text/include"
-    "${COMPONENTS_DIR}/app_uart/include")
+    "${COMPONENTS_DIR}/app_uart/include"
+    "${COMPONENTS_DIR}/app_pins/include")
 target_include_directories(test_panel SYSTEM PRIVATE "${PANEL_GENERATED}" "${GSP_DIR}/include")

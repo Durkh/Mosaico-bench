@@ -7,6 +7,8 @@
  * and is never started or stopped here. handleServerMessage updates one state
  * object in place as the server's messages arrive. */
 
+import { decodeCaptureHeader } from "./protocol.js";
+
 /* The rail order, UART first. */
 export const TOOL_IDS = ["uart", "i2c", "spi", "adc", "pwm"];
 
@@ -346,4 +348,162 @@ export function formatSpiDump(hex, addr = 0) {
 export function spiClockText(hz) {
   if (typeof hz !== "number" || !Number.isFinite(hz) || hz <= 0) return "";
   return hz >= 1_000_000 ? `${hz / 1_000_000} MHz` : `${hz / 1000} kHz`;
+}
+
+/* --- ADC shaping ---------------------------------------------------------- */
+/* The wire contract these mirror lives in components/app_adc/app_adc_web.c.
+ * Everything here is pure state in, plain object out, so node can test it;
+ * app.js turns it into DOM and sends the commands back. */
+
+/* The four logical channels and the pins behind them; 48 and 53 are the
+ * optional ones, and GPIO53 is ADC2, which Wi-Fi traffic disturbs. */
+export const ADC_CHANNELS = 4;
+export const ADC_PINS = [46, 47, 48, 53];
+
+/* The live-rate range the service validates (APP_ADC_RATE_MIN/MAX_HZ) and the
+ * rates the selector offers; the device's default is the second. */
+export const ADC_RATE_MIN = 1;
+export const ADC_RATE_MAX = 200;
+export const ADC_RATES = [1, 10, 50, 200];
+
+/* The on-conversion averaging depths the service accepts. */
+export const ADC_AVERAGING = [1, 4, 16, 64];
+
+/* The 12-bit raw full scale. The service would take a trigger level up to
+ * 65535, but a sample never exceeds 4095, so the page offers no more. */
+export const ADC_LEVEL_MAX = 4095;
+
+/* The calibration reality of this target: no efuse calibration, so millivolts
+ * are the raw count weighted by the 3300 mV / 4393-count full scale, the same
+ * integer math the driver uses (app_adc.c raw_to_mv). */
+export const ADC_FULL_SCALE_MV = 3300;
+export const ADC_FULL_SCALE_RAW = 4393;
+
+/* One raw sample as whole millivolts, clamped like the driver clamps. */
+export function adcRawToMv(raw) {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return 0;
+  const mv = Math.trunc(raw * ADC_FULL_SCALE_MV / ADC_FULL_SCALE_RAW);
+  return mv > 65535 ? 65535 : (mv < 0 ? 0 : mv);
+}
+
+/* One ADC argument as a whole decimal number: the page's inputs are decimal,
+ * unlike the keypad's hex scalars parseScalar reads. */
+function parseDecimal(value) {
+  if (typeof value === "number") return Number.isSafeInteger(value) ? value : null;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+/* Shape one ADC command's args and return the message, or null when the
+ * arguments are missing or malformed. cmd is one of the server's verbs. */
+export function adcCommand(cmd, args) {
+  if (!WIRE_TOOLS.includes("adc")) throw new Error('the device has no tool channel for "adc"');
+  switch (cmd) {
+    case "state":
+    case "capture_state":
+    case "capture_stop":
+    case "capture_read":
+      return toolCommand("adc", cmd);
+    case "set_rate": {
+      const hz = parseDecimal(args?.hz);
+      if (hz === null || hz < ADC_RATE_MIN || hz > ADC_RATE_MAX) return null;
+      return toolCommand("adc", "set_rate", { hz });
+    }
+    case "set_averaging": {
+      const n = parseDecimal(args?.n);
+      if (!ADC_AVERAGING.includes(n)) return null;
+      return toolCommand("adc", "set_averaging", { n });
+    }
+    case "enable":
+    case "hold": {
+      const ch = parseDecimal(args?.ch);
+      if (ch === null || ch >= ADC_CHANNELS) return null;
+      if (args?.on !== true && args?.on !== false) return null;
+      return toolCommand("adc", cmd, { ch, on: args.on });
+    }
+    case "autolog": {
+      const ms = parseDecimal(args?.ms);
+      if (ms === null) return null;
+      return toolCommand("adc", "autolog", { ms });
+    }
+    case "capture_arm": {
+      const channel = parseDecimal(args?.channel);
+      const level = parseDecimal(args?.level);
+      const edge = parseDecimal(args?.edge);
+      const pre = parseDecimal(args?.pre);
+      const post = parseDecimal(args?.post);
+      if (channel === null || channel >= ADC_CHANNELS) return null;
+      if (level === null || level < 0 || level > ADC_LEVEL_MAX) return null;
+      if (edge !== 0 && edge !== 1) return null;
+      if (pre === null || post === null) return null;
+      return toolCommand("adc", "capture_arm", { channel, level, edge, pre, post });
+    }
+    default:
+      return null;
+  }
+}
+
+/* Reassembles one streamed capture: the seq-0 chunk carries the 8-byte header,
+ * the rest carry the channel-major u16 planes in arrival order. finish() turns
+ * the planes into millivolts once the done notice names the frame count; it
+ * returns null when the header never arrived or the planes do not fill the
+ * window exactly, so a torn stream never plots a wrong picture. */
+export function createCaptureStream() {
+  let header = null;
+  let bytes = 0; /* Plane bytes gathered after the header. */
+  let parts = [];
+  return {
+    /* The header of the capture being streamed, or null before seq 0. */
+    get header() {
+      return header;
+    },
+    /* One chunk as connection.js decoded it; false when it cannot join. A new
+     * seq 0 restarts the window, as a re-arm does on the device. */
+    push(chunk) {
+      if (chunk === null || typeof chunk !== "object") return false;
+      if (!Number.isSafeInteger(chunk.seq) || chunk.seq < 0) return false;
+      if (chunk.seq === 0) {
+        header = decodeCaptureHeader(chunk.payload);
+        bytes = 0;
+        parts = [];
+        return header !== null;
+      }
+      if (header === null) return false;
+      parts.push(chunk.payload);
+      bytes += chunk.payload.length;
+      return true;
+    },
+    /* The capture as {rate, channels, edge, level, frames, planes}, planes[i]
+     * the millivolts of the i-th plane over the captured window. */
+    finish(captured) {
+      if (header === null || !Number.isSafeInteger(captured) || captured < 0) return null;
+      if (header.channels === 0 || bytes !== captured * header.channels * 2) return null;
+      const all = new Uint8Array(bytes);
+      let at = 0;
+      for (const part of parts) {
+        all.set(part, at);
+        at += part.length;
+      }
+      const planes = [];
+      for (let ch = 0; ch < header.channels; ch++) {
+        const samples = [];
+        for (let i = 0; i < captured; i++) {
+          const offset = (ch * captured + i) * 2;
+          samples.push(adcRawToMv(all[offset] | (all[offset + 1] << 8)));
+        }
+        planes.push(samples);
+      }
+      return {
+        rate: header.rate,
+        channels: header.channels,
+        edge: header.edge,
+        level: header.level,
+        frames: captured,
+        planes,
+      };
+    },
+  };
 }

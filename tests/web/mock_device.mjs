@@ -65,6 +65,21 @@ const SPI_DEFAULT_CLOCK = 10_000_000;
 const SPI_WARN_HZ = 10_000_000;
 const SPI_JEDEC_ID = "ef4018";
 
+/* The scripted ADC: four channels on GPIO 46/47/48/53, the live values on a
+ * fixed script, and a capture that streams the same waveforms around the
+ * trigger. The numbers follow the driver (app_adc.c) and its web contract
+ * (app_adc_web.c). */
+const ADC_CHANNELS = 4;
+const ADC_PINS = [46, 47, 48, 53];
+const ADC_RATE_MIN = 1;
+const ADC_RATE_MAX = 200;
+const ADC_RATE_DEFAULT = 10;
+const ADC_AVERAGINGS = [1, 4, 16, 64];
+const ADC_CAPTURE_RATE = 10_000; /* The driver's CAPTURE_RATE_DEFAULT_HZ. */
+const ADC_CAPTURE_BYTES = 256 * 1024; /* APP_ADC_CAPTURE_MAX_BYTES. */
+const ADC_WINDOW_MAX = 0x7FFFFFFF; /* The args parser's pre/post cap. */
+const ADC_LIVE_WINDOW = 16; /* The min/max/mean window the live rows show. */
+
 const PROMPT = "# ";
 const BOOT_LOG = [
   [0.000, "U-Boot 2024.01 (May 14 2024 - 09:12:31 +0000)"],
@@ -118,6 +133,34 @@ function hexBytes(value) {
   return [...body.matchAll(/../g)].map(([pair]) => parseInt(pair, 16));
 }
 
+/* The scripted ADC starts over: the default rate and averaging, the first two
+ * channels recording, and no capture in flight. */
+function newAdcState() {
+  return {
+    rate: ADC_RATE_DEFAULT,
+    averaging: 1,
+    autolog: 0,
+    ch: [
+      { on: true, hold: false },
+      { on: true, hold: false },
+      { on: false, hold: false },
+      { on: false, hold: false },
+    ],
+    tick: 0,
+    win: [[], [], [], []],     /* The min/max/mean window of live millivolts. */
+    live: [null, null, null, null], /* The last computed stats, for hold. */
+    holdMv: [null, null, null, null],
+    capture: null,             /* The window in flight, or null when idle. */
+  };
+}
+
+/* One raw sample as whole millivolts: the driver's uncalibrated estimate,
+ * raw x 3300/4393 truncated (app_adc.c raw_to_mv), clamped like it clamps. */
+function adcMv(raw) {
+  const mv = Math.trunc((raw * 3300) / 4393);
+  return mv > 65535 ? 65535 : (mv < 0 ? 0 : mv);
+}
+
 export class MockDevice {
   received = [];          /* Every chunk accepted for the UART. */
   replies = [];           /* Scripted outcomes for the next chunks: "busy", "uart" or "none". */
@@ -141,6 +184,7 @@ export class MockDevice {
   #i2c = { rate: 100_000 };  /* The scripted bus: the rate in force. */
   #i2cFile = new Map();   /* "addr:reg" -> the bytes the comm panel wrote there. */
   #spi = { clock: SPI_DEFAULT_CLOCK, mem: Buffer.alloc(SPI_MEM_SIZE, 0xff), have_jedec: false };
+  #adc = newAdcState();
 
   constructor() {
     this.#server = http.createServer((request, response) => {
@@ -272,6 +316,8 @@ export class MockDevice {
     this.#i2cFile = new Map();
     /* The scripted flash starts over too: the default clock and a blank chip. */
     this.#spi = { clock: SPI_DEFAULT_CLOCK, mem: Buffer.alloc(SPI_MEM_SIZE, 0xff), have_jedec: false };
+    /* The scripted ADC starts over too: the default settings and no capture. */
+    this.#adc = newAdcState();
     this.stats = { rx: 0, tx: 0, overruns: 0, line_errors: 0, dropped: 0 };
     this.#startedAt = performance.now();
     if (!bootLog) return;
@@ -386,9 +432,13 @@ export class MockDevice {
     let type;
     let name;
     if (format === "csv") {
-      /* A stand-in for the last ADC capture: the device renders the capture
-       * record (app_record_render_csv); the shell only needs the path. */
-      data = Buffer.from("# rate 1000\n# trigger level 2048 rising\n0,1024,2048\n1,1080,2110\n");
+      /* The device renders the capture record (app_record_render_csv): the last
+       * finished window when there is one, and the stand-in otherwise; the shell
+       * only needs the path. */
+      const cap = this.#adc.capture;
+      const finished = cap !== null && cap.state === 3 && cap.payload !== null;
+      data = Buffer.from(finished ? this.#adcCsv(cap)
+        : "# rate 1000\n# trigger level 2048 rising\n0,1024,2048\n1,1080,2110\n");
       type = "text/csv; charset=utf-8";
       name = "mosaico-record.csv";
     } else {
@@ -520,6 +570,11 @@ export class MockDevice {
     /* The SPI channel carries the scripted flash's ops beyond start/stop. */
     if (tool === "spi" && cmd !== "start" && cmd !== "stop") {
       this.#spiOp(viewer, message);
+      return;
+    }
+    /* The ADC channel carries the scripted voltmeter's ops beyond start/stop. */
+    if (tool === "adc" && cmd !== "start" && cmd !== "stop") {
+      this.#adcOp(viewer, message);
       return;
     }
     if (cmd !== "start" && cmd !== "stop") {
@@ -731,6 +786,308 @@ export class MockDevice {
     return state;
   }
 
+  /* The scripted voltmeter: the live values follow a fixed script (a sine on
+   * CH0, a square on CH1, a ramp on CH2, a triangle on CH3), advancing one step
+   * per state answer, and a capture streams the same waveforms around the
+   * trigger. With the tool down the driver answers ESP_ERR_INVALID_STATE, whose
+   * hex code the page shows. */
+  #adcOp(viewer, message) {
+    const { cmd, args = {} } = message;
+    const result = (ok, data) => viewer.replies.push({ t: "tool_result", tool: "adc", cmd, ok, data });
+    const fail = (error, code) => viewer.replies.push({ t: "tool_result", tool: "adc", cmd, ok: false, error, code });
+    const bad = () => fail("bad_request");
+    const adc = this.#adc;
+    switch (cmd) {
+      case "state":
+        result(true, this.#adcLive());
+        return;
+      case "capture_state": {
+        /* The scripted window completes the moment anything asks for it. */
+        if (adc.capture?.state === 1) adc.capture = this.#adcGenerate(adc.capture);
+        result(true, this.#adcCaptureState());
+        return;
+      }
+      case "capture_read": {
+        const cap = adc.capture;
+        if (cap === null || cap.state === 0) {
+          result(true, { state: 0 }); /* Never armed: the stream ends at once. */
+          return;
+        }
+        const atCall = cap.state;
+        if (cap.state === 1) adc.capture = this.#adcGenerate(cap);
+        result(true, { state: atCall });
+        this.#adcStream(viewer, adc.capture);
+        return;
+      }
+      case "capture_stop": {
+        const cap = adc.capture;
+        if (cap === null || (cap.state !== 1 && cap.state !== 2)) {
+          fail("tool", "103"); /* ESP_ERR_INVALID_STATE: nothing is armed. */
+          return;
+        }
+        /* An early finish before the trigger: the window ends empty, as the
+         * driver's finish() leaves an untriggered capture. */
+        adc.capture = {
+          state: 3, rate: ADC_CAPTURE_RATE, channels: cap.map.length, map: cap.map,
+          trig: cap.trig, winStart: 0, trigger: 0, fed: 0, captured: 0, dropped: 0,
+          partial: false, payload: null,
+        };
+        result(true, { state: 3, captured: 0, partial: false });
+        return;
+      }
+      case "set_rate": {
+        const hz = scalar(args.hz);
+        if (hz === null || hz < ADC_RATE_MIN || hz > ADC_RATE_MAX) return bad();
+        adc.rate = hz;
+        result(true, { rate_hz: hz });
+        return;
+      }
+      case "set_averaging": {
+        const n = scalar(args.n);
+        if (!ADC_AVERAGINGS.includes(n)) return bad();
+        adc.averaging = n;
+        result(true, { averaging: n });
+        return;
+      }
+      case "enable":
+      case "hold": {
+        const ch = scalar(args.ch);
+        if (ch === null || ch < 0 || ch >= ADC_CHANNELS) return bad();
+        if (args.on !== true && args.on !== false) return bad();
+        adc.ch[ch][cmd === "enable" ? "on" : "hold"] = args.on;
+        if (cmd === "hold") {
+          /* Hold freezes the rows at the last live stats, as the service does. */
+          adc.holdMv[ch] = args.on
+            ? { ...(adc.live[ch] ?? { mv: 0, min: 0, max: 0, mean: 0 }) }
+            : null;
+        }
+        result(true, null);
+        return;
+      }
+      case "autolog": {
+        const ms = scalar(args.ms);
+        if (ms === null || ms < 0 || ms > ADC_WINDOW_MAX) return bad();
+        adc.autolog = ms;
+        result(true, null);
+        return;
+      }
+      case "capture_arm": {
+        if (!this.#pins.get("adc").running) {
+          fail("tool", "103"); /* ESP_ERR_INVALID_STATE: the tool is down. */
+          return;
+        }
+        const channel = scalar(args.channel);
+        const level = scalar(args.level);
+        const edge = scalar(args.edge);
+        const pre = scalar(args.pre);
+        const post = scalar(args.post);
+        if (channel === null || channel < 0 || channel > 255 ||
+            level === null || level < 0 || level > 65535 ||
+            (edge !== 0 && edge !== 1) ||
+            pre === null || pre < 0 || pre > ADC_WINDOW_MAX ||
+            post === null || post < 0 || post > ADC_WINDOW_MAX) {
+          return bad();
+        }
+        const map = this.#adcMap();
+        if (map.length === 0) {
+          fail("tool", "103"); /* No active channel to capture. */
+          return;
+        }
+        if (channel >= map.length) {
+          fail("tool", "102"); /* ESP_ERR_INVALID_ARG: the plane does not exist. */
+          return;
+        }
+        adc.capture = { state: 1, trig: { channel, level, edge, pre, post }, map };
+        result(true, { state: 1, rate_hz: ADC_CAPTURE_RATE, channels: map.length, map });
+        return;
+      }
+      default:
+        return bad();
+    }
+  }
+
+  /* The recording channels as the device orders them: enabled and granted,
+   * ascending; the capture's planes follow this map. */
+  #adcMap() {
+    const pins = this.#pins.get("adc").pins;
+    const map = [];
+    for (let ch = 0; ch < ADC_CHANNELS; ch++) {
+      if (this.#adc.ch[ch].on && pins.includes(ADC_PINS[ch])) map.push(ch);
+    }
+    return map;
+  }
+
+  /* The scripted waveform of one channel, in raw 12-bit counts: a sine on CH0,
+   * a square on CH1, a ramp on CH2 and a triangle on CH3. */
+  #adcRaw(ch, frame) {
+    switch (ch) {
+      case 0: return 2048 + Math.round(1500 * Math.sin((2 * Math.PI * frame) / 32));
+      case 1: return Math.floor(frame / 4) % 2 === 0 ? 3000 : 500;
+      case 2: return 300 + ((frame * 17) % 2600);
+      default: return 1650 + Math.round(450 * Math.sin((2 * Math.PI * frame) / 48));
+    }
+  }
+
+  /* The live answer: one scripted step per call, the stats over the last few
+   * steps, and the hold freeze when a channel holds. */
+  #adcLive() {
+    const adc = this.#adc;
+    const grant = this.#pins.get("adc");
+    const rows = [];
+    for (let ch = 0; ch < ADC_CHANNELS; ch++) {
+      const active = grant.pins.includes(ADC_PINS[ch]);
+      let stats;
+      if (adc.ch[ch].hold && adc.holdMv[ch] !== null) {
+        stats = adc.holdMv[ch];
+      } else if (active) {
+        const mv = adcMv(this.#adcRaw(ch, adc.tick));
+        const win = adc.win[ch];
+        win.push(mv);
+        if (win.length > ADC_LIVE_WINDOW) win.shift();
+        stats = {
+          mv,
+          min: Math.min(...win),
+          max: Math.max(...win),
+          mean: Math.round(win.reduce((sum, value) => sum + value, 0) / win.length),
+        };
+        adc.live[ch] = stats;
+      } else {
+        stats = { mv: 0, min: 0, max: 0, mean: 0 };
+      }
+      rows.push({ ...stats, on: adc.ch[ch].on, hold: adc.ch[ch].hold, active });
+    }
+    adc.tick++;
+    return {
+      running: grant.running,
+      rate_hz: adc.rate,
+      averaging: adc.averaging,
+      calibrated: false, /* This target has no calibration scheme; see app_adc.c. */
+      autolog_ms: adc.autolog,
+      ch: rows,
+    };
+  }
+
+  /* The capture bookkeeping answer, in the device's field order. */
+  #adcCaptureState() {
+    const cap = this.#adc.capture;
+    if (cap === null) {
+      return {
+        state: 0, rate_hz: ADC_CAPTURE_RATE, channels: 0, map: [],
+        fed: 0, captured: 0, dropped: 0, partial: false, trigger_index: 0,
+      };
+    }
+    return {
+      state: cap.state,
+      rate_hz: cap.rate ?? ADC_CAPTURE_RATE,
+      channels: cap.channels ?? cap.map.length,
+      map: cap.map,
+      fed: cap.fed ?? 0,
+      captured: cap.captured ?? 0,
+      dropped: cap.dropped ?? 0,
+      partial: cap.partial ?? false,
+      trigger_index: cap.trigger ?? 0,
+    };
+  }
+
+  /* The scripted window: the waveforms run far enough that any in-range trigger
+   * is found (they are periodic, so the search never runs long), and the window
+   * is the pre/post frames around it, capped like the driver's 256 KiB buffer —
+   * past the cap the frames count as dropped and the window turns partial. */
+  #adcGenerate(cap) {
+    const { channel, level, edge, pre, post } = cap.trig;
+    const search = Math.min(pre + post + 64, ADC_WINDOW_MAX);
+    let trigger = -1;
+    let prev = null;
+    for (let frame = 0; frame <= search; frame++) {
+      const raw = this.#adcRaw(channel, frame);
+      if (prev !== null) {
+        const crossed = edge === 0
+          ? prev < level && raw >= level
+          : prev > level && raw <= level;
+        if (crossed) { trigger = frame; break; }
+      }
+      prev = raw;
+    }
+    if (trigger < 0) {
+      /* No crossing anywhere in the script: the window stays armed, as on the
+       * device, which waits for a trigger that cannot come. */
+      return cap;
+    }
+    const winStart = Math.max(0, trigger - pre);
+    const capFrames = Math.floor(ADC_CAPTURE_BYTES / (cap.map.length * 2));
+    const want = post + (trigger - winStart) + 1;
+    const frames = Math.min(want, capFrames);
+    const dropped = want - frames;
+    return {
+      state: 3, rate: ADC_CAPTURE_RATE, channels: cap.map.length, map: cap.map,
+      trig: cap.trig, winStart, trigger: trigger - winStart, fed: trigger + 1,
+      captured: frames, dropped, partial: dropped > 0,
+      payload: this.#adcPayload(cap.map, cap.trig, winStart, frames),
+    };
+  }
+
+  /* The wire bytes of one window: the 8-byte header, then the channel-major
+   * u16 LE planes, exactly as app_adc_capture_take lays them out. */
+  #adcPayload(map, trig, winStart, frames) {
+    const header = Buffer.alloc(8);
+    header.writeUInt32LE(ADC_CAPTURE_RATE, 0);
+    header.writeUInt8(map.length, 4);
+    header.writeUInt8(trig.edge, 5);
+    header.writeUInt16LE(trig.level, 6);
+    const planes = Buffer.alloc(frames * map.length * 2);
+    map.forEach((ch, plane) => {
+      for (let i = 0; i < frames; i++) {
+        planes.writeUInt16LE(this.#adcRaw(ch, winStart + i), (plane * frames + i) * 2);
+      }
+    });
+    return Buffer.concat([header, planes]);
+  }
+
+  /* Streams one finished window to the viewer in the device's chunk order: the
+   * 8-byte header as its own first chunk (seq 0), then the planes in 512-byte
+   * pieces, then the done notice. A window with no payload (stopped early) sends
+   * only the notice. */
+  #adcStream(viewer, cap) {
+    if (cap.payload === null) {
+      viewer.replies.push({
+        t: "tool_event", tool: "adc",
+        text: `capture done ${cap.captured} samples`,
+      });
+      return;
+    }
+    const chunks = [cap.payload.subarray(0, 8)];
+    for (let at = 8; at < cap.payload.length; at += 512) {
+      chunks.push(cap.payload.subarray(at, at + 512));
+    }
+    let seq = 0;
+    for (const chunk of chunks) {
+      const frame = Buffer.alloc(3 + chunk.length);
+      frame.writeUInt8(3, 0);
+      frame.writeUInt16LE(seq++, 1);
+      chunk.copy(frame, 3);
+      viewer.replies.push(frame);
+    }
+    viewer.replies.push({
+      t: "tool_event", tool: "adc",
+      text: `capture done ${cap.captured} samples${cap.partial ? " (partial)" : ""}`,
+    });
+  }
+
+  /* One finished window as the record CSV: the comment lines and one row per
+   * sample with the 0-based index first, the Task 2 renderer's layout. */
+  #adcCsv(cap) {
+    const lines = [
+      `# rate ${cap.rate}`,
+      `# trigger level ${cap.trig.level} ${cap.trig.edge === 1 ? "falling" : "rising"}`,
+    ];
+    for (let i = 0; i < cap.captured; i++) {
+      const row = [i];
+      for (const ch of cap.map) row.push(this.#adcRaw(ch, cap.winStart + i));
+      lines.push(row.join(","));
+    }
+    return lines.join("\n") + "\n";
+  }
+
   #confirmStart(viewer, message) {
     let found = null;
     for (const [tool, entry] of this.#pendings) {
@@ -845,7 +1202,10 @@ export class MockDevice {
 
   #stream(viewer) {
     const send = (data) => viewer.socket.send(data);
-    for (const reply of viewer.replies.splice(0)) send(JSON.stringify(reply));
+    /* Replies are JSON objects, except a capture chunk, which is a wire frame. */
+    for (const reply of viewer.replies.splice(0)) {
+      send(Buffer.isBuffer(reply) ? reply : JSON.stringify(reply));
+    }
     const tools = this.tools;
     const shown = { ...this.settings, viewers: this.#viewers.size, tools };
     if (performance.now() - viewer.statusAt >= STATUS_MS || !same(shown, viewer.status)) {

@@ -328,9 +328,11 @@ esp_err_t app_spi_web_stop(void *ctx)
     return app_spi_stop();
 }
 
-esp_err_t app_spi_web_op(const char *cmd, const char *args, void *ctx, char *data, size_t cap)
+esp_err_t app_spi_web_op(const char *cmd, const char *args, void *ctx, char *data, size_t cap,
+                         struct app_web_viewer *viewer)
 {
     (void)ctx;
+    (void)viewer; /* SPI answers everything in the op result; it never streams. */
     if (cmd == NULL || data == NULL || cap == 0) {
         return ESP_ERR_INVALID_ARG;
     }

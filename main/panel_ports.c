@@ -4,6 +4,7 @@
 
 #include <stdlib.h>
 
+#include "app_adc.h"
 #include "app_i2c.h"
 #include "app_net.h"
 #include "app_pins.h"
@@ -20,6 +21,14 @@
 #define APPLY_PRIORITY    4
 #define QR_MAX_VERSION    10 /* 57 x 57 modules, the most the panel accepts. */
 #define QR_BUFFER_SIZE    qrcodegen_BUFFER_LEN_FOR_VERSION(QR_MAX_VERSION)
+
+/* The panel scene has no trigger configuration (the web tool carries it), so its
+ * capture arms with a fixed default: plane 0 -- GPIO46, always active while the
+ * voltmeter runs -- rising at mid-scale of the 12-bit raw range, a short
+ * pre-window and a longer post-window. */
+#define ADC_DEFAULT_TRIGGER_LEVEL 2048u
+#define ADC_DEFAULT_TRIGGER_PRE   512u
+#define ADC_DEFAULT_TRIGGER_POST  4096u
 
 static const char *TAG = "panel_ports";
 
@@ -47,6 +56,7 @@ static void status(void *ctx, app_panel_status_t *out)
     out->uart = app_uart_get_settings();
     app_i2c_snapshot(&out->i2c);
     app_spi_snapshot(&out->spi);
+    app_adc_snapshot(&out->adc);
     out->rx_bytes = stats.rx_bytes;
     out->overruns = stats.overruns;
     out->pin = app_auth_pin(ports->auth);
@@ -130,6 +140,11 @@ static esp_err_t stop_tool(void *ctx, int tool)
         /* The same ownership as I2C: the SPI service holds the bus and its pin
          * grant together, so stopping it releases the grant it took at start. */
         return app_spi_stop();
+    }
+    if (tool == APP_PIN_TOOL_ADC) {
+        /* The same ownership again: the voltmeter holds its pin grant with its
+         * driver, so stopping it releases both. */
+        return app_adc_stop();
     }
     return app_pins_stop((app_pin_tool_t)tool);
 }
@@ -228,6 +243,64 @@ static esp_err_t spi_erase_chip(void *ctx, bool confirmed)
     return app_spi_erase_chip(confirmed);
 }
 
+/* The ADC driver takes no context; the ports only forward. A start against a
+ * running SPI succeeds degraded (the optional pins are simply not granted), and
+ * the arm reserves the PSRAM window, so NO_MEM is a normal outcome, not a hang. */
+static esp_err_t adc_start(void *ctx)
+{
+    (void)ctx;
+    return app_adc_start();
+}
+
+static esp_err_t adc_stop(void *ctx)
+{
+    (void)ctx;
+    return app_adc_stop();
+}
+
+static esp_err_t adc_set_rate(void *ctx, uint32_t hz)
+{
+    (void)ctx;
+    return app_adc_set_rate(hz);
+}
+
+static esp_err_t adc_set_averaging(void *ctx, uint8_t n)
+{
+    (void)ctx;
+    return app_adc_set_averaging(n);
+}
+
+static esp_err_t adc_set_channel_enabled(void *ctx, uint8_t ch, bool on)
+{
+    (void)ctx;
+    return app_adc_set_channel_enabled(ch, on);
+}
+
+static esp_err_t adc_set_hold(void *ctx, uint8_t ch, bool on)
+{
+    (void)ctx;
+    return app_adc_set_hold(ch, on);
+}
+
+static esp_err_t adc_capture_arm(void *ctx)
+{
+    (void)ctx;
+    const app_adc_trigger_t trigger = {
+        .channel = 0,
+        .level = ADC_DEFAULT_TRIGGER_LEVEL,
+        .edge = 0,
+        .pre = ADC_DEFAULT_TRIGGER_PRE,
+        .post = ADC_DEFAULT_TRIGGER_POST,
+    };
+    return app_adc_capture_arm(&trigger);
+}
+
+static esp_err_t adc_capture_stop(void *ctx)
+{
+    (void)ctx;
+    return app_adc_capture_stop();
+}
+
 static void retry_wifi(void *ctx)
 {
     (void)ctx;
@@ -319,6 +392,14 @@ esp_err_t panel_ports_create(esp_gsp_handle_t ui, app_record_handle_t record,
         .spi_program = spi_program,
         .spi_erase_sector = spi_erase_sector,
         .spi_erase_chip = spi_erase_chip,
+        .adc_start = adc_start,
+        .adc_stop = adc_stop,
+        .adc_set_rate = adc_set_rate,
+        .adc_set_averaging = adc_set_averaging,
+        .adc_set_channel_enabled = adc_set_channel_enabled,
+        .adc_set_hold = adc_set_hold,
+        .adc_capture_arm = adc_capture_arm,
+        .adc_capture_stop = adc_capture_stop,
     };
     return ESP_OK;
 

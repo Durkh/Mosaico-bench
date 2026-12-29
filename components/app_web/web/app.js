@@ -11,11 +11,13 @@ import { Sender } from "./sender.js";
 import { addTouchScrolling, TerminalFeed } from "./terminal.js";
 import { formatStamp, Timestamper } from "./timestamps.js";
 import {
-  I2C_MAX_READ, I2C_RATES, I2C_SCAN_FIRST, I2C_SCAN_LAST, SPI_ADDR_MAX, SPI_CLOCKS, SPI_MAX_DATA,
-  SPI_MAX_READ, SPI_WARN_HZ, TOOL_IDS, confirmCommand, createToolState, formatHexResult,
+  ADC_AVERAGING, ADC_CHANNELS, ADC_LEVEL_MAX, ADC_PINS, ADC_RATES, I2C_MAX_READ, I2C_RATES,
+  I2C_SCAN_FIRST, I2C_SCAN_LAST, SPI_ADDR_MAX, SPI_CLOCKS, SPI_MAX_DATA, SPI_MAX_READ, SPI_WARN_HZ,
+  TOOL_IDS, adcCommand, confirmCommand, createCaptureStream, createToolState, formatHexResult,
   formatSpiDump, formatSpiId, handleServerMessage, i2cCommand, parseHexData, parseScalar, scanRows,
   spiClockText, spiCommand, toolCommand,
 } from "./tools.js";
+import { createPlot } from "./plot.js";
 import { FitAddon } from "./vendor/addon-fit.js";
 import { Terminal } from "./vendor/xterm.js";
 
@@ -190,6 +192,7 @@ const connection = new Connection({
   onEntry: showEntry,
   onMessage: receive,
   onState: showState,
+  onCapture: adcCaptureChunk,
   url: `ws://${location.host}/ws`,
 });
 
@@ -226,12 +229,14 @@ function receive(message) {
   } else if (message.t === "tool_result") {
     if (message.tool === "i2c") handleI2cResult(message);
     if (message.tool === "spi") handleSpiResult(message);
+    if (message.tool === "adc") handleAdcResult(message);
     if (message.ok === false) notify(toolResultText(message));
     renderConfirm();
     renderTools();
   } else if (message.t === "tool_event") {
     renderToolEvent(message);
     panels.showCaptures(toolState.captures);
+    if (message.tool === "adc") handleAdcEvent(message);
   }
 }
 
@@ -503,14 +508,15 @@ function buildRail() {
   }
 }
 
-/* The tool views other than UART, I2C and SPI ship as stubs: name, run state,
- * start/stop and a placeholder until their own tasks fill them (Tasks 9–10). */
+/* The tool views other than UART, I2C, SPI and ADC ship as stubs: name, run state,
+ * start/stop and a placeholder until their own tasks fill them (Task 10). */
 function buildStubViews() {
   const views = $("views");
   for (const id of TOOL_IDS) {
     if (id === "uart") continue; /* The UART view is the terminal, already in the page. */
     if (id === "i2c") continue; /* The I2C view is real content, built by buildI2cView(). */
     if (id === "spi") continue; /* The SPI view is real content, built by buildSpiView(). */
+    if (id === "adc") continue; /* The ADC view is real content, built by buildAdcView(). */
     const view = document.createElement("section");
     view.className = "tool-view tool-stub";
     view.id = `view-${id}`;
@@ -968,6 +974,440 @@ $("confirm-spi-erase").addEventListener("close", () => {
   spiOp("erase_chip");
 });
 
+/* --- The ADC view: the live voltmeter, the trigger form and the capture plot --- */
+
+/* The view's own state the wire does not report back: the live polling timer,
+ * the last live reading, the capture reassembly in flight, its plane map, and
+ * the last finished capture with the trigger position the plot marks. */
+const adcState = {
+  pollTimer: null,
+  live: null,      /* The last state answer's data. */
+  stream: null,    /* The createCaptureStream() of the capture being streamed. */
+  map: null,       /* The streamed capture's plane -> logical channel map. */
+  last: null,      /* {capture, triggerIndex} of the plotted capture. */
+  plotA: 0,        /* The two plot picks' logical channels. */
+  plotB: 1,
+  plot: null,      /* The plot.js instance of the capture canvas. */
+};
+
+/* The live table refreshes once a second while the tool runs. */
+const ADC_POLL_MS = 1000;
+
+function buildAdcView() {
+  const view = document.createElement("section");
+  view.className = "tool-view tool-adc";
+  view.id = "view-adc";
+  view.dataset.tool = "adc";
+  view.setAttribute("aria-label", "ADC tool");
+  view.innerHTML = `
+    <header>
+      <h2 class="tool-name">ADC</h2>
+      <p class="run-state" data-run="adc" data-running="false">stopped</p>
+      <div class="tools">
+        <div class="segments" role="group" aria-label="Sample rate">
+          ${ADC_RATES.map((hz) => `<button type="button" data-adc-rate="${hz}"
+            aria-pressed="${String(hz === 10)}">${hz} S/s</button>`).join("")}
+        </div>
+        <label class="adc-avg">Averaging
+          <select data-adc-avg>
+            ${ADC_AVERAGING.map((n) => `<option value="${n}">x${n}</option>`).join("")}
+          </select>
+        </label>
+        <button type="button" class="primary" data-run-button="adc">Start</button>
+      </div>
+    </header>
+    <div class="adc-body">
+      <p class="adc-help">Keep the source impedance low: the sample-and-hold charges
+      through it. Never drive a pin above 3.3 V. A floating pin reads noise, so connect
+      it or expect a wandering reading. GPIO53 (CH3) is ADC2, which Wi-Fi traffic
+      disturbs; it is optional and the tool runs degraded without it.</p>
+      <table class="adc-live" aria-label="Live channels">
+        <thead>
+          <tr><th>Channel</th><th>mV</th><th>min / max / mean</th><th>Capture</th></tr>
+        </thead>
+        <tbody>
+          ${Array.from({ length: ADC_CHANNELS }, (_, ch) => `
+          <tr>
+            <th scope="row">CH${ch} &middot; GPIO${ADC_PINS[ch]}</th>
+            <td data-adc-mv="${ch}">--</td>
+            <td data-adc-stats="${ch}">--</td>
+            <td><label><input type="checkbox" data-adc-ch="${ch}"
+              aria-label="Record CH${ch}"> record</label></td>
+          </tr>`).join("")}
+        </tbody>
+      </table>
+      <p class="adc-note" data-adc-note hidden>Uncalibrated: millivolts are the raw
+      count x 3300/4393.</p>
+      <section class="adc-capture" aria-label="Capture">
+        <h3>Capture</h3>
+        <div class="adc-fields">
+          <label>Trigger channel<select data-adc-trig-ch></select></label>
+          <label>Level<input data-adc-trig-level type="number" value="2048" min="0"
+            max="${ADC_LEVEL_MAX}"></label>
+          <label>Edge<select data-adc-trig-edge>
+            <option value="0">rising</option>
+            <option value="1">falling</option>
+          </select></label>
+          <label>Pre<input data-adc-trig-pre type="number" value="512" min="0"></label>
+          <label>Post<input data-adc-trig-post type="number" value="4096" min="0"></label>
+        </div>
+        <div class="tools">
+          <button type="button" class="primary" data-adc-arm>Capture</button>
+          <button type="button" data-adc-stop hidden>Stop</button>
+        </div>
+        <p class="adc-status" data-adc-status aria-live="polite">Idle.</p>
+        <div class="adc-fields">
+          <label>Plot A<select data-adc-plot-a></select></label>
+          <label>Plot B<select data-adc-plot-b></select></label>
+        </div>
+        <canvas class="adc-plot" data-adc-plot width="960" height="320" role="img"
+          aria-label="Capture plot"></canvas>
+        <p class="adc-summary" data-adc-summary hidden></p>
+      </section>
+      <p class="tool-event" data-event="adc" hidden></p>
+    </div>`;
+  $("views").append(view);
+  adcState.plot = createPlot(view.querySelector("[data-adc-plot]"));
+
+  view.querySelector("[data-run-button]").addEventListener("click", () => runTool("adc"));
+  for (const button of view.querySelectorAll("[data-adc-rate]")) {
+    button.addEventListener("click", () => {
+      sendAdc(adcCommand("set_rate", { hz: Number(button.dataset.adcRate) }));
+    });
+  }
+  view.querySelector("[data-adc-avg]").addEventListener("change", (event) => {
+    sendAdc(adcCommand("set_averaging", { n: Number(event.target.value) }));
+  });
+  for (const box of view.querySelectorAll("[data-adc-ch]")) {
+    box.addEventListener("change", () => {
+      sendAdc(adcCommand("enable", { ch: Number(box.dataset.adcCh), on: box.checked }));
+    });
+  }
+  view.querySelector("[data-adc-arm]").addEventListener("click", adcArm);
+  view.querySelector("[data-adc-stop]").addEventListener("click", () => {
+    sendAdc(adcCommand("capture_stop"));
+  });
+  for (const [attribute, which] of [["plot-a", "plotA"], ["plot-b", "plotB"]]) {
+    view.querySelector(`[data-adc-${attribute}]`).addEventListener("change", (event) => {
+      adcState[which] = Number(event.target.value);
+      adcPlotRender();
+    });
+  }
+}
+
+/* Sends one ADC command; false when the page could not send it. */
+function sendAdc(message) {
+  if (connection.proto < 2) {
+    notify("The Mosaico speaks protocol 1, which has no tool channels");
+    return false;
+  }
+  if (!connection.command(message)) {
+    notify(NOT_CONNECTED);
+    return false;
+  }
+  return true;
+}
+
+/* The live polling follows the device's grant, so a start from anywhere and a
+ * stop from anywhere both settle it; the tick itself skips a lost connection. */
+function adcSyncPolling(running) {
+  if (running && adcState.pollTimer === null) {
+    adcState.pollTimer = setInterval(() => {
+      if (toolState.grants.adc?.running !== true) {
+        adcSyncPolling(false);
+        return;
+      }
+      if (connection.state === "open") sendAdc(adcCommand("state"));
+    }, ADC_POLL_MS);
+    sendAdc(adcCommand("state")); /* The first reading at once. */
+  } else if (!running && adcState.pollTimer !== null) {
+    clearInterval(adcState.pollTimer);
+    adcState.pollTimer = null;
+  }
+}
+
+/* The active channels as the device orders them: enabled and granted, ascending.
+ * The trigger channel goes on the wire as the plane index of this map. */
+function adcActiveMap() {
+  const live = adcState.live;
+  if (live && Array.isArray(live.ch)) {
+    const map = [];
+    for (let ch = 0; ch < ADC_CHANNELS; ch++) {
+      const row = live.ch[ch];
+      if (row?.on === true && row?.active === true) map.push(ch);
+    }
+    return map;
+  }
+  /* No reading yet: the checkboxes and the grant say the same thing. */
+  const pins = toolState.grants.adc?.pins ?? [];
+  const map = [];
+  for (let ch = 0; ch < ADC_CHANNELS; ch++) {
+    const box = document.querySelector(`#view-adc [data-adc-ch="${ch}"]`);
+    if (box?.checked === true && pins.includes(ADC_PINS[ch])) map.push(ch);
+  }
+  return map;
+}
+
+function adcArm() {
+  const view = $("view-adc");
+  const map = adcActiveMap();
+  const wanted = Number(view.querySelector("[data-adc-trig-ch]").value);
+  const channel = map.indexOf(wanted);
+  if (channel < 0) {
+    notify(`Trigger channel CH${wanted} is not recording`);
+    return;
+  }
+  const level = view.querySelector("[data-adc-trig-level]").value.trim();
+  const pre = view.querySelector("[data-adc-trig-pre]").value.trim();
+  const post = view.querySelector("[data-adc-trig-post]").value.trim();
+  if (!/^\d+$/.test(level) || Number(level) > ADC_LEVEL_MAX) {
+    notify(`Level: 0-${ADC_LEVEL_MAX} raw`);
+    return;
+  }
+  if (!/^\d+$/.test(pre) || !/^\d+$/.test(post)) {
+    notify("Pre and post: whole frame counts");
+    return;
+  }
+  const args = {
+    channel,
+    level: Number(level),
+    edge: Number(view.querySelector("[data-adc-trig-edge]").value),
+    pre: Number(pre),
+    post: Number(post),
+  };
+  const message = adcCommand("capture_arm", args);
+  if (message === null) {
+    notify("The Mosaico could not read the ADC command.");
+    return;
+  }
+  adcState.stream = createCaptureStream();
+  adcState.map = null;
+  adcState.last = null;
+  adcSummary(null);
+  if (!sendAdc(message)) {
+    adcState.stream = null;
+    return;
+  }
+  adcStatus("Arming the capture...");
+}
+
+/* One capture chunk as connection.js decoded it: into the reassembly in flight. */
+function adcCaptureChunk(chunk) {
+  adcState.stream?.push(chunk);
+}
+
+/* The done notice ends the stream; the bookkeeping answer carries the trigger
+ * position the plot marks. */
+function handleAdcEvent(message) {
+  if (/capture done/i.test(message.text ?? "")) {
+    sendAdc(adcCommand("capture_state"));
+  }
+}
+
+/* The one answer a command gets. Failures arrive here too, but receive() has
+ * already notified with the code. */
+function handleAdcResult(message) {
+  const { cmd } = message;
+  if (message.ok === false) {
+    if (cmd === "capture_arm") {
+      adcState.stream = null;
+      adcStatus("Idle.");
+    }
+    return;
+  }
+  const data = message.data;
+  switch (cmd) {
+    case "state":
+      adcState.live = data;
+      adcRenderLive(data);
+      break;
+    case "set_rate":
+      adcMarkRate(data?.rate_hz);
+      break;
+    case "set_averaging":
+      adcMarkAveraging(data?.averaging);
+      break;
+    case "enable":
+      sendAdc(adcCommand("state")); /* The rows and the trigger picks follow. */
+      break;
+    case "capture_arm":
+      adcState.map = Array.isArray(data?.map) ? [...data.map] : [];
+      adcCaptureButtons("armed");
+      adcFillPlotPicks();
+      adcStatus("Capture armed: waiting for the trigger");
+      /* The device streams the window to this viewer when it completes. */
+      sendAdc(adcCommand("capture_read"));
+      break;
+    case "capture_read":
+      if (data?.state === 0) adcStatus("Nothing to stream: arm a capture first.");
+      break;
+    case "capture_stop": {
+      adcCaptureButtons("idle");
+      const captured = typeof data?.captured === "number" ? data.captured : 0;
+      adcStatus(`Capture stopped: ${captured} samples${data?.partial ? " (partial)" : ""}`);
+      break;
+    }
+    case "capture_state":
+      adcCaptureState(data);
+      break;
+    default:
+      break;
+  }
+}
+
+/* The capture bookkeeping at DONE: the summary text and the plot. */
+function adcCaptureState(data) {
+  const state = data?.state;
+  if (state === 1) {
+    adcStatus("Capture armed: waiting for the trigger");
+    return;
+  }
+  if (state === 2) {
+    adcStatus(`Capturing: ${typeof data?.fed === "number" ? data.fed : 0} samples fed`);
+    return;
+  }
+  if (state !== 3) return;
+  const captured = typeof data?.captured === "number" ? data.captured : 0;
+  const dropped = typeof data?.dropped === "number" ? data.dropped : 0;
+  const partial = data?.partial === true;
+  const text = `Capture done: ${captured} samples` +
+    (dropped > 0 ? `, ${dropped} dropped` : "") + (partial ? " (partial)" : "");
+  adcStatus(text);
+  adcCaptureButtons("idle");
+  if (Array.isArray(data?.map) && data.map.length > 0) adcState.map = [...data.map];
+  const capture = adcState.stream?.finish(captured) ?? null;
+  if (capture && capture.rate > 0) {
+    adcState.last = { capture, triggerIndex: Number(data?.trigger_index) || 0 };
+    adcPlotRender();
+  }
+  adcSummary(capture);
+}
+
+function adcStatus(text) {
+  document.querySelector("#view-adc [data-adc-status]").textContent = text;
+}
+
+/* The arm button waits while a window is armed; the stop button appears with it. */
+function adcCaptureButtons(mode) {
+  const arm = document.querySelector("#view-adc [data-adc-arm]");
+  const stop = document.querySelector("#view-adc [data-adc-stop]");
+  arm.disabled = mode === "armed";
+  stop.hidden = mode !== "armed";
+}
+
+function adcMarkRate(hz) {
+  for (const button of document.querySelectorAll("#view-adc [data-adc-rate]")) {
+    button.setAttribute("aria-pressed", String(Number(button.dataset.adcRate) === hz));
+  }
+}
+
+function adcMarkAveraging(n) {
+  const select = document.querySelector("#view-adc [data-adc-avg]");
+  if (ADC_AVERAGING.includes(n)) select.value = String(n);
+}
+
+/* The live table: the rate and averaging marks, the calibration note, and one
+ * row per channel — off, no pin, or the millivolts with the window statistics. */
+function adcRenderLive(data) {
+  const view = $("view-adc");
+  adcMarkRate(data?.rate_hz);
+  adcMarkAveraging(data?.averaging);
+  view.querySelector("[data-adc-note]").hidden = data?.calibrated === true;
+  const rows = Array.isArray(data?.ch) ? data.ch : [];
+  const map = [];
+  for (let ch = 0; ch < ADC_CHANNELS; ch++) {
+    const row = rows[ch];
+    const box = view.querySelector(`[data-adc-ch="${ch}"]`);
+    if (box && row) box.checked = row.on === true;
+    const mv = view.querySelector(`[data-adc-mv="${ch}"]`);
+    const stats = view.querySelector(`[data-adc-stats="${ch}"]`);
+    if (!row) continue;
+    if (row.on !== true) {
+      mv.textContent = "off";
+      stats.textContent = "--";
+    } else if (row.active !== true) {
+      mv.textContent = "no pin";
+      stats.textContent = "--";
+    } else {
+      map.push(ch);
+      mv.textContent = `${row.mv} mV`;
+      stats.textContent = `${row.min} / ${row.max} / ${row.mean}`;
+    }
+  }
+  adcFillTrigPicks(map);
+}
+
+/* The trigger channel pick offers the recording channels; the current choice
+ * stays when it still records. */
+function adcFillTrigPicks(map) {
+  const select = document.querySelector("#view-adc [data-adc-trig-ch]");
+  const wanted = Number(select.value);
+  select.replaceChildren(...map.map((ch) => {
+    const option = document.createElement("option");
+    option.value = String(ch);
+    option.textContent = `CH${ch}`;
+    return option;
+  }));
+  if (map.length === 0) return;
+  select.value = String(map.includes(wanted) ? wanted : map[0]);
+}
+
+/* The plot picks offer the streamed capture's channels; the defaults are its
+ * first two. */
+function adcFillPlotPicks() {
+  const view = $("view-adc");
+  const map = adcState.map ?? [];
+  for (const [attribute, which] of [["plot-a", "plotA"], ["plot-b", "plotB"]]) {
+    const select = view.querySelector(`[data-adc-${attribute}]`);
+    select.replaceChildren(...map.map((ch) => {
+      const option = document.createElement("option");
+      option.value = String(ch);
+      option.textContent = `CH${ch}`;
+      return option;
+    }));
+  }
+  if (map.length === 0) return;
+  adcState.plotA = map[0];
+  adcState.plotB = map[1] ?? map[0];
+  view.querySelector("[data-adc-plot-a]").value = String(adcState.plotA);
+  view.querySelector("[data-adc-plot-b]").value = String(adcState.plotB);
+}
+
+/* The two plotted channels, as the plane indices the capture carries them. */
+function adcPlotChannels(capture) {
+  const map = adcState.map ?? [];
+  const wanted = [];
+  for (const ch of [adcState.plotA, adcState.plotB]) {
+    const plane = map.indexOf(ch);
+    if (plane >= 0 && !wanted.some((entry) => entry.plane === plane)) {
+      wanted.push({ ch, plane });
+    }
+  }
+  return wanted.map(({ ch, plane }) => ({ samples: capture.planes[plane], label: `CH${ch}` }));
+}
+
+function adcPlotRender() {
+  const last = adcState.last;
+  if (last === null || adcState.plot === null) return;
+  try {
+    adcState.plot.setData(adcPlotChannels(last.capture), last.capture.rate, last.triggerIndex);
+  } catch {
+    /* A rate the plot cannot use; the numbers still stand. */
+  }
+}
+
+/* The line under the plot: what the streamed window was. */
+function adcSummary(capture) {
+  const holder = document.querySelector("#view-adc [data-adc-summary]");
+  if (capture === null) {
+    holder.hidden = true;
+    return;
+  }
+  holder.textContent = `${capture.rate} Hz · ${capture.channels} ch · trigger ` +
+    `${capture.edge === 1 ? "falling" : "rising"} ${capture.level} · ${capture.frames} samples`;
+  holder.hidden = false;
+}
+
 function selectTool(id) {
   if (rail.selected === id) return;
   /* A new state: the selection is the viewer's own choice and never touches the
@@ -1003,6 +1443,7 @@ function renderTools() {
     const button = document.querySelector(`[data-run-button="${id}"]`);
     button.textContent = running ? "Stop" : "Start";
     button.setAttribute("aria-pressed", String(running));
+    if (id === "adc") adcSyncPolling(running); /* The live table polls only while running. */
   }
 }
 
@@ -1245,6 +1686,7 @@ renderRail();
 buildStubViews();
 buildI2cView();
 buildSpiView();
+buildAdcView();
 renderViews();
 renderTools();
 panels.showCaptures(toolState.captures);

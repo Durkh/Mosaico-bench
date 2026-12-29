@@ -970,8 +970,8 @@ test("the rail switches views and never starts a tool", async () => {
   await openPage();
   await page.shows("Welcome to Buildroot");
   assert.equal(await selected(), "uart");
-  /* I2C and SPI have real views of their own (tested below); the rest are still stubs. */
-  for (const id of ["adc", "pwm"]) {
+  /* I2C, SPI and ADC have real views of their own (tested below); the rest are still stubs. */
+  for (const id of ["pwm"]) {
     await page.click(`#rail-list [data-tool="${id}"]`);
     assert.equal(await page.visible(`#view-${id}`), true, `the ${id} view shows`);
     assert.equal(await page.visible("#view-uart"), false, "the terminal hides");
@@ -1128,6 +1128,106 @@ test("the SPI view reads the ID, round-trips the flash and confirms the chip era
   finish();
 });
 
+test("the ADC view shows the live channels, captures a triggered window and plots it", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "mosaico-adc-"));
+  try {
+    await openPage();
+    await until("the status", async () => await page.text("#format") === "115200 8N1");
+    await page.click('#rail-list [data-tool="adc"]');
+    assert.equal(await page.visible("#view-adc"), true);
+    assert.equal(await page.text("#view-adc .tool-name"), "ADC");
+    assert.equal(await page.text('[data-run="adc"]'), "stopped");
+    assert.equal(await page.text('[data-run-button="adc"]'), "Start");
+    /* The wiring help warns about the source, the ceiling and the Wi-Fi pin. */
+    const help = await page.text("#view-adc .adc-help");
+    assert.match(help, /3\.3 V/);
+    assert.match(help, /floating pin reads noise/);
+    assert.match(help, /GPIO53/);
+    assert.match(help, /ADC2/);
+    assert.match(help, /Wi-Fi/);
+
+    /* Start: the live table fills in as the polling arrives; CH0 and CH1 record
+     * by default, CH2 and CH3 stay off, and the note names the conversion. */
+    await page.click('[data-run-button="adc"]');
+    await until("the ADC marker", async () => await marker("adc") === "true");
+    await until("the first live reading", async () => await page.text('[data-adc-mv="0"]') !== "--");
+    assert.match(await page.text('[data-adc-mv="0"]'), /^\d+ mV$/);
+    assert.match(await page.text('[data-adc-mv="1"]'), /^\d+ mV$/);
+    assert.equal(await page.text('[data-adc-mv="2"]'), "off");
+    assert.equal(await page.text('[data-adc-mv="3"]'), "off");
+    assert.equal(await page.run(
+      `document.querySelector('[data-adc-rate="10"]').getAttribute("aria-pressed")`), "true");
+    assert.equal(await page.run(`document.querySelector("[data-adc-note]").hidden`), false);
+    assert.match(await page.text("[data-adc-note]"), /3300\/4393/);
+
+    /* The rate selector marks the rate in force. */
+    await page.click('[data-adc-rate="50"]');
+    await until("the 50 S/s mark", async () => await page.run(
+      `document.querySelector('[data-adc-rate="50"]').getAttribute("aria-pressed")`) === "true");
+    assert.equal(await page.run(
+      `document.querySelector('[data-adc-rate="10"]').getAttribute("aria-pressed")`), "false");
+
+    /* The averaging pick travels to the device and back. */
+    await page.run(`(() => {
+      const select = document.querySelector("[data-adc-avg]");
+      select.value = "4";
+      select.dispatchEvent(new Event("change"));
+    })()`);
+    assert.ok(device.toolMessages.some((m) => m.tool === "adc" && m.cmd === "set_averaging" && m.args.n === 4),
+      "the averaging reached the device");
+
+    /* Recording CH2 adds it to the rows and to the trigger picks. */
+    await page.run(`(() => {
+      const box = document.querySelector('[data-adc-ch="2"]');
+      box.checked = true;
+      box.dispatchEvent(new Event("change"));
+    })()`);
+    await until("the third live row", async () => await page.text('[data-adc-mv="2"]') !== "off");
+    assert.match(await page.text('[data-adc-mv="2"]'), /^\d+ mV$/);
+    assert.deepEqual(await page.run(
+      `[...document.querySelector("[data-adc-trig-ch]").options].map((o) => o.value)`),
+      ["0", "1", "2"]);
+
+    /* The capture card: CH0, rising at 2048, 64 frames before and 128 after. The
+     * mock completes the scripted window at once, so the armed state is only a
+     * step on the way to the done status. */
+    await page.run(`document.querySelector("[data-adc-trig-ch]").value = "0"`);
+    await page.run(`document.querySelector("[data-adc-trig-level]").value = "2048"`);
+    await page.run(`document.querySelector("[data-adc-trig-pre]").value = "64"`);
+    await page.run(`document.querySelector("[data-adc-trig-post]").value = "128"`);
+    await page.click("[data-adc-arm]");
+    await until("the done status", async () =>
+      await page.text("[data-adc-status]") === "Capture done: 161 samples");
+    assert.equal(await page.run(`document.querySelector("[data-adc-arm]").disabled`), false);
+    assert.equal(await page.visible("[data-adc-stop]"), false);
+    assert.equal(await page.text("[data-adc-summary]"),
+      "10000 Hz · 3 ch · trigger rising 2048 · 161 samples");
+    assert.equal(await page.run(`document.querySelector("[data-adc-plot-a]").value`), "0");
+    assert.equal(await page.run(`document.querySelector("[data-adc-plot-b]").value`), "1");
+
+    /* The capture notice arms the CSV download, which carries the window: the
+     * 0-based index first, the sine peak at frame 8, 161 sample rows. */
+    await page.click("#settings");
+    await until("the CSV button", async () => await page.visible("#download-csv"));
+    await devtools.send("Browser.setDownloadBehavior",
+      { behavior: "allow", browserContextId: page.contextId, downloadPath: directory });
+    await page.click("#download-csv");
+    const csv = await until("the CSV file", async () => {
+      const data = await readFile(join(directory, "mosaico-record.csv")).catch(() => null);
+      return data?.includes("# rate 10000") ? data : null;
+    });
+    const lines = csv.toString().trim().split("\n");
+    assert.deepEqual(lines.slice(0, 3),
+      ["# rate 10000", "# trigger level 2048 rising", "0,2048,3000,300"]);
+    assert.equal(lines.length, 163); /* The two comments and the 161 samples. */
+    assert.equal(lines[10], "8,3548,3000,436"); /* The sine peak of frame 8. */
+    assert.equal(lines.at(-1).split(",")[0], "160");
+    finish();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("run markers and the wiring tables follow the grants", async () => {
   await openPage();
   await until("the status", async () => await page.text("#format") === "115200 8N1");
@@ -1209,7 +1309,7 @@ test("the shared slide-over opens from any view, and the CSV follows a capture",
     await openPage();
     await until("the status", async () => await page.text("#format") === "115200 8N1");
     assert.equal(await page.run(`document.querySelector("#download-csv").hidden`), true, "no capture yet");
-    /* Open it from a stub view: the rail keeps working with the panel open. */
+    /* Open it from the ADC view: the rail keeps working with the panel open. */
     await page.click('#rail-list [data-tool="adc"]');
     await page.click("#settings");
     assert.equal(await page.visible("#panel"), true);

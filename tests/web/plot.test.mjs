@@ -148,3 +148,36 @@ test("empty channels draw nothing and report an empty window", () => {
   plot.setCursors(0, 5); /* Without data there is no dt to report. */
   assert.doesNotThrow(() => plot.render());
 });
+
+test("the trigger line lands at the triggered sample, clamped into the window", () => {
+  const { canvas, calls } = stubCanvas();
+  const plot = createPlot(canvas, {});
+  /* The first horizontal grid line spans the plot area, so it gives px and pw. */
+  const plotArea = () => {
+    const move = calls.find(({ name }) => name === "moveTo");
+    const line = calls.find(({ name }) => name === "lineTo");
+    return { px: move.args[0], pw: line.args[0] - move.args[0] };
+  };
+  /* The trigger is the dashed [5, 3] line; its moveTo carries the x. */
+  const triggerX = () => {
+    const dash = calls.findIndex(({ name, args }) => name === "setLineDash" && String(args[0]) === "5,3");
+    if (dash < 0) return null;
+    const move = calls.slice(dash + 1).find(({ name }) => name === "moveTo");
+    return move?.args[0] ?? null;
+  };
+
+  /* Ten samples at 1 kHz: the full window is nine steps, sample 5 sits at 5/9. */
+  plot.setData([{ samples: wave(10) }], 1000, 5);
+  const { px, pw } = plotArea();
+  assert.ok(Math.abs(triggerX() - (px + (5 / 9) * pw)) < 1e-6,
+    "the line sits at sample 5 of the window");
+
+  calls.length = 0;
+  plot.setData([{ samples: wave(10) }], 1000, 99);
+  const wide = plotArea();
+  assert.ok(Math.abs(triggerX() - (wide.px + wide.pw)) < 1e-6, "clamped to the last sample");
+
+  calls.length = 0;
+  plot.setData([{ samples: wave(10) }], 1000, undefined);
+  assert.equal(triggerX(), null, "no trigger index, no trigger line");
+});

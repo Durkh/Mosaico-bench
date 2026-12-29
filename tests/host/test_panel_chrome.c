@@ -369,6 +369,60 @@ static esp_err_t port_spi_erase_chip(void *ctx, bool confirmed)
     return ESP_OK;
 }
 
+static esp_err_t port_adc_start(void *ctx)
+{
+    (void)ctx;
+    return ESP_OK;
+}
+
+static esp_err_t port_adc_stop(void *ctx)
+{
+    (void)ctx;
+    return ESP_OK;
+}
+
+static esp_err_t port_adc_set_rate(void *ctx, uint32_t hz)
+{
+    (void)ctx;
+    (void)hz;
+    return ESP_OK;
+}
+
+static esp_err_t port_adc_set_averaging(void *ctx, uint8_t n)
+{
+    (void)ctx;
+    (void)n;
+    return ESP_OK;
+}
+
+static esp_err_t port_adc_set_channel_enabled(void *ctx, uint8_t ch, bool on)
+{
+    (void)ctx;
+    (void)ch;
+    (void)on;
+    return ESP_OK;
+}
+
+static esp_err_t port_adc_set_hold(void *ctx, uint8_t ch, bool on)
+{
+    (void)ctx;
+    (void)ch;
+    (void)on;
+    return ESP_OK;
+}
+
+static esp_err_t port_adc_capture_arm(void *ctx)
+{
+    (void)ctx;
+    return ESP_OK;
+}
+
+static esp_err_t port_adc_capture_stop(void *ctx)
+{
+    (void)ctx;
+    return ESP_OK;
+}
+
 static void start(void)
 {
     memset(&gsp, 0, sizeof(gsp));
@@ -387,6 +441,11 @@ static void start(void)
         .spi_set_clock = port_spi_set_clock, .spi_read = port_spi_read,
         .spi_program = port_spi_program, .spi_erase_sector = port_spi_erase_sector,
         .spi_erase_chip = port_spi_erase_chip,
+        .adc_start = port_adc_start, .adc_stop = port_adc_stop,
+        .adc_set_rate = port_adc_set_rate, .adc_set_averaging = port_adc_set_averaging,
+        .adc_set_channel_enabled = port_adc_set_channel_enabled,
+        .adc_set_hold = port_adc_set_hold,
+        .adc_capture_arm = port_adc_capture_arm, .adc_capture_stop = port_adc_capture_stop,
     };
     CHECK(app_panel_create(UI, &ports, &panel) == ESP_GSP_OK);
 }

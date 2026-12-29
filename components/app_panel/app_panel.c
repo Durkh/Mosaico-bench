@@ -110,6 +110,13 @@ typedef enum {
     TEXT_SPI_DATA,
     TEXT_SPI_OUT,
     TEXT_SPI_LEN,
+    TEXT_ADC_CH_FIRST,   /* The four channel rows: TEXT_ADC_CH_FIRST + 0..3. */
+    TEXT_ADC_STATE = TEXT_ADC_CH_FIRST + APP_ADC_CHANNEL_COUNT, /* The gap the rows take. */
+    /* The tool's state line: stopped, or sampling with rate and mode. */
+    TEXT_ADC_CAPTURE,    /* The capture state line; empty while no capture has run. */
+    TEXT_ADC_CAPTURE_KEY,/* The Capture soft key's label: "Capture", or "Stop" while armed. */
+    TEXT_ADC_NOTE,
+    TEXT_ADC_ALERT,
     TEXT_RUN_FIRST,
     TEXT_COUNT = TEXT_RUN_FIRST + RUN_SLOTS
 } text_id_t;
@@ -146,6 +153,18 @@ typedef enum {
     MARK_SPI_ON_CLOCK_1M,
     MARK_SPI_ON_CLOCK_10M,
     MARK_SPI_ON_CLOCK_40M,
+    MARK_ADC_SETTINGS_SHEET,
+    MARK_ADC_RUNMK,
+    MARK_ADC_ON_RATE_1,
+    MARK_ADC_ON_RATE_10,
+    MARK_ADC_ON_RATE_50,
+    MARK_ADC_ON_RATE_200,
+    MARK_ADC_ON_AVG_1,
+    MARK_ADC_ON_AVG_4,
+    MARK_ADC_ON_AVG_16,
+    MARK_ADC_ON_AVG_64,
+    MARK_ADC_ON_CH_2,
+    MARK_ADC_ON_CH_3,
     MARK_RUN_STOP_FIRST,
     /* After the run/stop slots, whose indices are MARK_RUN_STOP_FIRST + 0..RUN_SLOTS-1. */
     MARK_STRIP = MARK_RUN_STOP_FIRST + RUN_SLOTS,    /* Hidden in APP_CHROME_KEYS. */
@@ -169,6 +188,9 @@ static const int16_t INSTRUMENT_GPIOS[] = { 0, 1, 10, 11, 19, 38, 46, 47, 48, 53
 
 /* ADC's optional pins: held while free, "owned by" another tool once taken (spec section 15). */
 static const int16_t ADC_OPTIONAL_GPIOS[] = { 48, 53 };
+
+/* The logical channels' GPIOs, in channel order; the rows and the wiring help name them. */
+static const int16_t ADC_GPIOS[APP_ADC_CHANNEL_COUNT] = { 46, 47, 48, 53 };
 
 /* The tools a stop button can name, in tool-enum order; UART always runs and is never
  * stoppable, so it is left out. Run row N and stop button N both address this slot. */
@@ -287,6 +309,10 @@ struct app_panel {
     char spi_alert_text[TEXT_SIZE];    /* An op alert's text; alerts keep pointers. */
     bool spi_chip_armed;               /* Erase-chip's first tap; the second one runs it. */
 
+    /* The ADC scene has no editing state; a failed key press waits to be seen,
+     * as the other scenes' do. */
+    alert_t adc_alert;
+
     app_chrome_state_t chrome;      /* The AI button's chrome state; the UI loop owns it. */
     /* Button events posted from the button task and drained by the UI loop's tick:
      * one producer, one consumer; a slot holds event + 1, zero means empty. */
@@ -335,6 +361,9 @@ static void sync_ui(struct app_panel *panel)
     } else if (panel->scene == APP_PANEL_SCENE_SPI) {
         text_binds = SPI_TEXT_BINDS;
         mark_binds = SPI_MARK_BINDS;
+    } else if (panel->scene == APP_PANEL_SCENE_ADC) {
+        text_binds = ADC_TEXT_BINDS;
+        mark_binds = ADC_MARK_BINDS;
     } else {
         text_binds = SYSTEM_TEXT_BINDS;
         mark_binds = SYSTEM_MARK_BINDS;
@@ -639,13 +668,14 @@ static int gpio_fallback_tool(int16_t gpio)
     switch (gpio) {
     case 10: case 11: return APP_PIN_TOOL_UART;
     case 0:  case 1:  return APP_PIN_TOOL_I2C;
+    case 46: case 47: return APP_PIN_TOOL_ADC;
     case 55: case 19: case 53: case 48: return APP_PIN_TOOL_SPI;
     default: return -1;
     }
 }
 
-/* The scene a tool owns. UART, I2C and SPI have scenes; ADC and PWM arrive in
- * Tasks 9-10, so a tap on their pins does nothing for now. */
+/* The scene a tool owns. UART, I2C, SPI and ADC have scenes; PWM arrives in
+ * Task 10, so a tap on its pins does nothing for now. */
 static int tool_scene(app_pin_tool_t tool)
 {
     switch (tool) {
@@ -655,6 +685,8 @@ static int tool_scene(app_pin_tool_t tool)
         return APP_PANEL_SCENE_I2C;
     case APP_PIN_TOOL_SPI:
         return APP_PANEL_SCENE_SPI;
+    case APP_PIN_TOOL_ADC:
+        return APP_PANEL_SCENE_ADC;
     default:
         return -1;
     }
@@ -953,6 +985,77 @@ static void want_spi(struct app_panel *panel)
     want_spi_op_sheet(panel);
 }
 
+/* ---- ADC scene ---- */
+
+/* The ADC scene: the four channel rows, the state and capture lines and the
+ * Capture key's label. The run marker and the sheet's marks follow the
+ * snapshot; the sheet opens on its taps. A row shows the live value with its
+ * min/max/mean, or why it cannot: the channel is off, the tool is stopped, or
+ * the pin is held by another tool (the degraded case). */
+static void want_adc(struct app_panel *panel)
+{
+    const app_adc_state_t *adc = &panel->status.adc;
+    char text[TEXT_SIZE];
+    for (uint8_t ch = 0; ch < APP_ADC_CHANNEL_COUNT; ch++) {
+        const app_adc_channel_t *c = &adc->ch[ch];
+        if (!c->enabled) {
+            snprintf(text, sizeof(text), "CH%u %d  off", (unsigned)ch, (int)ADC_GPIOS[ch]);
+        } else if (!adc->running) {
+            snprintf(text, sizeof(text), "CH%u %d  --", (unsigned)ch, (int)ADC_GPIOS[ch]);
+        } else if (!c->active) {
+            snprintf(text, sizeof(text), "CH%u %d  no pin", (unsigned)ch, (int)ADC_GPIOS[ch]);
+        } else {
+            snprintf(text, sizeof(text), "CH%u %d  %4u mV  %4u/%4u/%4u%s", (unsigned)ch,
+                     (int)ADC_GPIOS[ch], (unsigned)c->mv, (unsigned)c->min_mv,
+                     (unsigned)c->max_mv, (unsigned)c->mean_mv, c->hold ? " HOLD" : "");
+        }
+        want_text(panel, TEXT_ADC_CH_FIRST + ch, text);
+    }
+    if (!adc->running) {
+        snprintf(text, sizeof(text), "Stopped");
+    } else {
+        snprintf(text, sizeof(text), "Sampling %" PRIu32 " S/s, avg x%u", adc->rate_hz,
+                 (unsigned)adc->averaging);
+    }
+    want_text(panel, TEXT_ADC_STATE, text);
+    switch (adc->capture_state) {
+    case APP_ADC_CAPTURE_ARMED:
+        snprintf(text, sizeof(text), "Capture armed: waiting for the trigger");
+        break;
+    case APP_ADC_CAPTURE_CAPTURING:
+        snprintf(text, sizeof(text), "Capturing: %" PRIu64 " samples", adc->capture_captured);
+        break;
+    case APP_ADC_CAPTURE_DONE:
+        if (adc->capture_partial) {
+            snprintf(text, sizeof(text), "Capture done: %" PRIu64 " samples, %" PRIu64 " dropped"
+                     " (partial)", adc->capture_captured, adc->capture_dropped);
+        } else {
+            snprintf(text, sizeof(text), "Capture done: %" PRIu64 " samples",
+                     adc->capture_captured);
+        }
+        break;
+    default:
+        text[0] = '\0';
+        break;
+    }
+    want_text(panel, TEXT_ADC_CAPTURE, text);
+    const bool capturing = adc->capture_state == APP_ADC_CAPTURE_ARMED ||
+                           adc->capture_state == APP_ADC_CAPTURE_CAPTURING;
+    want_text(panel, TEXT_ADC_CAPTURE_KEY, capturing ? "Stop" : "Capture");
+    want_note(panel, TEXT_ADC_NOTE, TEXT_ADC_ALERT, &panel->adc_alert, "");
+    panel->wanted[MARK_ADC_RUNMK] = adc->running;
+    panel->wanted[MARK_ADC_ON_RATE_1] = adc->rate_hz == 1;
+    panel->wanted[MARK_ADC_ON_RATE_10] = adc->rate_hz == 10;
+    panel->wanted[MARK_ADC_ON_RATE_50] = adc->rate_hz == 50;
+    panel->wanted[MARK_ADC_ON_RATE_200] = adc->rate_hz == 200;
+    panel->wanted[MARK_ADC_ON_AVG_1] = adc->averaging == 1;
+    panel->wanted[MARK_ADC_ON_AVG_4] = adc->averaging == 4;
+    panel->wanted[MARK_ADC_ON_AVG_16] = adc->averaging == 16;
+    panel->wanted[MARK_ADC_ON_AVG_64] = adc->averaging == 64;
+    panel->wanted[MARK_ADC_ON_CH_2] = adc->ch[2].enabled;
+    panel->wanted[MARK_ADC_ON_CH_3] = adc->ch[3].enabled;
+}
+
 static void qr_completed(esp_gsp_handle_t ui, uint16_t bind, gsp_err_t status, void *ctx)
 {
     (void)ui;
@@ -1086,8 +1189,9 @@ static void refresh_status(struct app_panel *panel)
 
 /* The AI button toggles between the two confirmed chrome states (R12): the strip visible
  * with the keys hidden, or the keys visible with the strip hidden. The status strip names
- * the tool and shows its key rate. UART shows its baud, I2C its bus rate in kHz and
- * SPI its clock; the system scene has no single tool, so its rate stays blank. The
+ * the tool and shows its key rate. UART shows its baud, I2C its bus rate in kHz,
+ * SPI its clock and ADC its live rate; the system scene has no single tool, so its rate
+ * stays blank. The
  * run marker and the lamps are authored static, so the panel does not touch them;
  * they hide with the strip container in the keys state. */
 static void sync_chrome(struct app_panel *panel)
@@ -1111,6 +1215,11 @@ static void sync_chrome(struct app_panel *panel)
         if (panel->status.spi.wiring_warning) {
             strncat(rate, "!", sizeof(rate) - strlen(rate) - 1);
         }
+        want_text(panel, TEXT_RATE, rate);
+    } else if (panel->scene == APP_PANEL_SCENE_ADC) {
+        want_text(panel, TEXT_STRIP_LABEL, "ADC");
+        char rate[16];
+        snprintf(rate, sizeof(rate), "%" PRIu32 " S/s", panel->status.adc.rate_hz);
         want_text(panel, TEXT_RATE, rate);
     } else {
         want_text(panel, TEXT_STRIP_LABEL, "System");
@@ -1228,6 +1337,8 @@ static void update_ui(struct app_panel *panel)
         want_i2c(panel);
     } else if (panel->scene == APP_PANEL_SCENE_SPI) {
         want_spi(panel);
+    } else if (panel->scene == APP_PANEL_SCENE_ADC) {
+        want_adc(panel);
     }
     panel->wanted[MARK_PAUSED] = panel->paused;
     sync_chrome(panel);
@@ -1282,6 +1393,9 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
     }
     if (panel->scene == APP_PANEL_SCENE_SPI) {
         age_alert(&panel->spi_alert); /* Elsewhere it waits to be seen. */
+    }
+    if (panel->scene == APP_PANEL_SCENE_ADC) {
+        age_alert(&panel->adc_alert); /* Elsewhere it waits to be seen. */
     }
     age_alert(&panel->serial_alert);
     if (panel->request_ticks > 0 && --panel->request_ticks == 0) {
@@ -1896,6 +2010,135 @@ static void handle_spi_action(struct app_panel *panel, const gsp_spi_call_event_
     }
 }
 
+/* ---- ADC scene handlers ---- */
+
+/* Start-Stop brings the voltmeter up or down. Against a running SPI the start
+ * succeeds degraded (the optional pins are simply not granted), so a failure
+ * here is a real one; the strip's run marker follows the next status, which
+ * this asks for at once so the tap shows immediately. */
+static void adc_startstop(struct app_panel *panel)
+{
+    const bool was_running = panel->status.adc.running;
+    const esp_err_t err =
+        was_running ? panel->ports.adc_stop(panel->ports.ctx)
+                    : panel->ports.adc_start(panel->ports.ctx);
+    if (err != ESP_OK) {
+        raise_alert(&panel->adc_alert, was_running ? "Stop failed" : "Start failed");
+    }
+    refresh_status(panel);
+}
+
+/* The Hold soft key freezes or releases every enabled channel at once; a row
+ * tap toggles a single channel (handle_adc_action's HOLD case). */
+static void adc_hold_all(struct app_panel *panel)
+{
+    const app_adc_state_t *adc = &panel->status.adc;
+    bool any = false;
+    bool all = true;
+    for (uint8_t ch = 0; ch < APP_ADC_CHANNEL_COUNT; ch++) {
+        if (!adc->ch[ch].enabled) {
+            continue;
+        }
+        any = true;
+        all = all && adc->ch[ch].hold;
+    }
+    if (!any) {
+        raise_alert(&panel->adc_alert, "No channel enabled");
+        return;
+    }
+    const bool on = !all;
+    for (uint8_t ch = 0; ch < APP_ADC_CHANNEL_COUNT; ch++) {
+        if (adc->ch[ch].enabled) {
+            panel->ports.adc_set_hold(panel->ports.ctx, ch, on);
+        }
+    }
+    refresh_status(panel);
+}
+
+/* The Capture soft key arms or stops. Arming reserves the PSRAM window, so a
+ * failure that is not "already" is reported; the state line follows the
+ * snapshot either way. */
+static void adc_capture_action(struct app_panel *panel)
+{
+    const app_adc_state_t *adc = &panel->status.adc;
+    if (!adc->running) {
+        raise_alert(&panel->adc_alert, "Start the tool first");
+        return;
+    }
+    if (adc->capture_state == APP_ADC_CAPTURE_ARMED ||
+            adc->capture_state == APP_ADC_CAPTURE_CAPTURING) {
+        const esp_err_t err = panel->ports.adc_capture_stop(panel->ports.ctx);
+        if (err != ESP_OK) {
+            raise_alert(&panel->adc_alert, "Stop failed");
+        }
+    } else {
+        const esp_err_t err = panel->ports.adc_capture_arm(panel->ports.ctx);
+        if (err == ESP_ERR_NO_MEM) {
+            raise_alert(&panel->adc_alert, "No memory for capture");
+        } else if (err != ESP_OK) {
+            raise_alert(&panel->adc_alert, "Capture refused");
+        }
+    }
+    refresh_status(panel);
+}
+
+static void handle_adc_action(struct app_panel *panel, const gsp_adc_call_event_t *call)
+{
+    switch (call->action) {
+    case GSP_ADC_ACTION_GEAR:
+        panel->wanted[MARK_ADC_SETTINGS_SHEET] = true;
+        break;
+    case GSP_ADC_ACTION_SETTINGS_CLOSE:
+        panel->wanted[MARK_ADC_SETTINGS_SHEET] = false;
+        break;
+    case GSP_ADC_ACTION_STARTSTOP:
+        adc_startstop(panel);
+        break;
+    case GSP_ADC_ACTION_HOLD_ALL:
+        adc_hold_all(panel);
+        break;
+    case GSP_ADC_ACTION_CAPTURE:
+        adc_capture_action(panel);
+        break;
+    case GSP_ADC_ACTION_HOLD:
+        /* A row tap: hold toggles only an enabled channel, so a tap on an "off"
+         * row does nothing rather than freezing a value nobody sees. */
+        if (call->arg < APP_ADC_CHANNEL_COUNT && panel->status.adc.ch[call->arg].enabled) {
+            panel->ports.adc_set_hold(panel->ports.ctx, (uint8_t)call->arg,
+                                      !panel->status.adc.ch[call->arg].hold);
+            refresh_status(panel); /* The row shows the HOLD flag at once. */
+        }
+        break;
+    case GSP_ADC_ACTION_RATE:
+        if (panel->ports.adc_set_rate(panel->ports.ctx, call->arg) != ESP_OK) {
+            raise_alert(&panel->adc_alert, "Rate not applied");
+        } else {
+            refresh_status(panel); /* The sheet's mark shows the new rate at once. */
+        }
+        break;
+    case GSP_ADC_ACTION_AVERAGING:
+        if (panel->ports.adc_set_averaging(panel->ports.ctx, (uint8_t)call->arg) != ESP_OK) {
+            raise_alert(&panel->adc_alert, "Averaging not applied");
+        } else {
+            refresh_status(panel); /* The sheet's mark shows the new mode at once. */
+        }
+        break;
+    case GSP_ADC_ACTION_ENABLE:
+        /* The optional-channel toggles: CH2 (GPIO48) and CH3 (GPIO53), which
+         * the SPI tool takes when it runs. */
+        if (call->arg < APP_ADC_CHANNEL_COUNT) {
+            const bool on = !panel->status.adc.ch[call->arg].enabled;
+            if (panel->ports.adc_set_channel_enabled(panel->ports.ctx, (uint8_t)call->arg,
+                                                     on) != ESP_OK) {
+                raise_alert(&panel->adc_alert, "Channel not applied");
+            } else {
+                refresh_status(panel); /* The row and the sheet's mark follow at once. */
+            }
+        }
+        break;
+    }
+}
+
 static void handle_system_action(struct app_panel *panel, const gsp_system_call_event_t *call)
 {
     switch (call->action) {
@@ -1936,6 +2179,9 @@ static void handle_event(esp_gsp_handle_t ui, const esp_gsp_event_t *event, void
         if (panel->scene != APP_PANEL_SCENE_SPI) {
             drop_key_alerts(&panel->spi_alert); /* Not news while off the SPI view. */
         }
+        if (panel->scene != APP_PANEL_SCENE_ADC) {
+            drop_key_alerts(&panel->adc_alert); /* Not news while off the ADC view. */
+        }
         panel->ports.scene_changed(panel->ports.ctx, event->scene_id);
         refresh_status(panel); /* The connection details are fetched and forgotten here. */
         resync_all(panel);
@@ -1960,6 +2206,12 @@ static void handle_event(esp_gsp_handle_t ui, const esp_gsp_event_t *event, void
     gsp_spi_call_event_t spi_call;
     if (gsp_spi_event_decode_call(event, &spi_call)) {
         handle_spi_action(panel, &spi_call);
+        update_ui(panel);
+        return;
+    }
+    gsp_adc_call_event_t adc_call;
+    if (gsp_adc_event_decode_call(event, &adc_call)) {
+        handle_adc_action(panel, &adc_call);
         update_ui(panel);
         return;
     }
@@ -2013,7 +2265,9 @@ esp_gsp_err_t app_panel_create(esp_gsp_handle_t ui, const app_panel_ports_t *por
             !ports->i2c_set_rate || !ports->i2c_transfer || !ports->spi_start ||
             !ports->spi_stop || !ports->spi_jedec || !ports->spi_set_clock ||
             !ports->spi_read || !ports->spi_program || !ports->spi_erase_sector ||
-            !ports->spi_erase_chip) {
+            !ports->spi_erase_chip || !ports->adc_start || !ports->adc_stop ||
+            !ports->adc_set_rate || !ports->adc_set_averaging || !ports->adc_set_channel_enabled ||
+            !ports->adc_set_hold || !ports->adc_capture_arm || !ports->adc_capture_stop) {
         return ESP_GSP_ERR_INVALID_ARG;
     }
     struct app_panel *panel = calloc(1, sizeof(*panel));

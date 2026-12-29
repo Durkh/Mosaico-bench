@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <string.h>
 
+#include "app_adc.h"
+#include "app_adc_web.h"
 #include "app_auth.h"
 #include "app_display.h"
 #include "app_i2c.h"
@@ -128,6 +130,10 @@ static const app_web_tool_t web_tools[] = {
       .op = app_i2c_web_op, .ctx = NULL },
     { .name = "spi", .start = app_spi_web_start, .stop = app_spi_web_stop,
       .op = app_spi_web_op, .ctx = NULL },
+    /* The ADC streams a finished capture to the viewer that asked for it; pump is
+     * its streaming hook (see the app_web README, "Tool streaming"). */
+    { .name = "adc", .start = app_adc_web_start, .stop = app_adc_web_stop,
+      .op = app_adc_web_op, .pump = app_adc_web_pump, .ctx = NULL },
 };
 
 static void start_web(void)
@@ -222,6 +228,10 @@ void app_main(void)
     /* The SPI flash instrument likewise borrows the record; it runs fully on the
      * caller's task, so there is no worker task to start. */
     (void)succeeded(app_spi_setup(application.record), "spi");
+    /* The ADC voltmeter borrows the record for its capture entries and starts its
+     * capture and live-sampler tasks here; it owns no pins until something starts
+     * it (the panel scene or the web tool). */
+    (void)succeeded(app_adc_setup(application.record), "adc");
     iris_ota_support_start(); /* From here on Vibe Mode can be entered. */
     (void)succeeded(create_auth(), "PIN");
     start_web();

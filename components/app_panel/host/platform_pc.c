@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "app_adc.h"
 #include "app_panel.h"
 #include "app_pins.h"
 #include "app_record_tools.h"
@@ -20,6 +21,8 @@
 #define QR_MAX_VERSION     10
 #define BUTTON_SCRIPT_MS   1000 /* BENCH_SIM_BUTTON: one scripted press per second. */
 #define SPI_MEM_SIZE       0x10000 /* The fake flash: 64 KiB, four 4 KiB sectors. */
+#define SIM_ADC_CAPTURE_RATE_HZ 10000 /* The scripted capture's combined rate. */
+#define SIM_ADC_CAPTURE_FRAMES  4096  /* The scripted capture's window, in frames. */
 
 typedef struct {
     uint32_t at_ms;
@@ -84,6 +87,31 @@ static struct {
         uint8_t jedec[3];
         uint8_t mem[SPI_MEM_SIZE];
     } spi;
+    /* The scripted ADC voltmeter: the ports fake the SAR with deterministic
+     * signals (see scripted_mv), track min/max/mean per channel, freeze held
+     * channels and progress a capture on its own, so the live rows and the
+     * capture lines work in the simulator. The pin grant itself belongs to the
+     * arbiter, scripted through BENCH_SIM_TOOLS as for every tool. */
+    struct {
+        bool running;
+        uint32_t rate_hz;
+        uint8_t averaging;
+        bool chan_enabled[APP_ADC_CHANNEL_COUNT];
+        bool chan_hold[APP_ADC_CHANNEL_COUNT];
+        bool frozen[APP_ADC_CHANNEL_COUNT]; /* A held channel keeps its last value. */
+        bool seen[APP_ADC_CHANNEL_COUNT];   /* A channel has shown a value once. */
+        uint16_t frozen_mv[APP_ADC_CHANNEL_COUNT];
+        uint16_t min_mv[APP_ADC_CHANNEL_COUNT];
+        uint16_t max_mv[APP_ADC_CHANNEL_COUNT];
+        uint16_t mean_mv[APP_ADC_CHANNEL_COUNT];
+        app_adc_capture_state_t capture_state;
+        uint64_t capture_start_ms; /* When the capture armed (or triggered), sim time. */
+        uint64_t captured;
+        uint64_t dropped;
+        bool partial;
+        size_t trigger_index;
+        uint8_t capture_channels;
+    } adc;
     uint8_t chunk[UART_CHUNK + 1];
     uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_MAX_VERSION)];
     uint8_t qr_work[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_MAX_VERSION)];
@@ -199,6 +227,111 @@ static void advance_net(void)
     }
 }
 
+/* One scripted live sample, deterministic in time so a screenshot reproduces:
+ * ch0 a triangle around mid-scale, ch1 a square wave, ch2 a slow ramp, ch3 a
+ * slower triangle -- all inside the 0..3300 mV the wiring help warns about. */
+static uint16_t scripted_mv(uint8_t ch, uint64_t ms)
+{
+    switch (ch) {
+    case 0: { /* Triangle 750..2550 mV over 4 s. */
+        const uint64_t t = ms % 4000;
+        return (uint16_t)(t < 2000 ? 750 + t * 9 / 10 : 2550 - (t - 2000) * 9 / 10);
+    }
+    case 1: /* Square 600/2400 mV, one second each way. */
+        return (ms / 1000) % 2 == 0 ? 600 : 2400;
+    case 2: /* Ramp 300..2900 mV over 8 s. */
+        return (uint16_t)(300 + (ms % 8000) * 13 / 40);
+    default: { /* Triangle 1200..2100 mV over 6 s. */
+        const uint64_t t = ms % 6000;
+        return (uint16_t)(t < 3000 ? 1200 + t * 3 / 10 : 2100 - (t - 3000) * 3 / 10);
+    }
+    }
+}
+
+/* Fills granted[] with the channels the arbiter's ADC grant holds; a channel
+ * without its pin is a "no pin" row, as on a degraded start. */
+static void adc_granted(bool granted[APP_ADC_CHANNEL_COUNT])
+{
+    granted[0] = granted[1] = granted[2] = granted[3] = false;
+    app_pins_grant_t grants[APP_PIN_TOOL_COUNT];
+    if (app_pins_snapshot(grants, APP_PIN_TOOL_COUNT) != (size_t)APP_PIN_TOOL_COUNT) {
+        return;
+    }
+    const app_pins_grant_t *adc = &grants[APP_PIN_TOOL_ADC];
+    if (!adc->running) {
+        return;
+    }
+    for (uint8_t i = 0; i < adc->npins; i++) {
+        switch (adc->pins[i]) {
+        case 46: granted[0] = true; break;
+        case 47: granted[1] = true; break;
+        case 48: granted[2] = true; break;
+        case 53: granted[3] = true; break;
+        default: break;
+        }
+    }
+}
+
+/* Fills the ADC snapshot from the scripted signals: live rows with min/max/mean
+ * tracked since start, per-channel hold freezing the displayed value, and the
+ * capture state the scripted capture has reached. active follows the arbiter's
+ * grant, so a degraded start shows the optional channels without their pins. */
+static void adc_fill(app_adc_state_t *out, uint64_t now_ms)
+{
+    memset(out, 0, sizeof(*out));
+    out->running = device.adc.running;
+    out->rate_hz = device.adc.rate_hz;
+    out->averaging = device.adc.averaging;
+    bool granted[APP_ADC_CHANNEL_COUNT];
+    adc_granted(granted);
+    for (uint8_t ch = 0; ch < APP_ADC_CHANNEL_COUNT; ch++) {
+        app_adc_channel_t *c = &out->ch[ch];
+        c->enabled = device.adc.chan_enabled[ch];
+        c->hold = device.adc.chan_hold[ch];
+        c->active = device.adc.running && granted[ch];
+        if (!c->active) {
+            continue;
+        }
+        uint16_t mv = scripted_mv(ch, now_ms);
+        if (c->hold) {
+            if (!device.adc.frozen[ch]) {
+                device.adc.frozen[ch] = true;
+                device.adc.frozen_mv[ch] = mv;
+            }
+            mv = device.adc.frozen_mv[ch];
+        } else {
+            device.adc.frozen[ch] = false;
+            if (mv < device.adc.min_mv[ch]) {
+                device.adc.min_mv[ch] = mv;
+            }
+            if (mv > device.adc.max_mv[ch]) {
+                device.adc.max_mv[ch] = mv;
+            }
+            if (!device.adc.seen[ch]) {
+                device.adc.seen[ch] = true;
+                device.adc.mean_mv[ch] = mv;
+            } else {
+                device.adc.mean_mv[ch] = (uint16_t)((device.adc.mean_mv[ch] * 3 + mv) / 4);
+            }
+        }
+        c->mv = mv;
+        c->min_mv = device.adc.min_mv[ch];
+        c->max_mv = device.adc.max_mv[ch];
+        c->mean_mv = device.adc.mean_mv[ch];
+    }
+    out->capture_state = device.adc.capture_state;
+    out->capture_rate_hz = SIM_ADC_CAPTURE_RATE_HZ;
+    out->capture_channels = device.adc.capture_channels;
+    out->capture_fed = device.adc.captured + device.adc.dropped;
+    out->capture_captured = device.adc.captured;
+    out->capture_dropped = device.adc.dropped;
+    out->capture_partial = device.adc.partial;
+    out->capture_trigger_index = device.adc.trigger_index;
+    for (uint8_t i = 0; i < device.adc.capture_channels; i++) {
+        out->capture_map[i] = i;
+    }
+}
+
 static void produce(esp_gsp_handle_t ui, void *ctx)
 {
     (void)ui;
@@ -220,6 +353,25 @@ static void produce(esp_gsp_handle_t ui, void *ctx)
         const uint8_t payload[3] = { 2, 0x50, 0x68 }; /* A count byte, then addresses. */
         sim_record_op(APP_I2C_OP_SCAN, 0, 0, payload, sizeof(payload));
         fprintf(stderr, "panel_backend: i2c scan found 0x50, 0x68\n");
+    }
+    /* The scripted capture: after a moment it triggers, fills its window at the
+     * scripted rate and ends clean, so the capture lines work in the sim. */
+    if (device.adc.running) {
+        const uint64_t spent_ms = elapsed_ms - device.adc.capture_start_ms;
+        if (device.adc.capture_state == APP_ADC_CAPTURE_ARMED && spent_ms >= 1000) {
+            device.adc.capture_state = APP_ADC_CAPTURE_CAPTURING;
+            device.adc.capture_start_ms = elapsed_ms;
+            fprintf(stderr, "panel_backend: adc capture triggered\n");
+        } else if (device.adc.capture_state == APP_ADC_CAPTURE_CAPTURING) {
+            device.adc.captured = spent_ms * SIM_ADC_CAPTURE_RATE_HZ / 1000;
+            if (device.adc.captured >= SIM_ADC_CAPTURE_FRAMES) {
+                device.adc.captured = SIM_ADC_CAPTURE_FRAMES;
+                device.adc.capture_state = APP_ADC_CAPTURE_DONE;
+                device.adc.trigger_index = 512;
+                fprintf(stderr, "panel_backend: adc capture done: %" PRIu64 " samples\n",
+                        device.adc.captured);
+            }
+        }
     }
     if (device.sim_button != APP_CHROME_NONE && elapsed_ms >= device.next_button_ms) {
         device.next_button_ms = elapsed_ms + BUTTON_SCRIPT_MS;
@@ -258,6 +410,7 @@ static void port_status(void *ctx, app_panel_status_t *out)
     out->spi.wiring_warning = device.spi.clock_hz > APP_SPI_CLOCK_WARN_HZ;
     out->spi.have_jedec = device.spi.have_jedec;
     memcpy(out->spi.jedec, device.spi.jedec, sizeof(out->spi.jedec));
+    adc_fill(&out->adc, gsp_sim_bridge_time_ms() - device.started_ms);
     out->rx_bytes = device.rx_bytes;
     out->overruns = device.overruns;
     out->pin = "000042";
@@ -358,6 +511,10 @@ static esp_err_t port_stop_tool(void *ctx, int tool)
     if (tool == APP_PIN_TOOL_SPI) {
         /* The same ownership: the fake flash goes down with its grant. */
         device.spi.running = false;
+    }
+    if (tool == APP_PIN_TOOL_ADC) {
+        /* The same ownership: the fake voltmeter goes down with its grant. */
+        device.adc.running = false;
     }
     return app_pins_stop((app_pin_tool_t)tool);
 }
@@ -556,6 +713,118 @@ static esp_err_t port_spi_erase_chip(void *ctx, bool confirmed)
     return ESP_OK;
 }
 
+/* The scripted ADC voltmeter. The sim has no SAR to drive, so the ports fake
+ * one: the live rows come from the scripted signals (see adc_fill) and a
+ * capture arms, triggers and completes on its own (see produce). The pin grant
+ * itself belongs to the arbiter, scripted through BENCH_SIM_TOOLS as for every
+ * tool; a start against a running SPI succeeds degraded there. */
+static esp_err_t port_adc_start(void *ctx)
+{
+    (void)ctx;
+    fprintf(stderr, "panel_backend: adc start\n");
+    device.adc.running = true;
+    for (uint8_t ch = 0; ch < APP_ADC_CHANNEL_COUNT; ch++) {
+        device.adc.min_mv[ch] = UINT16_MAX;
+        device.adc.max_mv[ch] = 0;
+        device.adc.seen[ch] = false;
+        device.adc.frozen[ch] = false;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t port_adc_stop(void *ctx)
+{
+    (void)ctx;
+    fprintf(stderr, "panel_backend: adc stop\n");
+    device.adc.running = false;
+    return ESP_OK;
+}
+
+static esp_err_t port_adc_set_rate(void *ctx, uint32_t hz)
+{
+    if (hz < APP_ADC_RATE_MIN_HZ || hz > APP_ADC_RATE_MAX_HZ) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    device.adc.rate_hz = hz;
+    fprintf(stderr, "panel_backend: adc rate %" PRIu32 " S/s\n", hz);
+    return ESP_OK;
+}
+
+static esp_err_t port_adc_set_averaging(void *ctx, uint8_t n)
+{
+    if (n != 1 && n != 4 && n != 16 && n != 64) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    device.adc.averaging = n;
+    fprintf(stderr, "panel_backend: adc averaging x%u\n", (unsigned)n);
+    return ESP_OK;
+}
+
+static esp_err_t port_adc_set_channel_enabled(void *ctx, uint8_t ch, bool on)
+{
+    if (ch >= APP_ADC_CHANNEL_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    device.adc.chan_enabled[ch] = on;
+    fprintf(stderr, "panel_backend: adc ch%u %s\n", (unsigned)ch, on ? "enabled" : "disabled");
+    return ESP_OK;
+}
+
+static esp_err_t port_adc_set_hold(void *ctx, uint8_t ch, bool on)
+{
+    if (ch >= APP_ADC_CHANNEL_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    device.adc.chan_hold[ch] = on;
+    return ESP_OK;
+}
+
+static esp_err_t port_adc_capture_arm(void *ctx)
+{
+    if (!device.adc.running) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (device.adc.capture_state == APP_ADC_CAPTURE_ARMED ||
+        device.adc.capture_state == APP_ADC_CAPTURE_CAPTURING) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    bool granted[APP_ADC_CHANNEL_COUNT];
+    adc_granted(granted);
+    uint8_t planes = 0;
+    for (uint8_t ch = 0; ch < APP_ADC_CHANNEL_COUNT; ch++) {
+        if (device.adc.chan_enabled[ch] && granted[ch]) {
+            planes++;
+        }
+    }
+    fprintf(stderr, "panel_backend: adc capture armed on %u plane%s\n", (unsigned)planes,
+            planes == 1 ? "" : "s");
+    device.adc.capture_state = APP_ADC_CAPTURE_ARMED;
+    device.adc.capture_start_ms = gsp_sim_bridge_time_ms() - device.started_ms;
+    device.adc.captured = 0;
+    device.adc.dropped = 0;
+    device.adc.partial = false;
+    device.adc.trigger_index = 0;
+    device.adc.capture_channels = planes;
+    return ESP_OK;
+}
+
+static esp_err_t port_adc_capture_stop(void *ctx)
+{
+    if (device.adc.capture_state != APP_ADC_CAPTURE_ARMED &&
+        device.adc.capture_state != APP_ADC_CAPTURE_CAPTURING) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const bool was_capturing = device.adc.capture_state == APP_ADC_CAPTURE_CAPTURING;
+    fprintf(stderr, "panel_backend: adc capture stopped early\n");
+    device.adc.capture_state = APP_ADC_CAPTURE_DONE;
+    if (was_capturing) {
+        /* The unfilled frames count as dropped, never silent, as on the device. */
+        device.adc.dropped += SIM_ADC_CAPTURE_FRAMES - device.adc.captured;
+        device.adc.partial = true;
+    }
+    return ESP_OK;
+}
+
 static esp_err_t port_qr(void *ctx, const char *text, uint8_t *modules, size_t cap, int *size)
 {
     (void)ctx;
@@ -709,6 +978,10 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
     device.uart = APP_UART_SETTINGS_DEFAULT;
     device.i2c.rate_hz = APP_I2C_RATE_DEFAULT_HZ; /* The driver's rate at start. */
     device.spi.clock_hz = APP_SPI_CLOCK_DEFAULT_HZ; /* The driver's clock at start. */
+    device.adc.rate_hz = APP_ADC_RATE_DEFAULT_HZ; /* The driver's rate at start. */
+    device.adc.averaging = 1; /* The driver's averaging at start. */
+    device.adc.chan_enabled[0] = true; /* GPIO46/47 are the required pins; 48/53 opt-in. */
+    device.adc.chan_enabled[1] = true;
     memset(device.spi.mem, 0xFF, sizeof(device.spi.mem)); /* A fresh, erased part. */
     device.started_ms = device.net_since_ms = gsp_sim_bridge_time_ms();
     device.next_button_ms = BUTTON_SCRIPT_MS; /* The first scripted press waits 1 s. */
@@ -741,6 +1014,14 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
         .spi_program = port_spi_program,
         .spi_erase_sector = port_spi_erase_sector,
         .spi_erase_chip = port_spi_erase_chip,
+        .adc_start = port_adc_start,
+        .adc_stop = port_adc_stop,
+        .adc_set_rate = port_adc_set_rate,
+        .adc_set_averaging = port_adc_set_averaging,
+        .adc_set_channel_enabled = port_adc_set_channel_enabled,
+        .adc_set_hold = port_adc_set_hold,
+        .adc_capture_arm = port_adc_capture_arm,
+        .adc_capture_stop = port_adc_capture_stop,
     };
     const esp_gsp_err_t panel_err = app_panel_create(ui, &ports, &device.panel);
     if (panel_err != ESP_GSP_OK) {

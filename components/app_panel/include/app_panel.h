@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "app_adc.h"
 #include "app_i2c.h"
 #include "app_net.h"
 #include "app_panel_chrome.h"
@@ -21,13 +22,14 @@ extern "C" {
 /* Scene indices of the multi-scene bundle. The tool scenes append in Tasks
  * 7-10 in this order: uart, i2c, spi, adc, pwm, system; the system scene
  * stays last. The bundle is authored as ui/uart.json + ui/i2c.json +
- * ui/spi.json + ui/system.json in that positional order. */
+ * ui/spi.json + ui/adc.json + ui/system.json in that positional order. */
 typedef enum {
     APP_PANEL_SCENE_UART = 0,
     APP_PANEL_SCENE_I2C = 1,
     APP_PANEL_SCENE_SPI = 2,
-    APP_PANEL_SCENE_SYSTEM = 3,
-    APP_PANEL_SCENE_COUNT = 4,
+    APP_PANEL_SCENE_ADC = 3,
+    APP_PANEL_SCENE_SYSTEM = 4,
+    APP_PANEL_SCENE_COUNT = 5,
 } app_panel_scene_t;
 
 typedef struct {
@@ -35,6 +37,7 @@ typedef struct {
     app_uart_settings_t uart;   /* The settings in force, not the last ones requested. */
     app_i2c_state_t i2c;        /* The I2C tool's state; the owner copies app_i2c_snapshot(). */
     app_spi_state_t spi;        /* The SPI tool's state; the owner copies app_spi_snapshot(). */
+    app_adc_state_t adc;        /* The ADC tool's state; the owner copies app_adc_snapshot(). */
     uint64_t rx_bytes;
     uint32_t overruns;          /* Times data was lost; the hardware does not count bytes. */
     const char *pin;            /* Borrowed until the next status call. */
@@ -87,6 +90,20 @@ typedef struct {
     esp_err_t (*spi_program)(void *ctx, uint32_t addr, const uint8_t *data, size_t len);
     esp_err_t (*spi_erase_sector)(void *ctx, uint32_t addr);
     esp_err_t (*spi_erase_chip)(void *ctx, bool confirmed);
+    /* The ADC voltmeter scene. start takes the {46,47}(+{48,53} when free)
+     * grant and brings the SAR up; against a running SPI it succeeds degraded
+     * (the optional pins are simply not granted), never a confirm-refuse.
+     * capture_arm reserves the PSRAM window and waits for the trigger
+     * (ESP_ERR_NO_MEM when it cannot); capture_stop asks for an early finish.
+     * The readings and the capture state arrive through status(). */
+    esp_err_t (*adc_start)(void *ctx);
+    esp_err_t (*adc_stop)(void *ctx);
+    esp_err_t (*adc_set_rate)(void *ctx, uint32_t hz);
+    esp_err_t (*adc_set_averaging)(void *ctx, uint8_t n);
+    esp_err_t (*adc_set_channel_enabled)(void *ctx, uint8_t ch, bool on);
+    esp_err_t (*adc_set_hold)(void *ctx, uint8_t ch, bool on);
+    esp_err_t (*adc_capture_arm)(void *ctx); /* Reserves the window; returns at once. */
+    esp_err_t (*adc_capture_stop)(void *ctx);
 } app_panel_ports_t;
 
 typedef struct app_panel *app_panel_handle_t;

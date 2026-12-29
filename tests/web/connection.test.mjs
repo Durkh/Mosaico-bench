@@ -18,8 +18,17 @@ function entry(next, text = "x") {
   return frame.buffer;
 }
 
+/* A capture wire frame: type 3, the u16 LE sequence, then the payload bytes. */
+function captureFrame(seq, payload) {
+  const frame = new DataView(new ArrayBuffer(3 + payload.length));
+  frame.setUint8(0, 3);
+  frame.setUint16(1, seq, true);
+  new Uint8Array(frame.buffer, 3).set(payload);
+  return frame.buffer;
+}
+
 /* A device with scripted answers, and timers that run only when told to. */
-function setUp({ session = 204, login = 204 } = {}) {
+function setUp({ session = 204, login = 204, onCapture } = {}) {
   const device = { session, login, sockets: [], timers: [], states: [], entries: [], messages: [], posts: [] };
   class FakeSocket {
     constructor(url) {
@@ -51,6 +60,7 @@ function setUp({ session = 204, login = 204 } = {}) {
     onEntry: (item, live) => device.entries.push({ ...item, live }),
     onMessage: (message) => device.messages.push(message),
     onState: (state) => device.states.push(state),
+    onCapture,
   });
   /* Runs the retry, not the timers that watch for silence. */
   device.retry = async () => {
@@ -292,4 +302,31 @@ test("malformed text counts as a lost connection too", async () => {
   device.socket().hello(BOOT_A, true);
   device.socket().binary("null");
   assert.equal(device.states.at(-1), "lost");
+});
+
+test("capture chunks reach the capture sink, not the record or the messages", async () => {
+  const chunks = [];
+  const device = await connected({ onCapture: (chunk) => chunks.push(chunk) });
+  device.socket().binary(captureFrame(0, new Uint8Array([1, 2, 3, 4])));
+  device.socket().binary(captureFrame(1, new Uint8Array([5, 6])));
+  assert.deepEqual(chunks, [
+    { seq: 0, payload: new Uint8Array([1, 2, 3, 4]) },
+    { seq: 1, payload: new Uint8Array([5, 6]) },
+  ]);
+  assert.equal(device.states.at(-1), "open", "the connection stays up");
+  assert.deepEqual(device.messages.filter((m) => m.t === "error"), [], "no error surfaces");
+  assert.deepEqual(device.entries, [], "a capture chunk is not a record entry");
+  /* The cursor moves only for record entries, so a capture never disturbs the resume. */
+  device.socket().drop();
+  await device.retry();
+  device.socket().hello(BOOT_A, true);
+  assert.deepEqual(JSON.parse(device.socket().sent[0]), { t: "open", proto: 2, boot: BOOT_A, cursor: 0 });
+});
+
+test("without a capture sink a capture chunk counts as bad data", async () => {
+  const device = await connected();
+  device.socket().binary(captureFrame(0, new Uint8Array([1])));
+  assert.equal(device.states.at(-1), "lost", "the connection drops");
+  assert.equal(device.socket().closed, true);
+  assert.deepEqual(device.messages.at(-1), { t: "error", code: "bad_data" });
 });

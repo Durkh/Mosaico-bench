@@ -1,0 +1,990 @@
+{
+ "screen": "adc",
+ "w": 480,
+ "h": 480,
+ "screen_bg": "#000000",
+ "font": "fonts/DejaVuSansCondensed.ttf",
+ "default_font_size": 17,
+ "swipe": true,
+ "styles": {
+  "strip_name": {
+   "font": "fonts/DejaVuSansCondensed-Bold.ttf",
+   "font_size": 16,
+   "fg_color": "#EFECE4"
+  },
+  "strip_meta": {
+   "font": "fonts/DejaVuSansMono.ttf",
+   "font_size": 14,
+   "fg_color": "#A5A198",
+   "text_align": "right"
+  },
+  "gear": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 18,
+   "fg_color": "#A5A198"
+  },
+  "small": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 15,
+   "fg_color": "#A5A198"
+  },
+  "alert": {
+   "font": "fonts/DejaVuSansCondensed-Bold.ttf",
+   "font_size": 15,
+   "fg_color": "#FF7A3D"
+  },
+  "heading": {
+   "font": "fonts/DejaVuSansCondensed-Bold.ttf",
+   "font_size": 19,
+   "fg_color": "#EFECE4"
+  },
+  "title_mono": {
+   "font": "fonts/DejaVuSansMono-Bold.ttf",
+   "font_size": 22,
+   "fg_color": "#EFECE4"
+  },
+  "value": {
+   "font": "fonts/DejaVuSansMono.ttf",
+   "font_size": 15,
+   "fg_color": "#EFECE4"
+  },
+  "adc_row": {
+   "font": "fonts/DejaVuSansMono.ttf",
+   "font_size": 14,
+   "fg_color": "#EFECE4",
+   "bg_color": "#1A1917",
+   "border_color": "#4A4741",
+   "border_width": 1,
+   "radius": 6,
+   "text_align": "left",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}"
+  },
+  "key": {
+   "font": "fonts/DejaVuSansCondensed.ttf",
+   "font_size": 20,
+   "fg_color": "#EFECE4",
+   "bg_color": "#23221F",
+   "border_color": "#4A4741",
+   "border_width": 1,
+   "radius": 16,
+   "text_align": "center"
+  },
+  "key_mono": {
+   "font": "fonts/DejaVuSansMono.ttf",
+   "font_size": 18,
+   "fg_color": "#EFECE4",
+   "bg_color": "#23221F",
+   "border_color": "#4A4741",
+   "border_width": 1,
+   "radius": 14,
+   "text_align": "center"
+  },
+  "on_mono": {
+   "font": "fonts/DejaVuSansMono-Bold.ttf",
+   "font_size": 18,
+   "fg_color": "#000000",
+   "bg_color": "#EFECE4",
+   "radius": 14,
+   "text_align": "center"
+  }
+ },
+ "objects": [
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 0,
+   "y": 0,
+   "w": 480,
+   "h": 38,
+   "name": "strip",
+   "bind": "strip",
+   "bind_target": "visible",
+   "hidden": false
+  },
+  {
+   "type": "container",
+   "parent_name": "strip",
+   "x": 0,
+   "y": 0,
+   "w": 480,
+   "h": 38,
+   "bg_color": "#000000"
+  },
+  {
+   "type": "container",
+   "parent_name": "strip",
+   "x": 0,
+   "y": 37,
+   "w": 480,
+   "h": 1,
+   "bg_color": "#3A3833"
+  },
+  {
+   "type": "label",
+   "parent_name": "strip",
+   "x": 32,
+   "y": 10,
+   "w": 76,
+   "h": 22,
+   "style": "strip_name",
+   "text": "",
+   "name": "strip_label",
+   "bind": "strip_label",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}"
+  },
+  {
+   "type": "container",
+   "parent_name": "strip",
+   "x": 114,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#FF7A3D",
+   "radius": 2,
+   "name": "runmk",
+   "bind": "runmk",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "container",
+   "parent_name": "strip",
+   "x": 130,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#4A4741",
+   "radius": 4,
+   "name": "dot_0"
+  },
+  {
+   "type": "container",
+   "parent_name": "strip",
+   "x": 143,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#4A4741",
+   "radius": 4,
+   "name": "dot_1"
+  },
+  {
+   "type": "container",
+   "parent_name": "strip",
+   "x": 156,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#4A4741",
+   "radius": 4,
+   "name": "dot_2"
+  },
+  {
+   "type": "container",
+   "parent_name": "strip",
+   "x": 169,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#FF7A3D",
+   "radius": 4,
+   "name": "dot_3"
+  },
+  {
+   "type": "container",
+   "parent_name": "strip",
+   "x": 182,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#4A4741",
+   "radius": 4,
+   "name": "dot_4"
+  },
+  {
+   "type": "container",
+   "parent_name": "strip",
+   "x": 195,
+   "y": 16,
+   "w": 8,
+   "h": 8,
+   "bg_color": "#4A4741",
+   "radius": 4,
+   "name": "dot_5"
+  },
+  {
+   "type": "label",
+   "parent_name": "strip",
+   "x": 250,
+   "y": 10,
+   "w": 118,
+   "h": 22,
+   "style": "strip_meta",
+   "text": "",
+   "name": "rate",
+   "bind": "rate",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}"
+  },
+  {
+   "type": "button",
+   "parent_name": "strip",
+   "x": 406,
+   "y": 7,
+   "w": 34,
+   "h": 26,
+   "style": "gear",
+   "text": "\u2699",
+   "callback": "gear"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 42,
+   "w": 436,
+   "h": 20,
+   "style": "heading",
+   "text": "ADC voltmeter"
+  },
+  {
+   "type": "button",
+   "parent": -1,
+   "x": 18,
+   "y": 68,
+   "w": 444,
+   "h": 26,
+   "style": "adc_row",
+   "text": "",
+   "name": "ch_0",
+   "bind": "ch_0",
+   "bind_target": "text",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "hold",
+     "arg": 0
+    }
+   ]
+  },
+  {
+   "type": "button",
+   "parent": -1,
+   "x": 18,
+   "y": 98,
+   "w": 444,
+   "h": 26,
+   "style": "adc_row",
+   "text": "",
+   "name": "ch_1",
+   "bind": "ch_1",
+   "bind_target": "text",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "hold",
+     "arg": 1
+    }
+   ]
+  },
+  {
+   "type": "button",
+   "parent": -1,
+   "x": 18,
+   "y": 128,
+   "w": 444,
+   "h": 26,
+   "style": "adc_row",
+   "text": "",
+   "name": "ch_2",
+   "bind": "ch_2",
+   "bind_target": "text",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "hold",
+     "arg": 2
+    }
+   ]
+  },
+  {
+   "type": "button",
+   "parent": -1,
+   "x": 18,
+   "y": 158,
+   "w": 444,
+   "h": 26,
+   "style": "adc_row",
+   "text": "",
+   "name": "ch_3",
+   "bind": "ch_3",
+   "bind_target": "text",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "hold",
+     "arg": 3
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 192,
+   "w": 436,
+   "h": 20,
+   "style": "small",
+   "text": "",
+   "name": "state",
+   "bind": "state",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 214,
+   "w": 436,
+   "h": 20,
+   "style": "small",
+   "text": "",
+   "name": "capture_state",
+   "bind": "capture_state",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 238,
+   "w": 436,
+   "h": 20,
+   "style": "small",
+   "text": "",
+   "name": "note",
+   "bind": "note",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u2026"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 238,
+   "w": 436,
+   "h": 20,
+   "style": "alert",
+   "text": "",
+   "name": "alert",
+   "bind": "alert",
+   "bind_target": "text",
+   "font_charset": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u2026"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 268,
+   "w": 436,
+   "h": 20,
+   "style": "small",
+   "text": "Wiring: keep the source impedance low."
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 288,
+   "w": 436,
+   "h": 20,
+   "style": "small",
+   "text": "Never exceed 3.3 V; floating pins read noise."
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 308,
+   "w": 436,
+   "h": 20,
+   "style": "small",
+   "text": "GPIO53 is ADC2: Wi-Fi interferes."
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 332,
+   "w": 436,
+   "h": 20,
+   "style": "value",
+   "text": "H1 P2=46  H1 P4=47  H2 P4=48  H2 P2=53"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 354,
+   "w": 436,
+   "h": 20,
+   "style": "small",
+   "text": "53 is optional and yields to SPI. Tap a"
+  },
+  {
+   "type": "label",
+   "parent": -1,
+   "x": 22,
+   "y": 372,
+   "w": 436,
+   "h": 20,
+   "style": "small",
+   "text": "channel row to hold its value."
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 0,
+   "y": 398,
+   "w": 480,
+   "h": 70,
+   "bg_color": "#000000",
+   "name": "softkeys",
+   "bind": "softkeys",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "container",
+   "parent_name": "softkeys",
+   "x": 0,
+   "y": 0,
+   "w": 480,
+   "h": 1,
+   "bg_color": "#3A3833"
+  },
+  {
+   "type": "button",
+   "parent_name": "softkeys",
+   "x": 9,
+   "y": 8,
+   "w": 110,
+   "h": 56,
+   "style": "key",
+   "font_size": 12,
+   "text": "Start-Stop",
+   "callback": "startstop"
+  },
+  {
+   "type": "button",
+   "parent_name": "softkeys",
+   "x": 127,
+   "y": 8,
+   "w": 110,
+   "h": 56,
+   "style": "key",
+   "font_size": 15,
+   "text": "Hold",
+   "callback": "hold_all"
+  },
+  {
+   "type": "button",
+   "parent_name": "softkeys",
+   "x": 245,
+   "y": 8,
+   "w": 110,
+   "h": 56,
+   "style": "key",
+   "font_size": 15,
+   "text": "Capture",
+   "name": "capture_key",
+   "bind": "capture_key",
+   "bind_target": "text",
+   "callback": "capture"
+  },
+  {
+   "type": "button",
+   "parent_name": "softkeys",
+   "x": 363,
+   "y": 8,
+   "w": 110,
+   "h": 56,
+   "style": "key",
+   "text": "\u2699",
+   "callback": "gear"
+  },
+  {
+   "type": "container",
+   "parent": -1,
+   "x": 0,
+   "y": 0,
+   "w": 480,
+   "h": 480,
+   "bg_color": "#000000",
+   "name": "settings_sheet",
+   "bind": "settings_sheet",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 14,
+   "w": 340,
+   "h": 28,
+   "style": "title_mono",
+   "text": "ADC settings"
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 44,
+   "w": 436,
+   "h": 20,
+   "style": "small",
+   "text": "Changes apply at once"
+  },
+  {
+   "type": "container",
+   "parent_name": "settings_sheet",
+   "x": 0,
+   "y": 70,
+   "w": 480,
+   "h": 1,
+   "bg_color": "#3A3833"
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 26,
+   "y": 78,
+   "w": 160,
+   "h": 20,
+   "style": "small",
+   "text": "Live rate"
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 200,
+   "y": 78,
+   "w": 254,
+   "h": 20,
+   "style": "small",
+   "text": "Default 10 S/s",
+   "text_align": "right"
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 104,
+   "w": 100,
+   "h": 54,
+   "style": "key_mono",
+   "font_size": 14,
+   "text": "1 S/s",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "rate",
+     "arg": 1
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 104,
+   "w": 100,
+   "h": 54,
+   "style": "on_mono",
+   "font_size": 14,
+   "text": "1 S/s",
+   "name": "on_rate_1",
+   "bind": "on_rate_1",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 134,
+   "y": 104,
+   "w": 100,
+   "h": 54,
+   "style": "key_mono",
+   "font_size": 14,
+   "text": "10 S/s",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "rate",
+     "arg": 10
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 134,
+   "y": 104,
+   "w": 100,
+   "h": 54,
+   "style": "on_mono",
+   "font_size": 14,
+   "text": "10 S/s",
+   "name": "on_rate_10",
+   "bind": "on_rate_10",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 246,
+   "y": 104,
+   "w": 100,
+   "h": 54,
+   "style": "key_mono",
+   "font_size": 14,
+   "text": "50 S/s",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "rate",
+     "arg": 50
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 246,
+   "y": 104,
+   "w": 100,
+   "h": 54,
+   "style": "on_mono",
+   "font_size": 14,
+   "text": "50 S/s",
+   "name": "on_rate_50",
+   "bind": "on_rate_50",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 358,
+   "y": 104,
+   "w": 100,
+   "h": 54,
+   "style": "key_mono",
+   "font_size": 14,
+   "text": "200 S/s",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "rate",
+     "arg": 200
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 358,
+   "y": 104,
+   "w": 100,
+   "h": 54,
+   "style": "on_mono",
+   "font_size": 14,
+   "text": "200 S/s",
+   "name": "on_rate_200",
+   "bind": "on_rate_200",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 26,
+   "y": 180,
+   "w": 160,
+   "h": 20,
+   "style": "small",
+   "text": "Averaging"
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 200,
+   "y": 180,
+   "w": 254,
+   "h": 20,
+   "style": "small",
+   "text": "Conversions per sample",
+   "text_align": "right"
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 206,
+   "w": 100,
+   "h": 54,
+   "style": "key_mono",
+   "font_size": 14,
+   "text": "x1",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "averaging",
+     "arg": 1
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 206,
+   "w": 100,
+   "h": 54,
+   "style": "on_mono",
+   "font_size": 14,
+   "text": "x1",
+   "name": "on_avg_1",
+   "bind": "on_avg_1",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 134,
+   "y": 206,
+   "w": 100,
+   "h": 54,
+   "style": "key_mono",
+   "font_size": 14,
+   "text": "x4",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "averaging",
+     "arg": 4
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 134,
+   "y": 206,
+   "w": 100,
+   "h": 54,
+   "style": "on_mono",
+   "font_size": 14,
+   "text": "x4",
+   "name": "on_avg_4",
+   "bind": "on_avg_4",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 246,
+   "y": 206,
+   "w": 100,
+   "h": 54,
+   "style": "key_mono",
+   "font_size": 14,
+   "text": "x16",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "averaging",
+     "arg": 16
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 246,
+   "y": 206,
+   "w": 100,
+   "h": 54,
+   "style": "on_mono",
+   "font_size": 14,
+   "text": "x16",
+   "name": "on_avg_16",
+   "bind": "on_avg_16",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 358,
+   "y": 206,
+   "w": 100,
+   "h": 54,
+   "style": "key_mono",
+   "font_size": 14,
+   "text": "x64",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "averaging",
+     "arg": 64
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 358,
+   "y": 206,
+   "w": 100,
+   "h": 54,
+   "style": "on_mono",
+   "font_size": 14,
+   "text": "x64",
+   "name": "on_avg_64",
+   "bind": "on_avg_64",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 26,
+   "y": 282,
+   "w": 160,
+   "h": 20,
+   "style": "small",
+   "text": "Optional channels"
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 200,
+   "y": 282,
+   "w": 254,
+   "h": 20,
+   "style": "small",
+   "text": "Off by default; 53 yields to Wi-Fi",
+   "text_align": "right"
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 308,
+   "w": 100,
+   "h": 54,
+   "style": "key_mono",
+   "font_size": 14,
+   "text": "CH2 48",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "enable",
+     "arg": 2
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 308,
+   "w": 100,
+   "h": 54,
+   "style": "on_mono",
+   "font_size": 14,
+   "text": "CH2 48",
+   "name": "on_ch_2",
+   "bind": "on_ch_2",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 134,
+   "y": 308,
+   "w": 100,
+   "h": 54,
+   "style": "key_mono",
+   "font_size": 14,
+   "text": "CH3 53",
+   "events": [
+    {
+     "event": "click",
+     "action": "call",
+     "callback": "enable",
+     "arg": 3
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 134,
+   "y": 308,
+   "w": 100,
+   "h": 54,
+   "style": "on_mono",
+   "font_size": 14,
+   "text": "CH3 53",
+   "name": "on_ch_3",
+   "bind": "on_ch_3",
+   "bind_target": "visible",
+   "hidden": true
+  },
+  {
+   "type": "label",
+   "parent_name": "settings_sheet",
+   "x": 26,
+   "y": 372,
+   "w": 428,
+   "h": 20,
+   "style": "small",
+   "text": "CH2/CH3 are optional pins; SPI takes them."
+  },
+  {
+   "type": "button",
+   "parent_name": "settings_sheet",
+   "x": 22,
+   "y": 396,
+   "w": 100,
+   "h": 56,
+   "style": "key",
+   "text": "Close",
+   "callback": "settings_close"
+  }
+ ]
+}

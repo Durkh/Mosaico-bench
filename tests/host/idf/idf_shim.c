@@ -22,6 +22,7 @@ struct idf_task {
 
 int64_t idf_time_us;
 bool (*idf_on_idle)(void);
+bool idf_heap_caps_fail;
 
 static struct idf_task s_tasks[MAX_TASKS];
 static size_t s_task_count;
@@ -45,6 +46,9 @@ int64_t esp_timer_get_time(void)
 void *heap_caps_malloc(size_t size, uint32_t caps)
 {
     (void)caps;
+    if (idf_heap_caps_fail) {
+        return NULL;
+    }
     return malloc(size);
 }
 

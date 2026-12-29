@@ -318,9 +318,11 @@ esp_err_t app_i2c_web_stop(void *ctx)
     return app_i2c_stop();
 }
 
-esp_err_t app_i2c_web_op(const char *cmd, const char *args, void *ctx, char *data, size_t cap)
+esp_err_t app_i2c_web_op(const char *cmd, const char *args, void *ctx, char *data, size_t cap,
+                         struct app_web_viewer *viewer)
 {
     (void)ctx;
+    (void)viewer; /* I2C answers everything in the op result; it never streams. */
     if (cmd == NULL || data == NULL || cap == 0) {
         return ESP_ERR_INVALID_ARG;
     }

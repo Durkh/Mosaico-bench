@@ -5,10 +5,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  ADC_AVERAGING, ADC_CHANNELS, ADC_FULL_SCALE_MV, ADC_FULL_SCALE_RAW, ADC_LEVEL_MAX, ADC_PINS,
+  ADC_RATE_MAX, ADC_RATE_MIN, ADC_RATES,
   I2C_EEPROM_FIRST, I2C_EEPROM_LAST, I2C_MAX_READ, I2C_RATES, I2C_SCAN_FIRST, I2C_SCAN_LAST,
   SPI_ADDR_MAX, SPI_CLOCKS, SPI_MAX_DATA, SPI_MAX_READ, SPI_WARN_HZ, TOOL_IDS,
-  confirmCommand, createToolState, formatHexResult, formatSpiDump, formatSpiId, handleServerMessage,
-  i2cCommand, isEepromAddress, parseHexData, parseScalar, scanRows, spiClockText, spiCommand, toolCommand,
+  adcCommand, adcRawToMv, confirmCommand, createCaptureStream, createToolState, formatHexResult,
+  formatSpiDump, formatSpiId, handleServerMessage, i2cCommand, isEepromAddress, parseHexData,
+  parseScalar, scanRows, spiClockText, spiCommand, toolCommand,
 } from "../../components/app_web/web/tools.js";
 
 test("TOOL_IDS is the rail order, UART first", () => {
@@ -276,4 +279,115 @@ test("spiClockText spells the clocks the views offer", () => {
   assert.equal(spiClockText(40_000_000), "40 MHz");
   assert.equal(spiClockText(0), "");
   assert.equal(spiClockText(null), "");
+});
+
+test("the ADC channels, pins, rates and averaging depths are the settled ones", () => {
+  assert.equal(ADC_CHANNELS, 4);
+  assert.deepEqual(ADC_PINS, [46, 47, 48, 53]);
+  assert.equal(ADC_RATE_MIN, 1);
+  assert.equal(ADC_RATE_MAX, 200);
+  assert.deepEqual(ADC_RATES, [1, 10, 50, 200]);
+  assert.deepEqual(ADC_AVERAGING, [1, 4, 16, 64]);
+  assert.equal(ADC_LEVEL_MAX, 4095, "the page never offers what a sample cannot reach");
+  assert.equal(ADC_FULL_SCALE_MV, 3300);
+  assert.equal(ADC_FULL_SCALE_RAW, 4393, "this target has no calibration, so the scale is fixed");
+});
+
+test("adcRawToMv weights the raw count like the driver", () => {
+  assert.equal(adcRawToMv(0), 0);
+  assert.equal(adcRawToMv(4393), 3300, "the full scale maps to the full supply");
+  assert.equal(adcRawToMv(2048), Math.trunc(2048 * 3300 / 4393), "truncated, as raw_to_mv truncates");
+  assert.equal(adcRawToMv(-5), 0, "clamped low like the driver");
+  assert.equal(adcRawToMv(90_000), 65_535, "clamped high");
+  assert.equal(adcRawToMv("x"), 0);
+  assert.equal(adcRawToMv(null), 0);
+  assert.equal(adcRawToMv(Number.NaN), 0);
+});
+
+test("adcCommand shapes each verb and refuses bad arguments", () => {
+  assert.deepEqual(adcCommand("state"), { t: "tool", tool: "adc", cmd: "state" });
+  assert.deepEqual(adcCommand("capture_state"), { t: "tool", tool: "adc", cmd: "capture_state" });
+  assert.deepEqual(adcCommand("capture_stop"), { t: "tool", tool: "adc", cmd: "capture_stop" });
+  assert.deepEqual(adcCommand("capture_read"), { t: "tool", tool: "adc", cmd: "capture_read" });
+  assert.deepEqual(adcCommand("set_rate", { hz: 50 }),
+    { t: "tool", tool: "adc", cmd: "set_rate", args: { hz: 50 } });
+  assert.deepEqual(adcCommand("set_rate", { hz: "50" }),
+    { t: "tool", tool: "adc", cmd: "set_rate", args: { hz: 50 } }, "the page's inputs are strings");
+  assert.deepEqual(adcCommand("set_averaging", { n: 16 }),
+    { t: "tool", tool: "adc", cmd: "set_averaging", args: { n: 16 } });
+  assert.deepEqual(adcCommand("enable", { ch: 2, on: true }),
+    { t: "tool", tool: "adc", cmd: "enable", args: { ch: 2, on: true } });
+  assert.deepEqual(adcCommand("hold", { ch: 0, on: false }),
+    { t: "tool", tool: "adc", cmd: "hold", args: { ch: 0, on: false } });
+  assert.deepEqual(adcCommand("autolog", { ms: 500 }),
+    { t: "tool", tool: "adc", cmd: "autolog", args: { ms: 500 } });
+  assert.deepEqual(adcCommand("capture_arm", { channel: 1, level: 2048, edge: 0, pre: 512, post: 4096 }),
+    { t: "tool", tool: "adc", cmd: "capture_arm", args: { channel: 1, level: 2048, edge: 0, pre: 512, post: 4096 } });
+  /* Bad or missing arguments give no message rather than a malformed one. */
+  assert.equal(adcCommand("set_rate", { hz: 0 }), null);
+  assert.equal(adcCommand("set_rate", { hz: 201 }), null, "over the live-rate cap");
+  assert.equal(adcCommand("set_rate", { hz: 1.5 }), null, "whole samples per second");
+  assert.equal(adcCommand("set_averaging", { n: 2 }), null, "only the service's depths");
+  assert.equal(adcCommand("enable", { ch: 4, on: true }), null, "the channel is logical");
+  assert.equal(adcCommand("enable", { ch: 0, on: "yes" }), null, "on is a strict boolean");
+  assert.equal(adcCommand("enable", { ch: 0 }), null, "enable needs on");
+  assert.equal(adcCommand("capture_arm", { channel: 4, level: 0, edge: 0, pre: 0, post: 0 }), null);
+  assert.equal(adcCommand("capture_arm", { channel: 0, level: 4096, edge: 0, pre: 0, post: 0 }), null,
+    "over the page's level cap");
+  assert.equal(adcCommand("capture_arm", { channel: 0, level: 0, edge: 2, pre: 0, post: 0 }), null);
+  assert.equal(adcCommand("capture_arm", { channel: 0, level: 0, edge: 0, post: 0 }), null, "pre is required");
+  assert.equal(adcCommand("bogus"), null);
+});
+
+test("createCaptureStream reassembles the header and the planes", () => {
+  const header = new Uint8Array(8);
+  const head = new DataView(header.buffer);
+  head.setUint32(0, 10_000, true);
+  header[4] = 2; /* channels */
+  header[5] = 1; /* falling edge */
+  head.setUint16(6, 2048, true);
+  /* Two channels over three frames, channel-major u16 LE. */
+  const planes = new Uint8Array(12);
+  const view = new DataView(planes.buffer);
+  view.setUint16(0, 4393, true);
+  view.setUint16(2, 0, true);
+  view.setUint16(4, 2048, true);
+  view.setUint16(6, 1000, true);
+  view.setUint16(8, 2000, true);
+  view.setUint16(10, 3000, true);
+
+  const stream = createCaptureStream();
+  assert.equal(stream.header, null, "no header yet");
+  assert.equal(stream.push({ seq: 0, payload: header }), true);
+  assert.deepEqual(stream.header, { rate: 10_000, channels: 2, edge: 1, level: 2048 });
+  assert.equal(stream.push({ seq: 1, payload: planes.subarray(0, 6) }), true);
+  assert.equal(stream.push({ seq: 2, payload: planes.subarray(6) }), true);
+  const capture = stream.finish(3);
+  assert.deepEqual(capture, {
+    rate: 10_000, channels: 2, edge: 1, level: 2048, frames: 3,
+    planes: [
+      [3300, 0, 1538],      /* 4393 -> 3300 mV, 0, 2048 -> 1538 mV */
+      [751, 1502, 2253],    /* 1000, 2000, 3000 raw, truncated */
+    ],
+  });
+
+  /* A torn window never plots: the planes must fill the count exactly. */
+  const torn = createCaptureStream();
+  torn.push({ seq: 0, payload: header });
+  torn.push({ seq: 1, payload: planes.subarray(0, 6) });
+  assert.equal(torn.finish(3), null, "a short window is refused");
+  assert.equal(torn.finish(2), null, "and the count the planes do not match");
+  /* Without a header there is nothing to reassemble. */
+  const headless = createCaptureStream();
+  headless.push({ seq: 1, payload: planes });
+  assert.equal(headless.finish(3), null);
+  /* Malformed chunks are refused without poisoning the stream. */
+  const stream2 = createCaptureStream();
+  assert.equal(stream2.push(null), false);
+  assert.equal(stream2.push({ seq: -1, payload: planes }), false);
+  assert.equal(stream2.push({ seq: 0, payload: new Uint8Array(4) }), false, "a short header is no header");
+  /* A fresh seq 0 restarts the window, as a re-arm does on the device. */
+  stream2.push({ seq: 0, payload: header });
+  stream2.push({ seq: 1, payload: planes });
+  assert.deepEqual(stream2.finish(3).planes[0], [3300, 0, 1538]);
 });

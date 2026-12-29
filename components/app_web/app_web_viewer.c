@@ -35,7 +35,9 @@
 
 /* hello, status and one tool frame, plus every reply slot and both control
  * frames, always fit into an empty batch. Entries go in only while one would
- * still fit, and a tool command adds at most one more JSON frame per cycle. */
+ * still fit, a tool command adds at most one more JSON frame per cycle, and a
+ * tool's pump hook may fill whatever room is left with capture chunks; the
+ * status skips a cycle rather than overrun a full batch. */
 _Static_assert(3 * MAX_JSON_FRAME + REPLY_SLOTS * MAX_REPLY_FRAME +
                2 * MAX_CONTROL_FRAME <= BATCH_SIZE, "batch too small");
 _Static_assert(pdMS_TO_TICKS(POLL_MS) > 0, "a waiting viewer would spin");
@@ -203,6 +205,36 @@ static void add_replies(app_web_viewer_t *viewer)
     }
 }
 
+/* --- Tool streaming: a tool's pump hook, on this viewer's task --- */
+
+bool app_web_viewer_push_capture(app_web_viewer_t *viewer, uint16_t seq,
+                                 const void *payload, size_t len)
+{
+    const size_t chunk = 3 + len; /* u8 type + u16le seq + payload. */
+    if (atomic_load(&viewer->stop) ||
+            viewer->batch_len + APP_WEB_FRAME_HEADER + chunk > BATCH_SIZE) {
+        return false; /* Batch full or closing: the caller keeps the chunk. */
+    }
+    uint8_t *out = viewer->batch + viewer->batch_len;
+    const size_t n = app_web_encode_capture_chunk(seq, payload, len, out + APP_WEB_FRAME_HEADER);
+    const size_t header = app_web_encode_frame(APP_WEB_OP_BINARY, n, out);
+    viewer->batch_len += header + n;
+    return true;
+}
+
+bool app_web_viewer_event(app_web_viewer_t *viewer, const char *tool, const char *text)
+{
+    if (atomic_load(&viewer->stop)) {
+        return false;
+    }
+    const size_t len = app_web_format_tool_event(tool, text, viewer->json);
+    if (viewer->batch_len + APP_WEB_FRAME_HEADER + len > BATCH_SIZE) {
+        return false;
+    }
+    add_frame(viewer, APP_WEB_OP_TEXT, viewer->json, len);
+    return true;
+}
+
 static bool same_settings(const app_uart_settings_t *a, const app_uart_settings_t *b)
 {
     return a->baud == b->baud && a->data_bits == b->data_bits && a->parity == b->parity &&
@@ -239,6 +271,9 @@ static void add_status_when_due(app_web_viewer_t *viewer, bool first)
             same_grants(tools, viewer->status.tools, ntools) &&
             same_settings(&settings, &viewer->status.settings)) {
         return;
+    }
+    if (viewer->batch_len + MAX_JSON_FRAME > BATCH_SIZE) {
+        return; /* A pump filled the batch; the status waits for the next cycle. */
     }
     viewer->status = (app_web_status_t) {
         .settings = settings,
@@ -400,7 +435,7 @@ static void tool_op(app_web_viewer_t *viewer, const app_web_message_t *message,
     }
     viewer->tool_data[APP_WEB_TOOL_DATA_SIZE - 1] = '\0';
     const esp_err_t err = tool->op(message->cmd, message->args, tool->ctx, viewer->tool_data,
-                                   APP_WEB_TOOL_DATA_SIZE);
+                                   APP_WEB_TOOL_DATA_SIZE, viewer);
     if (err == ESP_OK) {
         send_tool_result(viewer, message->tool, message->cmd, true, viewer->tool_data, NULL, 0);
     } else if (err == ESP_ERR_NOT_FOUND) {
@@ -509,6 +544,11 @@ static void stream(app_web_viewer_t *viewer)
             return;
         }
         take_tool_command(viewer);
+        for (size_t i = 0; i < s_service->ntools; i++) {
+            if (s_service->tools[i].pump != NULL) {
+                (void)s_service->tools[i].pump(viewer, s_service->tools[i].ctx);
+            }
+        }
         add_status_when_due(viewer, first);
         first = false;
         const bool more = add_entries(viewer);

@@ -372,6 +372,44 @@ dd { text-align: right; font-variant-numeric: tabular-nums; }
 .spi-note { color: var(--muted); font: 600 13px var(--mono); }
 .spi-op .tools { flex-wrap: wrap; }
 
+/* --- The ADC view --- */
+.tool-adc .adc-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px 20px;
+  overflow-y: auto;
+}
+.adc-help { color: var(--muted); font-size: 13px; max-width: 60em; }
+.adc-avg { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.adc-live { border-collapse: collapse; font-size: 13px; }
+.adc-live th, .adc-live td { padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); text-align: left; }
+.adc-live thead th { color: var(--muted); font-size: 12px; font-weight: 600; }
+.adc-live td { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.adc-live label { display: flex; gap: 6px; align-items: center; font-weight: 600; }
+.adc-note { color: var(--muted); font-size: 12px; }
+.adc-capture {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--panel);
+}
+.adc-capture h3 { font: 600 15px var(--mono); }
+.adc-fields { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; }
+.adc-fields label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.adc-fields input, .adc-fields select { min-width: 90px; font-family: var(--mono); }
+.adc-fields input[data-adc-trig-level] { width: 6em; }
+.adc-fields input[data-adc-trig-pre], .adc-fields input[data-adc-trig-post] { width: 7em; }
+.adc-capture .tools { flex-wrap: wrap; }
+.adc-status { font: 600 13px var(--mono); font-variant-numeric: tabular-nums; }
+.adc-summary { color: var(--muted); font: 600 12px var(--mono); font-variant-numeric: tabular-nums; }
+.adc-plot { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; background: #000; }
+
 .panel-state { padding-top: 12px; }
 .panel-state .link { margin-left: 0; }
 

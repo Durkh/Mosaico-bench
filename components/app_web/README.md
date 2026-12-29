@@ -136,7 +136,9 @@ typedef struct {
     esp_err_t (*start)(void *ctx);
     esp_err_t (*stop)(void *ctx);
     esp_err_t (*op)(const char *cmd, const char *args, void *ctx,
-                    char *data, size_t cap);
+                    char *data, size_t cap, app_web_viewer_t *viewer);
+    /* Optional; see "Tool streaming" below. */
+    esp_err_t (*pump)(app_web_viewer_t *viewer, void *ctx);
     void *ctx;
 } app_web_tool_t;
 ```
@@ -151,12 +153,13 @@ own stream while it runs; the other viewers continue.
   of a tool that already runs or has a pending start is `refused`; a `stop` of
   a tool that does not run is `refused` too. A start that finds pins held by a
   running tool becomes the pending confirmation below.
-- `op` receives the `cmd` and the normalized `args` text (`""` when absent) and
-  writes the JSON `data` value of the result into `data`, NUL-terminated, at
-  most `cap` (512) bytes; writing nothing means `null`. `ESP_ERR_NOT_FOUND`
-  answers `bad_request`; any other failure answers `tool` with its `esp_err`
-  code as hex without a prefix, as the record op headers do. The args values
-  are scalars; the args container itself does not nest deeper.
+- `op` receives the `cmd`, the normalized `args` text (`""` when absent) and the
+  requesting `viewer`, and writes the JSON `data` value of the result into
+  `data`, NUL-terminated, at most `cap` (512) bytes; writing nothing means
+  `null`. `ESP_ERR_NOT_FOUND` answers `bad_request`; any other failure answers
+  `tool` with its `esp_err` code as hex without a prefix, as the record op
+  headers do. The args values are scalars; the args container itself does not
+  nest deeper. Tools that answer everything in the result ignore the `viewer`.
 - Each tool command gets exactly one `tool_result`, and a viewer runs one at a
   time: a second command while one is in flight closes the connection, as the
   reply overflow does.
@@ -175,6 +178,21 @@ broadcast immediate.
 A tool's own notices go out as `tool_event` text frames, and captured samples
 as binary frames of type 3; this component frames and sends them, the tools
 fill them.
+
+### Tool streaming
+
+A tool that streams its own data — the ADC's capture window, say — registers an
+optional `pump` hook. The viewer task runs it every stream cycle, after that
+viewer's tool command and before its record entries, and the hook queues data
+with two public calls: `app_web_viewer_push_capture(viewer, seq, payload, len)`
+frames one type-3 chunk (`u8 type=3, u16le seq, payload`), and
+`app_web_viewer_event(viewer, tool, text)` frames a `tool_event`. Both return
+false when the 4 KiB batch is full or the viewer is closing; the hook keeps the
+chunk and retries on the next cycle, so a stream never loses a byte and never
+overruns the batch. The hook runs on the viewer's task like every tool handler:
+it must not block, and it sends nothing when it has nothing to send. The viewer
+polls it about every 10 ms, so a stream starts and ends within one poll of the
+event it waits for.
 
 ## Tasks
 

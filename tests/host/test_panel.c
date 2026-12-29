@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 /* Runs the device screen's controller against a fake GSP that keeps what it is told.
- * The bundle has four scenes: the UART terminal (scene 0), the I2C tool (scene 1),
- * the SPI flash tool (scene 2) and the system scene (scene 3). A swipe settles as a
- * SCENE_CHANGED event, the only way the panel changes scenes in these tests; the
- * fake scene_goto port commits it, as the owner does. */
+ * The bundle has five scenes: the UART terminal (scene 0), the I2C tool (scene 1),
+ * the SPI flash tool (scene 2), the ADC voltmeter (scene 3) and the system scene
+ * (scene 4). A swipe settles as a SCENE_CHANGED event, the only way the panel changes
+ * scenes in these tests; the fake scene_goto port commits it, as the owner does. */
 #define _GNU_SOURCE /* memmem(), malloc_usable_size() */
 #include <malloc.h>
 #include <stdbool.h>
@@ -36,10 +36,12 @@
 #define PRESS_UART(name)   press_uart(GSP_UART_ACTION_##name, 0)
 #define PRESS_I2C(name)    press_i2c(GSP_I2C_ACTION_##name, 0)
 #define PRESS_SPI(name)    press_spi(GSP_SPI_ACTION_##name, 0)
+#define PRESS_ADC(name)    press_adc(GSP_ADC_ACTION_##name, 0)
 #define PRESS_SYSTEM(name) press_system(GSP_SYSTEM_ACTION_##name, 0)
 #define CHOOSE_UART(name, value) press_uart(GSP_UART_ACTION_##name, value)
 #define CHOOSE_I2C(name, value) press_i2c(GSP_I2C_ACTION_##name, value)
 #define CHOOSE_SPI(name, value) press_spi(GSP_SPI_ACTION_##name, value)
+#define CHOOSE_ADC(name, value) press_adc(GSP_ADC_ACTION_##name, value)
 
 #define CHECK_TEXT(actual, expected) check_text(__LINE__, actual, expected)
 
@@ -256,6 +258,16 @@ static struct {
     uint8_t spi_read_bytes[SPI_BUF];
     size_t spi_read_len;
     bool spi_erase_chip_confirmed;
+    /* The ADC tool's fake: the ports record what they were asked and apply the
+     * settings to the status at once, as the driver does on the device; the
+     * live values and the capture counters are scripted through the status. */
+    esp_err_t adc_start_result, adc_stop_result, adc_rate_result, adc_averaging_result,
+        adc_channel_result, adc_hold_result, adc_arm_result, adc_capture_stop_result;
+    int adc_starts, adc_stops, adc_rates, adc_averagings, adc_channels, adc_holds,
+        adc_arms, adc_capture_stops;
+    uint32_t adc_last_rate;
+    uint8_t adc_last_averaging, adc_last_channel, adc_last_hold_ch;
+    bool adc_last_channel_on, adc_last_hold_on;
 } device;
 
 static uint8_t ring[1 << 20];
@@ -479,6 +491,92 @@ static esp_err_t port_spi_erase_chip(void *ctx, bool confirmed)
     return device.spi_erase_chip_result;
 }
 
+static esp_err_t port_adc_start(void *ctx)
+{
+    CHECK(ctx == &device);
+    device.adc_starts++;
+    if (device.adc_start_result == ESP_OK) {
+        device.status.adc.running = true; /* The voltmeter is up at once, as on the device. */
+    }
+    return device.adc_start_result;
+}
+
+static esp_err_t port_adc_stop(void *ctx)
+{
+    CHECK(ctx == &device);
+    device.adc_stops++;
+    if (device.adc_stop_result == ESP_OK) {
+        device.status.adc.running = false;
+    }
+    return device.adc_stop_result;
+}
+
+static esp_err_t port_adc_set_rate(void *ctx, uint32_t hz)
+{
+    CHECK(ctx == &device);
+    device.adc_rates++;
+    device.adc_last_rate = hz;
+    if (device.adc_rate_result == ESP_OK) {
+        device.status.adc.rate_hz = hz; /* The rate is in force at once, as on the device. */
+    }
+    return device.adc_rate_result;
+}
+
+static esp_err_t port_adc_set_averaging(void *ctx, uint8_t n)
+{
+    CHECK(ctx == &device);
+    device.adc_averagings++;
+    device.adc_last_averaging = n;
+    if (device.adc_averaging_result == ESP_OK) {
+        device.status.adc.averaging = n; /* The mode is in force at once. */
+    }
+    return device.adc_averaging_result;
+}
+
+static esp_err_t port_adc_set_channel_enabled(void *ctx, uint8_t ch, bool on)
+{
+    CHECK(ctx == &device && ch < APP_ADC_CHANNEL_COUNT);
+    device.adc_channels++;
+    device.adc_last_channel = ch;
+    device.adc_last_channel_on = on;
+    if (device.adc_channel_result == ESP_OK) {
+        device.status.adc.ch[ch].enabled = on; /* The intent is in force at once. */
+    }
+    return device.adc_channel_result;
+}
+
+static esp_err_t port_adc_set_hold(void *ctx, uint8_t ch, bool on)
+{
+    CHECK(ctx == &device && ch < APP_ADC_CHANNEL_COUNT);
+    device.adc_holds++;
+    device.adc_last_hold_ch = ch;
+    device.adc_last_hold_on = on;
+    if (device.adc_hold_result == ESP_OK) {
+        device.status.adc.ch[ch].hold = on; /* The freeze is in force at once. */
+    }
+    return device.adc_hold_result;
+}
+
+static esp_err_t port_adc_capture_arm(void *ctx)
+{
+    CHECK(ctx == &device);
+    device.adc_arms++;
+    if (device.adc_arm_result == ESP_OK) {
+        device.status.adc.capture_state = APP_ADC_CAPTURE_ARMED; /* Armed at once. */
+    }
+    return device.adc_arm_result;
+}
+
+static esp_err_t port_adc_capture_stop(void *ctx)
+{
+    CHECK(ctx == &device);
+    device.adc_capture_stops++;
+    if (device.adc_capture_stop_result == ESP_OK) {
+        device.status.adc.capture_state = APP_ADC_CAPTURE_DONE;
+    }
+    return device.adc_capture_stop_result;
+}
+
 /* One tool's grant, as the arbiter's snapshot reports it. */
 static void give_tool(app_pins_grant_t *grant, app_pin_tool_t tool, bool running, bool degraded,
                       const uint8_t *pins, uint8_t npins)
@@ -507,6 +605,11 @@ static app_panel_ports_t make_ports(void)
         .spi_jedec = port_spi_jedec, .spi_set_clock = port_spi_set_clock,
         .spi_read = port_spi_read, .spi_program = port_spi_program,
         .spi_erase_sector = port_spi_erase_sector, .spi_erase_chip = port_spi_erase_chip,
+        .adc_start = port_adc_start, .adc_stop = port_adc_stop,
+        .adc_set_rate = port_adc_set_rate, .adc_set_averaging = port_adc_set_averaging,
+        .adc_set_channel_enabled = port_adc_set_channel_enabled,
+        .adc_set_hold = port_adc_set_hold,
+        .adc_capture_arm = port_adc_capture_arm, .adc_capture_stop = port_adc_capture_stop,
     };
     return ports;
 }
@@ -518,6 +621,10 @@ static void start(size_t record_size)
     device.status.uart = (app_uart_settings_t)APP_UART_SETTINGS_DEFAULT;
     device.status.i2c.rate_hz = APP_I2C_RATE_DEFAULT_HZ; /* The driver's rate at start. */
     device.status.spi.clock_hz = APP_SPI_CLOCK_DEFAULT_HZ; /* The driver's clock at start. */
+    device.status.adc.rate_hz = APP_ADC_RATE_DEFAULT_HZ; /* The driver's rate at start. */
+    device.status.adc.averaging = 1; /* The driver's averaging at start. */
+    device.status.adc.ch[0].enabled = true; /* GPIO46/47 are the required pins; 48/53 opt-in. */
+    device.status.adc.ch[1].enabled = true;
     device.status.pin = PIN;
     const app_record_config_t config = { .buffer = ring, .capacity = record_size };
     CHECK(app_record_create(&config, &record) == ESP_OK);
@@ -563,6 +670,11 @@ static void press_i2c(uint16_t action, uint32_t value)
 static void press_spi(uint16_t action, uint32_t value)
 {
     press(APP_PANEL_SCENE_SPI, action, value);
+}
+
+static void press_adc(uint16_t action, uint32_t value)
+{
+    press(APP_PANEL_SCENE_ADC, action, value);
 }
 
 static void press_system(uint16_t action, uint32_t value)
@@ -1527,6 +1639,192 @@ static void test_spi_op_failures_show_alerts(void)
     stop();
 }
 
+/* ---- ADC scene ---- */
+
+static void test_adc_strip_names_the_scene_and_the_rate(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_ADC);
+    ticks(1);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_STRIP_LABEL), "ADC");
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_RATE), "10 S/s");
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CH_0), "CH0 46  --"); /* Enabled, tool down. */
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CH_1), "CH1 47  --");
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CH_2), "CH2 48  off"); /* The optional pins are opt-in. */
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CH_3), "CH3 53  off");
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_STATE), "Stopped");
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CAPTURE_STATE), ""); /* No capture yet. */
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CAPTURE_KEY), "Capture");
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_NOTE), "");
+    CHECK(!VISIBLE(GSP_ADC_BIND_RUNMK));
+    CHECK(!VISIBLE(GSP_ADC_BIND_SETTINGS_SHEET));
+    stop();
+}
+
+static void test_adc_start_stop_follows_the_tool_state(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_ADC);
+    ticks(1);
+    device.adc_start_result = ESP_ERR_TIMEOUT;
+    PRESS_ADC(STARTSTOP);
+    CHECK(device.adc_starts == 1);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_ALERT), "Start failed");
+    device.adc_start_result = ESP_OK;
+    ticks(ALERT_TICKS + 1); /* The failure is no news once it has aged out. */
+    PRESS_ADC(STARTSTOP);
+    CHECK(device.adc_starts == 2);
+    CHECK(device.status.adc.running);
+    CHECK(VISIBLE(GSP_ADC_BIND_RUNMK));
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_STATE), "Sampling 10 S/s, avg x1");
+    /* A live row shows the value with its min/max/mean. */
+    device.status.adc.ch[0].active = true;
+    device.status.adc.ch[0].mv = 1650;
+    device.status.adc.ch[0].min_mv = 1200;
+    device.status.adc.ch[0].max_mv = 2100;
+    device.status.adc.ch[0].mean_mv = 1649;
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CH_0), "CH0 46  1650 mV  1200/2100/1649");
+    /* An enabled channel without its pin shows no value: a degraded start. */
+    device.status.adc.ch[2].enabled = true;
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CH_2), "CH2 48  no pin");
+    /* A rate change shows in the state line while the tool runs. */
+    CHOOSE_ADC(RATE, 50);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_STATE), "Sampling 50 S/s, avg x1");
+    PRESS_ADC(STARTSTOP);
+    CHECK(device.adc_stops == 1);
+    CHECK(!VISIBLE(GSP_ADC_BIND_RUNMK));
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_STATE), "Stopped");
+    stop();
+}
+
+static void test_adc_hold_freezes_the_enabled_channels(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_ADC);
+    ticks(1);
+    PRESS_ADC(HOLD_ALL);
+    CHECK(device.adc_holds == 2); /* Only the two enabled channels. */
+    CHECK(device.status.adc.ch[0].hold && device.status.adc.ch[1].hold);
+    CHECK(!device.status.adc.ch[2].hold);
+    PRESS_ADC(HOLD_ALL);
+    CHECK(device.adc_holds == 4);
+    CHECK(!device.status.adc.ch[0].hold && !device.status.adc.ch[1].hold);
+    /* A row tap toggles one enabled channel only; an "off" row ignores its tap. */
+    CHOOSE_ADC(HOLD, 1);
+    CHECK(device.adc_holds == 5 && device.adc_last_hold_ch == 1 && device.adc_last_hold_on);
+    CHOOSE_ADC(HOLD, 2);
+    CHECK(device.adc_holds == 5);
+    /* The row shows the HOLD flag at once, next to the frozen value. */
+    device.status.adc.running = true;
+    device.status.adc.ch[1].active = true;
+    device.status.adc.ch[1].mv = 1650;
+    device.status.adc.ch[1].min_mv = 1200;
+    device.status.adc.ch[1].max_mv = 2100;
+    device.status.adc.ch[1].mean_mv = 1649;
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CH_1), "CH1 47  1650 mV  1200/2100/1649 HOLD");
+    stop();
+}
+
+static void test_adc_capture_arms_stops_and_reports(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_ADC);
+    ticks(1);
+    PRESS_ADC(CAPTURE); /* The tool is down: the tap says why. */
+    CHECK(device.adc_arms == 0);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_ALERT), "Start the tool first");
+    device.adc_start_result = ESP_OK;
+    ticks(ALERT_TICKS + 1);
+    PRESS_ADC(STARTSTOP);
+    CHECK(device.status.adc.running);
+    device.adc_arm_result = ESP_ERR_NO_MEM;
+    PRESS_ADC(CAPTURE);
+    CHECK(device.adc_arms == 1);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_ALERT), "No memory for capture");
+    device.adc_arm_result = ESP_ERR_INVALID_STATE;
+    ticks(ALERT_TICKS + 1);
+    PRESS_ADC(CAPTURE);
+    CHECK(device.adc_arms == 2);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_ALERT), "Capture refused");
+    device.adc_arm_result = ESP_OK;
+    ticks(ALERT_TICKS + 1);
+    PRESS_ADC(CAPTURE);
+    CHECK(device.adc_arms == 3);
+    CHECK(device.status.adc.capture_state == APP_ADC_CAPTURE_ARMED);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CAPTURE_STATE), "Capture armed: waiting for the trigger");
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CAPTURE_KEY), "Stop"); /* The key becomes the stop. */
+    /* The capture fills, then the key stops it early; the window reports what it holds. */
+    device.status.adc.capture_state = APP_ADC_CAPTURE_CAPTURING;
+    device.status.adc.capture_captured = 1234;
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CAPTURE_STATE), "Capturing: 1234 samples");
+    PRESS_ADC(CAPTURE);
+    CHECK(device.adc_capture_stops == 1);
+    device.status.adc.capture_state = APP_ADC_CAPTURE_DONE;
+    device.status.adc.capture_captured = 4096;
+    device.status.adc.capture_dropped = 7;
+    device.status.adc.capture_partial = true;
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CAPTURE_STATE), "Capture done: 4096 samples, 7 dropped (partial)");
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CAPTURE_KEY), "Capture"); /* Done: the key arms again. */
+    /* A clean capture carries no dropped count. */
+    device.status.adc.capture_partial = false;
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CAPTURE_STATE), "Capture done: 4096 samples");
+    stop();
+}
+
+static void test_adc_settings_sheet_and_choices(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_ADC);
+    ticks(1);
+    PRESS_ADC(GEAR);
+    CHECK(VISIBLE(GSP_ADC_BIND_SETTINGS_SHEET));
+    CHECK(VISIBLE(GSP_ADC_BIND_ON_RATE_10)); /* The driver's default rate. */
+    CHECK(!VISIBLE(GSP_ADC_BIND_ON_RATE_1));
+    CHECK(VISIBLE(GSP_ADC_BIND_ON_AVG_1));
+    CHECK(!VISIBLE(GSP_ADC_BIND_ON_AVG_4));
+    CHECK(!VISIBLE(GSP_ADC_BIND_ON_CH_2));
+    CHECK(!VISIBLE(GSP_ADC_BIND_ON_CH_3));
+    CHOOSE_ADC(RATE, 50);
+    CHECK(device.adc_last_rate == 50);
+    CHECK(!VISIBLE(GSP_ADC_BIND_ON_RATE_10));
+    CHECK(VISIBLE(GSP_ADC_BIND_ON_RATE_50));
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_RATE), "50 S/s"); /* The strip follows at once. */
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_STATE), "Stopped"); /* The rate waits for a running tool. */
+    CHOOSE_ADC(RATE, 200);
+    CHECK(VISIBLE(GSP_ADC_BIND_ON_RATE_200));
+    device.adc_rate_result = ESP_ERR_INVALID_ARG;
+    CHOOSE_ADC(RATE, 1);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_ALERT), "Rate not applied");
+    CHECK(!VISIBLE(GSP_ADC_BIND_ON_RATE_1)); /* The refused change keeps the old rate. */
+    device.adc_rate_result = ESP_OK;
+    CHOOSE_ADC(AVERAGING, 16);
+    CHECK(device.adc_last_averaging == 16);
+    CHECK(VISIBLE(GSP_ADC_BIND_ON_AVG_16));
+    CHECK(!VISIBLE(GSP_ADC_BIND_ON_AVG_1));
+    device.adc_averaging_result = ESP_ERR_INVALID_ARG;
+    CHOOSE_ADC(AVERAGING, 4);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_ALERT), "Averaging not applied");
+    device.adc_averaging_result = ESP_OK;
+    /* The optional channels toggle from the sheet. */
+    CHOOSE_ADC(ENABLE, 2);
+    CHECK(device.adc_last_channel == 2 && device.adc_last_channel_on);
+    CHECK(device.status.adc.ch[2].enabled);
+    CHECK(VISIBLE(GSP_ADC_BIND_ON_CH_2));
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CH_2), "CH2 48  --"); /* Enabled, tool down. */
+    CHOOSE_ADC(ENABLE, 2);
+    CHECK(!device.status.adc.ch[2].enabled);
+    CHECK(!VISIBLE(GSP_ADC_BIND_ON_CH_2));
+    PRESS_ADC(SETTINGS_CLOSE);
+    CHECK(!VISIBLE(GSP_ADC_BIND_SETTINGS_SHEET));
+    stop();
+}
+
 /* ---- Wiring table ---- */
 
 static void test_wiring_table_colors(void)
@@ -1617,9 +1915,8 @@ static void test_pin_tap_without_a_scene_does_nothing(void)
     change_scene(APP_PANEL_SCENE_SYSTEM);
     ticks(1);
     /* No tool runs: the static map answers, and its tools have no scene yet.
-     * I2C and SPI are left out: since Tasks 7-8 they have scenes (see the tests
-     * below). */
-    press_system(GSP_SYSTEM_ACTION_PIN, 2);  /* H1 P2, GPIO 46: unmapped. */
+     * I2C, SPI and ADC have scenes now (Tasks 7-9, see the tests below), so a
+     * power pin is what stays unmapped. */
     press_system(GSP_SYSTEM_ACTION_PIN, 20); /* H1 P20, a power pin. */
     CHECK(device.goto_calls == 0);
     stop();
@@ -1646,6 +1943,21 @@ static void test_pin_tap_on_an_spi_pin_goes_to_the_spi_scene(void)
     press_system(GSP_SYSTEM_ACTION_PIN, 33); /* H2 P1, GPIO 55: the SPI tool. */
     CHECK(device.goto_calls == 1 && device.last_goto == APP_PANEL_SCENE_SPI);
     CHECK(device.scene_changes == 2 && device.last_scene == APP_PANEL_SCENE_SPI);
+    stop();
+}
+
+/* R13b/T9: the ADC's default pins go to the ADC scene. The optional pins (48, 53)
+ * keep falling back to SPI, which claims them first (R15). */
+static void test_pin_tap_on_an_adc_pin_goes_to_the_adc_scene(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    ticks(1);
+    press_system(GSP_SYSTEM_ACTION_PIN, 2); /* H1 P2, GPIO 46: the ADC voltmeter. */
+    CHECK(device.goto_calls == 1 && device.last_goto == APP_PANEL_SCENE_ADC);
+    CHECK(device.scene_changes == 2 && device.last_scene == APP_PANEL_SCENE_ADC);
+    press_system(GSP_SYSTEM_ACTION_PIN, 34); /* H2 P2, GPIO 53: SPI claims it first. */
+    CHECK(device.goto_calls == 2 && device.last_goto == APP_PANEL_SCENE_SPI);
     stop();
 }
 
@@ -2020,6 +2332,14 @@ static void test_arguments(void)
     REQUIRE_PORT(spi_program);
     REQUIRE_PORT(spi_erase_sector);
     REQUIRE_PORT(spi_erase_chip);
+    REQUIRE_PORT(adc_start);
+    REQUIRE_PORT(adc_stop);
+    REQUIRE_PORT(adc_set_rate);
+    REQUIRE_PORT(adc_set_averaging);
+    REQUIRE_PORT(adc_set_channel_enabled);
+    REQUIRE_PORT(adc_set_hold);
+    REQUIRE_PORT(adc_capture_arm);
+    REQUIRE_PORT(adc_capture_stop);
 #undef REQUIRE_PORT
 }
 
@@ -2095,6 +2415,11 @@ int main(void)
     RUN_TEST(test_spi_gear_opens_and_closes_the_sheet);
     RUN_TEST(test_spi_keypad_edits_the_focused_field);
     RUN_TEST(test_spi_op_failures_show_alerts);
+    RUN_TEST(test_adc_strip_names_the_scene_and_the_rate);
+    RUN_TEST(test_adc_start_stop_follows_the_tool_state);
+    RUN_TEST(test_adc_hold_freezes_the_enabled_channels);
+    RUN_TEST(test_adc_capture_arms_stops_and_reports);
+    RUN_TEST(test_adc_settings_sheet_and_choices);
     RUN_TEST(test_wiring_table_colors);
     RUN_TEST(test_degraded_adc_renders_owned_by_spi);
     RUN_TEST(test_pin_tap_goes_to_the_owning_scene);
@@ -2102,6 +2427,7 @@ int main(void)
     RUN_TEST(test_pin_tap_without_a_scene_does_nothing);
     RUN_TEST(test_pin_tap_on_an_i2c_pin_goes_to_the_i2c_scene);
     RUN_TEST(test_pin_tap_on_an_spi_pin_goes_to_the_spi_scene);
+    RUN_TEST(test_pin_tap_on_an_adc_pin_goes_to_the_adc_scene);
     RUN_TEST(test_run_rows_list_the_running_tools);
     RUN_TEST(test_stop_button_stops_only_its_tool);
     RUN_TEST(test_suite_info);

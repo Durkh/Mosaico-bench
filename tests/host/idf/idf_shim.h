@@ -22,6 +22,9 @@ extern int64_t idf_time_us;                 /* Advanced by waiting. */
 /* Called by a task that has nothing to do before its wait times out; may queue
  * something. Return false to end the task. */
 extern bool (*idf_on_idle)(void);
+/* When set, heap_caps_malloc() returns NULL so a test can drive an allocation-failure
+ * path (for example the ADC capture window's PSRAM reservation). */
+extern bool idf_heap_caps_fail;
 /* Runs the task created with this name. */
 void idf_run_task(const char *name);
 
@@ -260,6 +263,79 @@ esp_err_t spi_bus_add_device(spi_host_device_t host,
                              spi_device_handle_t *out);
 esp_err_t spi_bus_remove_device(spi_device_handle_t dev);
 esp_err_t spi_device_transmit(spi_device_handle_t handle, spi_transaction_t *trans);
+
+/* --- ADC (esp_adc oneshot + continuous DMA + cali): faked in test_adc.c ---
+ * Shapes follow the pinned ESP-IDF for the ESP32-S31: one attenuation, a 22-bit DMA
+ * word whose low 17 bits are the weighted-sum sample, and no calibration scheme. */
+
+typedef enum { ADC_UNIT_1 = 0, ADC_UNIT_2 = 1 } adc_unit_t;
+typedef int adc_channel_t;
+typedef enum { ADC_ATTEN_DB_0 = 0 } adc_atten_t;
+typedef enum { ADC_BITWIDTH_DEFAULT = 0 } adc_bitwidth_t;
+typedef enum {
+    ADC_CONV_SINGLE_UNIT_1 = 1, ADC_CONV_SINGLE_UNIT_2 = 2,
+    ADC_CONV_BOTH_UNIT = 3, ADC_CONV_ALTER_UNIT = 7
+} adc_digi_convert_mode_t;
+#define ADC_DIGI_CLK_SRC_DEFAULT 0
+#define ADC_ULP_MODE_DISABLE 0
+#define SOC_ADC_DIGI_DATA_BYTES_PER_CONV 4
+
+typedef struct {
+    adc_unit_t unit_id;
+    int clk_src;
+    int ulp_mode;
+} adc_oneshot_unit_init_cfg_t;
+
+typedef struct {
+    adc_atten_t atten;
+    adc_bitwidth_t bitwidth;
+} adc_oneshot_chan_cfg_t;
+
+typedef struct {
+    uint8_t atten;
+    uint8_t channel;
+    uint8_t unit;
+} adc_digi_pattern_config_t;
+
+typedef struct {
+    uint32_t max_store_buf_size;
+    uint32_t conv_frame_size;
+    struct {
+        uint32_t flush_pool:1;
+    } flags;
+} adc_continuous_handle_cfg_t;
+
+typedef struct {
+    uint32_t pattern_num;
+    adc_digi_pattern_config_t *adc_pattern;
+    uint32_t sample_freq_hz;
+    adc_digi_convert_mode_t conv_mode;
+} adc_continuous_config_t;
+
+typedef uint32_t adc_cali_scheme_ver_t;
+
+typedef struct idf_adc_oneshot *adc_oneshot_unit_handle_t;
+typedef struct idf_adc_continuous *adc_continuous_handle_t;
+typedef struct idf_adc_cali *adc_cali_handle_t;
+
+esp_err_t adc_oneshot_new_unit(const adc_oneshot_unit_init_cfg_t *cfg,
+                               adc_oneshot_unit_handle_t *out);
+esp_err_t adc_oneshot_config_channel(adc_oneshot_unit_handle_t handle, adc_channel_t channel,
+                                     const adc_oneshot_chan_cfg_t *cfg);
+esp_err_t adc_oneshot_read(adc_oneshot_unit_handle_t handle, adc_channel_t channel, int *out_raw);
+esp_err_t adc_oneshot_del_unit(adc_oneshot_unit_handle_t handle);
+esp_err_t adc_oneshot_io_to_channel(int gpio, adc_unit_t *unit, adc_channel_t *channel);
+esp_err_t adc_continuous_new_handle(const adc_continuous_handle_cfg_t *cfg,
+                                    adc_continuous_handle_t *out);
+esp_err_t adc_continuous_config(adc_continuous_handle_t handle,
+                                const adc_continuous_config_t *cfg);
+esp_err_t adc_continuous_start(adc_continuous_handle_t handle);
+esp_err_t adc_continuous_read(adc_continuous_handle_t handle, uint8_t *buf, uint32_t length_max,
+                              uint32_t *out_length, uint32_t timeout_ms);
+esp_err_t adc_continuous_stop(adc_continuous_handle_t handle);
+esp_err_t adc_continuous_deinit(adc_continuous_handle_t handle);
+esp_err_t adc_cali_check_scheme(adc_cali_scheme_ver_t *mask);
+esp_err_t adc_cali_raw_to_voltage(adc_cali_handle_t handle, int raw, int *out_mv);
 
 /* --- HTTP server: faked in test_web_download.c --- */
 

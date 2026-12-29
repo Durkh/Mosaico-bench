@@ -36,6 +36,12 @@ add_component_test(i2c_logic app_i2c app_i2c_logic.c)
 target_include_directories(test_i2c_logic PRIVATE "${COMPONENTS_DIR}/app_record/include")
 target_sources(test_i2c_logic PRIVATE "${COMPONENTS_DIR}/app_record/app_record_tools.c")
 
+# The portable ADC capture core: trigger maths, the pre/post window and the
+# chunked read framing. No IDF; it shares the record tools' chunk codec.
+add_component_test(adc_capture app_adc app_adc_capture.c)
+target_include_directories(test_adc_capture PRIVATE "${COMPONENTS_DIR}/app_record/include")
+target_sources(test_adc_capture PRIVATE "${COMPONENTS_DIR}/app_record/app_record_tools.c")
+
 # The web protocol also uses two sibling components' public headers and cJSON,
 # which the firmware's component manager downloads.
 set(CJSON_DIR "${CMAKE_CURRENT_LIST_DIR}/../../managed_components/espressif__cjson/cJSON")
@@ -57,6 +63,7 @@ target_link_libraries(test_web_proto PRIVATE cjson)
 set(IDF_HEADERS "${CMAKE_CURRENT_BINARY_DIR}/idf_headers")
 foreach(header IN ITEMS
         bootloader_random.h driver/gpio.h driver/i2c_master.h driver/spi_master.h driver/uart.h
+        esp_adc/adc_cali.h esp_adc/adc_continuous.h esp_adc/adc_oneshot.h
         esp_event.h
         esp_heap_caps.h esp_http_server.h esp_intr_alloc.h esp_log.h esp_mac.h esp_netif.h
         esp_random.h esp_timer.h
@@ -99,6 +106,15 @@ target_include_directories(test_spi_flash PRIVATE
     "${COMPONENTS_DIR}/app_record/include"
     "${COMPONENTS_DIR}/app_pins/include")
 
+# The ADC voltmeter + capture service: app_adc.c runs against a fake esp_adc driver
+# (faked in test_adc.c) over the real app_record ring and the real pin grants, driving the
+# capture task with idf_run_task(). The live sampler is a device/sim task and is not run.
+add_driver_test(adc app_adc app_adc.c app_adc_capture.c
+    ../app_record/app_record.c ../app_record/app_record_tools.c ../app_pins/app_pins.c)
+target_include_directories(test_adc PRIVATE
+    "${COMPONENTS_DIR}/app_record/include"
+    "${COMPONENTS_DIR}/app_pins/include")
+
 add_driver_test(net app_net app_net.c app_net_policy.c)
 target_include_directories(test_net PRIVATE "${COMPONENTS_DIR}/app_config/include")
 
@@ -131,16 +147,16 @@ set(PANEL_UI "${COMPONENTS_DIR}/app_panel/ui")
 set(PANEL_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/panel_ui")
 file(GLOB PANEL_ASSETS CONFIGURE_DEPENDS "${PANEL_UI}/*.png" "${PANEL_UI}/fonts/*.ttf")
 # Scene ids are assigned by position, so uart.json must stay first (scene 0),
-# i2c.json second (scene 1), spi.json third (scene 2) and system.json last
-# (scene 3), matching app_panel.h's app_panel_scene_t.
+# i2c.json second (scene 1), spi.json third (scene 2), adc.json fourth (scene 3)
+# and system.json last (scene 4), matching app_panel.h's app_panel_scene_t.
 add_custom_command(OUTPUT "${PANEL_GENERATED}/bundle_gsp.h"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${PANEL_GENERATED}"
     COMMAND "${gspc}" pack "${PANEL_UI}/uart.json" "${PANEL_UI}/i2c.json"
-        "${PANEL_UI}/spi.json" "${PANEL_UI}/system.json" --deployable
+        "${PANEL_UI}/spi.json" "${PANEL_UI}/adc.json" "${PANEL_UI}/system.json" --deployable
         --gen-dir "${PANEL_GENERATED}" --api-header "${PANEL_GENERATED}/bundle_gsp.h"
         -o "${PANEL_GENERATED}/app.gspb"
     DEPENDS "${PANEL_UI}/uart.json" "${PANEL_UI}/i2c.json" "${PANEL_UI}/spi.json"
-        "${PANEL_UI}/system.json" ${PANEL_ASSETS} "${gspc}"
+        "${PANEL_UI}/adc.json" "${PANEL_UI}/system.json" ${PANEL_ASSETS} "${gspc}"
     VERBATIM)
 
 add_component_test(panel_qr app_panel app_panel_qr.c)
@@ -149,6 +165,7 @@ add_component_test(panel app_panel app_panel.c app_panel_chrome.c app_panel_qr.c
     ../app_uart/app_uart_settings.c ../app_pins/app_pins.c)
 target_sources(test_panel PRIVATE "${PANEL_GENERATED}/bundle_gsp.h")
 target_include_directories(test_panel PRIVATE
+    "${COMPONENTS_DIR}/app_adc/include"
     "${COMPONENTS_DIR}/app_net/include"
     "${COMPONENTS_DIR}/app_i2c/include"
     "${COMPONENTS_DIR}/app_spi/include"
@@ -165,6 +182,7 @@ add_component_test(panel_chrome app_panel app_panel.c app_panel_chrome.c app_pan
     ../app_uart/app_uart_settings.c ../app_pins/app_pins.c)
 target_sources(test_panel_chrome PRIVATE "${PANEL_GENERATED}/bundle_gsp.h")
 target_include_directories(test_panel_chrome PRIVATE
+    "${COMPONENTS_DIR}/app_adc/include"
     "${COMPONENTS_DIR}/app_net/include"
     "${COMPONENTS_DIR}/app_i2c/include"
     "${COMPONENTS_DIR}/app_spi/include"

@@ -8,7 +8,7 @@
  * ("proto"), and a hello without one means the device speaks protocol 1, so the
  * tool channels stay off until it says otherwise. */
 
-import { decodeEntry } from "./protocol.js";
+import { BIN_CAPTURE, decodeCaptureChunk, decodeEntry } from "./protocol.js";
 
 const RETRY_MS = [500, 1000, 2000, 4000, 5000];
 /* The server sends a status every second. Without any message for one to two of
@@ -23,6 +23,7 @@ export class Connection {
   #onEntry;
   #onMessage;
   #onState;
+  #onCapture;
   #url;
 
   #state = "connecting";
@@ -38,14 +39,17 @@ export class Connection {
 
   /* onEntry(entry, live): live is false for output from before this connection was
    * opened. onMessage gets every text message; "hello" has "restarted" added, and
-   * the error "bad_data" comes from here, for a message that cannot be read. */
-  constructor({ WebSocketImpl, fetchImpl, setTimeoutImpl, onEntry, onMessage, onState, url = "/ws" }) {
+   * the error "bad_data" comes from here, for a message that cannot be read.
+   * onCapture(chunk) gets every capture chunk as {seq, payload}; without one a
+   * capture chunk cannot be read and the connection counts it as bad data. */
+  constructor({ WebSocketImpl, fetchImpl, setTimeoutImpl, onEntry, onMessage, onState, onCapture, url = "/ws" }) {
     this.#WebSocketImpl = WebSocketImpl;
     this.#fetch = fetchImpl;
     this.#setTimeout = setTimeoutImpl;
     this.#onEntry = onEntry;
     this.#onMessage = onMessage;
     this.#onState = onState;
+    this.#onCapture = onCapture;
     this.#url = url;
   }
 
@@ -177,7 +181,18 @@ export class Connection {
     const binary = typeof data !== "string";
     let message;
     try {
-      message = binary ? decodeEntry(data) : JSON.parse(data);
+      if (binary) {
+        /* The first byte names the frame: a record entry or a capture chunk. */
+        const kind = new DataView(data).getUint8(0);
+        if (kind === BIN_CAPTURE) {
+          if (typeof this.#onCapture !== "function") throw new TypeError("no capture sink");
+          this.#onCapture(decodeCaptureChunk(data));
+          return;
+        }
+        message = decodeEntry(data);
+      } else {
+        message = JSON.parse(data);
+      }
       if (message === null) throw new TypeError("not an object");
     } catch {
       this.#unreadable = true;

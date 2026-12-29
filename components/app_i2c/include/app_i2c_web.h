@@ -5,6 +5,10 @@
 
 #include "esp_err.h"
 
+/* Opaque; the requesting viewer of the tool channel (app_web.h owns it). I2C
+ * ignores it — it answers everything in the op result and never streams. */
+struct app_web_viewer;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,7 +23,7 @@ extern "C" {
 esp_err_t app_i2c_web_start(void *ctx);
 esp_err_t app_i2c_web_stop(void *ctx);
 esp_err_t app_i2c_web_op(const char *cmd, const char *args, void *ctx,
-                         char *data, size_t cap);
+                         char *data, size_t cap, struct app_web_viewer *viewer);
 
 #ifdef __cplusplus
 }

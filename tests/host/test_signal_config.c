@@ -567,6 +567,13 @@ static void test_freq_mode_switch_and_measure(void)
     app_signal_snapshot(&st);
     CHECK(!st.running && st.freq.hz == 0 && !st.freq.stable);
     CHECK(!s_rx_chan.rx && !s_gate_obj.enabled);
+
+    /* The publish gate at the measure seam: a measurement cycle that runs after the
+     * stop must not repopulate the readout (the tool is not running and the counter
+     * is down). The cycle claims/gates under the lock, so this stays cleared. */
+    app_signal_freq_measure();
+    app_signal_snapshot(&st);
+    CHECK(!st.running && st.freq.hz == 0 && !st.freq.stable);
 }
 
 /* The auto-range fallback: with nothing scripted at the middle range the window

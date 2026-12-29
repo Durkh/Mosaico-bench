@@ -5,7 +5,12 @@
  * (freq u32 LE + duty u16 LE in tenths of a percent) rendered by app_record_tools'
  * text_pwm, mode changes are text EVENTs. Threading: the public API runs under
  * s_sig.lock; the frequency task is the single writer of the measurement and only
- * takes the lock to publish it, so a slow measurement never blocks the UI or web. */
+ * takes the lock to claim a cycle and to publish it, so a slow measurement never
+ * blocks the UI or web. Teardown is cooperative: stop()/set_mode() never free the
+ * RMT RX channel or the GPTIMER gate under an in-flight measurement — they request
+ * the task's stand-down (freq_stop) and wait for the cycle to end (freq_busy) before
+ * rx_down(), and the task re-checks running/mode/freq_stop before publishing, so
+ * nothing lands after a stop. See freq_stand_down() and app_signal_freq_measure(). */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -32,6 +37,15 @@
 #define SIG_TASK_STACK      4096
 #define SIG_TASK_PRIORITY   3 /* Below the web viewers (4), like the other tools. */
 #define SIG_FREQ_POLL_MS    100 /* Gap between measurement cycles in FREQ mode. */
+
+/* Cooperative frequency-counter teardown. A measurement window can run for seconds
+ * (the slow range waits up to ~3.4 s), so stop()/set_mode() ask the task to stand
+ * down (freq_stop) and wait for the cycle to end (freq_busy) before tearing the RX
+ * channel / gate down; the RX-window wait is sliced so the task notices the stand-down
+ * promptly instead of after the full window. */
+#define SIG_RX_WAIT_POLL_MS        25 /* Slice of the abortable RX-window wait. */
+#define SIG_FREQ_STANDDOWN_POLL_MS 2  /* Poll gap while waiting for the task to stand down. */
+#define SIG_FREQ_STANDDOWN_TRIES   250 /* Stand-down bound (~0.5 s), far above the abort latency. */
 
 /* PWM runs on LEDC timer 0 / channel 0, matrixed to GPIO38. The clock is the 80 MHz
  * REF_F80M (LEDC_USE_PLL_DIV_CLK): the fastest source keeps the divider window wide. */
@@ -103,6 +117,12 @@ static struct {
     rmt_symbol_word_t rx_syms[SIG_RMT_RX_MEM_SYMBOLS];
     app_signal_freq_t freq;    /* Last published measurement; the task owns writes. */
     uint32_t prev_hz;          /* The measurement before it, for the stability rule. */
+    /* Cooperative teardown (see freq_stand_down). freq_busy is the task's claim on a
+     * measurement cycle; freq_stop is a teardown request the task honours by dropping
+     * the cycle. Both are written under the lock and read lock-free by the task as an
+     * abort hint; the authoritative gates are in app_signal_freq_measure(). */
+    volatile bool freq_stop;
+    volatile bool freq_busy;
     TaskHandle_t freq_task;
 } s_sig;
 
@@ -497,6 +517,9 @@ static rx_meas_t rx_attempt(int cand)
 {
     const rx_range_t *const r = &s_rx_ranges[cand];
     rx_meas_t m = { .kind = RX_NOSIGNAL, .cand = cand };
+    if (s_sig.freq_stop) {
+        return m; /* A teardown is pending: arm nothing, recreate no channel. */
+    }
     if (rx_up(r->res_hz) != ESP_OK || gate_up() != ESP_OK) {
         return m;
     }
@@ -520,8 +543,28 @@ static rx_meas_t rx_attempt(int cand)
     };
     (void)gptimer_set_alarm_action(s_sig.gate, &alarm);
     (void)gptimer_start(s_sig.gate);
-    const bool rx = xSemaphoreTake(s_sig.rx_done,
-                                   pdMS_TO_TICKS(r->gate_us / 1000u + 200u)) == pdTRUE;
+    /* Wait for the receive to complete or the window to end. The wait is sliced so a
+     * teardown request (freq_stop) ends the cycle promptly instead of after the full
+     * gate window (up to ~3.4 s in the slow range); slicing does not change the
+     * measurement, only how fast a stand-down is noticed. */
+    bool rx = false;
+    const TickType_t budget = pdMS_TO_TICKS(r->gate_us / 1000u + 200u);
+    const TickType_t began = xTaskGetTickCount();
+    while (!s_sig.freq_stop) {
+        const TickType_t elapsed = xTaskGetTickCount() - began;
+        if (elapsed >= budget) {
+            break;
+        }
+        TickType_t slice = budget - elapsed;
+        const TickType_t max_slice = pdMS_TO_TICKS(SIG_RX_WAIT_POLL_MS);
+        if (slice > max_slice) {
+            slice = max_slice;
+        }
+        rx = xSemaphoreTake(s_sig.rx_done, slice) == pdTRUE;
+        if (rx) {
+            break;
+        }
+    }
     (void)gptimer_stop(s_sig.gate);
     if (!rx) {
         m.kind = RX_SLOW; /* The window ended before the buffer filled. */
@@ -571,9 +614,18 @@ static rx_meas_t rx_attempt(int cand)
  * result under the lock so a slow window never blocks a reader. */
 void app_signal_freq_measure(void)
 {
-    if (s_sig.rx_chan == NULL || s_sig.gate == NULL) {
-        return; /* The counter is not up. */
+    /* Claim the cycle under the lock: measure only while FREQ is active and no
+     * teardown has been requested, and mark freq_busy so a concurrent stop() / mode
+     * change waits for this cycle instead of tearing the handles down underneath it. */
+    xSemaphoreTake(s_sig.lock, portMAX_DELAY);
+    if (!s_sig.running || s_sig.mode != APP_SIG_MODE_FREQ || s_sig.freq_stop ||
+        s_sig.rx_chan == NULL || s_sig.gate == NULL) {
+        xSemaphoreGive(s_sig.lock);
+        return;
     }
+    s_sig.freq_busy = true;
+    xSemaphoreGive(s_sig.lock);
+
     app_signal_freq_t result = { 0 };
     bool got = false;
     int from_cand = -1;
@@ -583,7 +635,7 @@ void app_signal_freq_measure(void)
         result = m.freq;
         got = true;
         from_cand = m.cand;
-    } else if (m.kind == RX_SLOW) {
+    } else if (m.kind == RX_SLOW && !s_sig.freq_stop) {
         const rx_meas_t m0 = rx_attempt(SIG_RX_CAND_SLOW);
         if (m0.kind == RX_VALID) {
             result = m0.freq;
@@ -591,13 +643,14 @@ void app_signal_freq_measure(void)
             from_cand = m0.cand;
         }
     }
-    if (got && result.hz > 400000u && from_cand != SIG_RX_CAND_FAST) {
+    if (got && !s_sig.freq_stop && result.hz > 400000u && from_cand != SIG_RX_CAND_FAST) {
         const rx_meas_t m2 = rx_attempt(SIG_RX_CAND_FAST);
         if (m2.kind == RX_VALID) {
             result = m2.freq;
             from_cand = m2.cand;
         }
-    } else if (got && result.hz > 4500u && from_cand == SIG_RX_CAND_SLOW) {
+    } else if (got && !s_sig.freq_stop && result.hz > 4500u &&
+               from_cand == SIG_RX_CAND_SLOW) {
         const rx_meas_t m1 = rx_attempt(SIG_RX_CAND_MID);
         if (m1.kind == RX_VALID) {
             result = m1.freq;
@@ -605,14 +658,16 @@ void app_signal_freq_measure(void)
         }
     }
 
+    /* Release the cycle, then publish only if the tool is still up and no teardown was
+     * requested: a result produced after a stop or a mode change is dropped, so the
+     * readout never outlives the counter. */
     xSemaphoreTake(s_sig.lock, portMAX_DELAY);
-    s_sig.freq.hz = got ? result.hz : 0;
-    s_sig.freq.duty_millipct = got ? result.duty_millipct : 0;
-    s_sig.freq.stable = got && app_signal_freq_stable(s_sig.prev_hz, result.hz);
-    if (got) {
-        s_sig.prev_hz = result.hz;
-    } else {
-        s_sig.prev_hz = 0;
+    s_sig.freq_busy = false;
+    if (s_sig.running && s_sig.mode == APP_SIG_MODE_FREQ && !s_sig.freq_stop) {
+        s_sig.freq.hz = got ? result.hz : 0;
+        s_sig.freq.duty_millipct = got ? result.duty_millipct : 0;
+        s_sig.freq.stable = got && app_signal_freq_stable(s_sig.prev_hz, result.hz);
+        s_sig.prev_hz = got ? result.hz : 0;
     }
     xSemaphoreGive(s_sig.lock);
 }
@@ -623,6 +678,26 @@ static void freq_measure_clear(void)
     s_sig.freq.duty_millipct = 0;
     s_sig.freq.stable = false;
     s_sig.prev_hz = 0;
+}
+
+/* Cooperative stand-down for the frequency counter. Called with s_sig.lock held by a
+ * teardown path (stop(), or a mode switch away from FREQ). If the task is idle the
+ * counter can come down right now; otherwise a teardown is requested (freq_stop) and
+ * the lock is released only for the wait, so the task can finish the cycle — it aborts
+ * promptly on freq_stop — and the caller then tears the handles down with no
+ * measurement in flight. freq_stop is left set: the caller clears it only once
+ * running/mode has committed, so the task cannot slip a new cycle into the gap. */
+static void freq_stand_down(void)
+{
+    if (!s_sig.freq_busy) {
+        return; /* Task idle: the counter can come down now. */
+    }
+    s_sig.freq_stop = true;
+    xSemaphoreGive(s_sig.lock);
+    for (int i = 0; i < SIG_FREQ_STANDDOWN_TRIES && s_sig.freq_busy; i++) {
+        vTaskDelay(pdMS_TO_TICKS(SIG_FREQ_STANDDOWN_POLL_MS));
+    }
+    xSemaphoreTake(s_sig.lock, portMAX_DELAY);
 }
 
 /* ---- Mode plumbing ---- */
@@ -741,10 +816,16 @@ esp_err_t app_signal_stop(void)
         xSemaphoreGive(s_sig.lock);
         return ESP_OK; /* Already down; a repeated stop is not an error. */
     }
-    mode_output_down(s_sig.mode);
+    if (s_sig.mode == APP_SIG_MODE_FREQ) {
+        freq_stand_down(); /* Never free the RX/gate under an in-flight measurement. */
+        rx_down();
+    } else {
+        mode_output_down(s_sig.mode);
+    }
     record_output(0, 0); /* The stop marker, in every mode. */
     freq_measure_clear(); /* The readout does not outlive the tool. */
     s_sig.running = false;
+    s_sig.freq_stop = false; /* The stand-down is done; the request is spent. */
     if (s_sig.pins_owned) {
         s_sig.pins_owned = false;
         (void)app_pins_stop(APP_PIN_TOOL_PWM);
@@ -773,9 +854,13 @@ esp_err_t app_signal_set_mode(app_sig_mode_t mode)
         }
         /* The pinned rule: the previous mode's output is stopped first. */
         const app_sig_mode_t stop_mode = app_signal_mode_switch(s_sig.mode, mode);
-        mode_output_down(stop_mode);
         if (stop_mode == APP_SIG_MODE_FREQ) {
+            freq_stand_down(); /* Never free the RX/gate under an in-flight measurement. */
+            rx_down();
             freq_measure_clear(); /* The readout does not outlive the counter. */
+            s_sig.freq_stop = false; /* The counter is down; the request is spent. */
+        } else {
+            mode_output_down(stop_mode);
         }
         record_output(0, 0); /* Stop marker for the mode that was running. */
         s_sig.mode = mode;

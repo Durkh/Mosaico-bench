@@ -114,10 +114,20 @@ rate.
 ## Threading
 
 The public API runs under the state lock. The frequency task (priority 3, below
-the web viewers) is the single writer of the measurement and only takes the lock
-to publish it, so a slow 3.2 s measurement never blocks the UI or web. The
-measurement cycle is exposed as `app_signal_freq_measure()` (internal header)
-so the host test can drive it directly with fake drivers.
+the web viewers) is the single writer of the measurement; it takes the lock only
+to claim a measurement cycle and to publish the result, so a slow 3.2 s window
+never blocks the UI or web. The measurement cycle is exposed as
+`app_signal_freq_measure()` (internal header) so the host test can drive it
+directly with fake drivers.
+
+Tearing the counter down is cooperative, because a window can run for seconds:
+`stop()` and a mode switch away from FREQ never free the RMT RX channel or the
+GPTIMER gate while a measurement is in flight. They request the task's stand-down
+(`freq_stop`) and wait for the cycle to end (`freq_busy`) before tearing down,
+and the task re-checks `running`/`mode`/`freq_stop` before publishing, so a
+result produced after a stop is dropped and the readout never outlives the
+counter. The RX-window wait is sliced so the task notices the stand-down
+promptly instead of after the full window.
 
 ## Usage
 

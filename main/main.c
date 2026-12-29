@@ -13,6 +13,7 @@
 #include "app_i2c_web.h"
 #include "app_net.h"
 #include "app_panel.h"
+#include "app_pins.h"
 #include "app_record.h"
 #include "app_signal.h"
 #include "app_signal_web.h"
@@ -222,8 +223,22 @@ static void start_ai_button(void)
                     "AI long press");
 }
 
+/* The arbiter's changed callback: wakes every web viewer so the next status
+ * shows a pin change at once (the app_web README pins this contract). The
+ * viewers compare their snapshots within about 10 ms anyway; this only makes
+ * the broadcast immediate. */
+static void pins_changed(void *ctx)
+{
+    (void)ctx;
+    app_web_pins_changed();
+}
+
 void app_main(void)
 {
+    /* First, as the app_web README's usage asks: the arbiter state is valid
+     * from static initialization (UART holds {10,11}, every other tool idle),
+     * so this only installs the callback and resets nothing. */
+    (void)succeeded(app_pins_create(pins_changed, NULL), "pin arbiter");
     (void)succeeded(esp_iris_boot_probe(), "boot probe");
     /* Without NVS the defaults apply and nothing is saved. It is never erased here. */
     (void)succeeded(nvs_flash_init(), "settings storage");

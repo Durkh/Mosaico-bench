@@ -98,14 +98,24 @@ static uint64_t first_position(const app_record_stats_t *stats, app_web_download
 }
 
 /* Tool entries render through app_record_render_text; the stamp comes from
- * app_web_text_entry, so the file keeps its one shape. */
+ * app_web_text_entry, so the file keeps its one shape. A rendered record is
+ * one complete line without its terminator, so the download adds it: without
+ * it the entry after a tool record would continue this line instead of
+ * starting its own stamped one. An empty render (an unknown source) writes
+ * nothing at all. */
 static void write_tool_text(download_t *download, const app_record_entry_t *entry,
                             app_web_text_t *text)
 {
     app_record_render_text(entry->source, entry->kind, download->payload, entry->len,
                            download->render, TOOL_RENDER_SIZE);
+    size_t rendered = strlen(download->render);
+    if (rendered != 0 && rendered + 1 < TOOL_RENDER_SIZE &&
+            download->render[rendered - 1] != '\n') {
+        download->render[rendered++] = '\n';
+        download->render[rendered] = '\0';
+    }
     app_record_entry_t tool = *entry;
-    tool.len = (uint16_t)strlen(download->render);
+    tool.len = (uint16_t)rendered;
     app_web_text_entry(text, &tool, (const uint8_t *)download->render, write_out, download);
 }
 
@@ -129,8 +139,8 @@ static void write_csv_entry(download_t *download, const app_record_entry_t *entr
     }
     char note[96];
     const char *name = entry->source < sizeof(SOURCE_NAMES) / sizeof(SOURCE_NAMES[0])
-                               ? SOURCE_NAMES[entry->source]
-                               : "tool";
+                       ? SOURCE_NAMES[entry->source]
+                       : "tool";
     int len = snprintf(note, sizeof(note), "# skipped source %s kind %s %u bytes\n", name,
                        entry->kind == APP_RECORD_KIND_EVENT ? "event" : "in",
                        (unsigned)entry->len);

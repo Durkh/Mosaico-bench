@@ -1,7 +1,8 @@
 # Hardware acceptance
 
 **Sections 0 and 1 are complete. Section 2 is partially tested (2026-12-25).** What has been checked on a PC is described in
-the component READMEs.
+the component READMEs. **Section 7 (the stage-2 measurement tools) is new and every
+check in it is pending.**
 
 The checks are ordered so that a mistake costs little: first a meter, then the bare board,
 one wire, a real target, and load last. Go in order. If one fails, stop and note what
@@ -23,7 +24,7 @@ positions on the `Wiring` view were derived from documents, not from a board.
 
 ```sh
 export IDF_PATH=~/esp/esp-idf-7b9cc1a
-P=projects/bench_companion
+P=projects/Mosaico-bench
 A=$P/.codex-runs/acceptance
 mkdir -p $A
 # Error and warning lines of ESP-IDF, with or without a colour code in front.
@@ -592,6 +593,199 @@ echo "exit $?"
 
 ---
 
+## 7. Measurement tools (stage 2)
+
+**Every result in this section is PENDING.** The I2C, SPI, ADC and signal tools have
+been exercised only on a PC — host tests, web tests and the simulator — and none of
+this has met hardware yet. The tools run from the page's tool rail (one view each:
+I2C, SPI, ADC, PWM, next to the UART terminal) and from the device screen's scenes,
+which swipe in the order UART → I2C → SPI → ADC → PWM → System.
+
+Run this section after section 0's gate, in the order below: the I2C and signal checks
+first (nothing destructive), then the ADC (a wrong wire can only damage a 3.3 V
+input), then SPI last, because a chip erase destroys the flash board's contents and
+the 40 MHz setting asks for careful wiring.
+
+Needed beyond the stage-1 list: an I2C module — an EEPROM (AT24Cxx) or a sensor —
+with its own pull-ups, or 4.7 kΩ resistors from SDA and SCL to 3.3 V; a SPI NOR flash
+board (a W25Qxx module; the ID `EF 40 18` is the known-good reference); two resistors
+for a divider and a stable reference at or below 2.0 V for the ADC; a scope or
+frequency counter for the signal tool; a logic analyzer if one exists.
+
+The pin positions are in the user guide's wiring table and on the screen's `Wiring`
+view (System scene): H1 is the right slot, H2 the left. Everything here is 3.3 V
+only, never 5 V; the boards under test need their own supply and a common GND with
+the Mosaico (H1 or H2 hole 20).
+
+### 7.1 The tool pin positions
+
+- **Purpose:** section 0 confirmed the header orientation and GPIO10/11 only. The
+  tool pins come from the `Wiring` view like the rest, derived from documents, and
+  the H2 positions have never been confirmed on a board at all.
+- **Setup:** firmware running, no tool started, nothing wired to the tool holes.
+- **Do:** with a meter and a 10 kΩ resistor, identify each tool hole against the
+  `Wiring` view before any module is connected: H1 holes 2, 4, 11, 14, 16 are
+  GPIO 46, 47, 38, 1, 0; H2 holes 1, 2, 3, 4 are GPIO 55, 53, 19, 48. H2 holes 14
+  and 16 carry the same I2C pins as H1 14 and 16. The idle GPIOs do not hold a level
+  a meter can read, so confirm the two I2C pins first by starting the I2C tool and
+  running a scan with nothing connected: SDA and SCL rest at 3.3 V (internal
+  pull-ups) and the scan's clock pulls them down in bursts. The tool checks below
+  confirm the rest by driving each pin.
+- **Expected:** every hole carries the signal the `Wiring` view names, at the position
+  the view shows. A hole that does not: stop and note it; the `Wiring` view and the
+  pin table must be corrected before anything is wired to them.
+- **Result:** PENDING
+
+### 7.2 I2C scan and communication
+
+- **Purpose:** the bus on GPIO0/1 (H1 holes 16/14, also H2 holes 16/14): the address
+  scan 0x03–0x77, a read/write round-trip on a real module, and the record of both.
+- **Setup:** the module's VCC to 3.3 V, GND to hole 20, SDA to hole 16, SCL to hole
+  14. The internal pull-ups are enabled; a module without its own may still need the
+  external 4.7 kΩ resistors — the wiring help on the scene and the page says so.
+- **Do:** start the I2C tool from its scene or the page's I2C view; run a scan; then
+  a write and a read-back on a found address (an EEPROM at 0x50: write a byte, read
+  it back). Leave the tool running while you check `Download text`, then stop it.
+- **Expected:** the scan lists the module's address; the read-back returns what was
+  written; the record shows every transfer with its result; the text download renders
+  each transfer as one stamped line of its own. The status (page and scene) shows the
+  tool running on pins {0, 1}.
+- **Result:** PENDING
+
+### 7.3 SPI flash round-trip
+
+- **Purpose:** the JEDEC ID, read, page program, sector erase, verify and the chip
+  erase behind its confirmation, on a NOR flash board; and the 40 MHz wiring warning.
+  This is the first check to touch header H2.
+- **Setup:** the flash board on H2 — hole 1 CLK (GPIO55), hole 2 MOSI (GPIO53),
+  hole 3 MISO (GPIO19), hole 4 CS (GPIO48) — VCC to 3.3 V, GND to hole 20. Keep the
+  wires short; the bench wiring is rated to 10 MHz. **A chip erase destroys the
+  board's contents: use a spare board, not one anything needs.**
+- **Do:** start the SPI tool; read the JEDEC ID; read 256 bytes at 0x0000; erase the
+  sector at 0x1000, program a page there (program never erases first), read it back
+  and verify; set the clock to 40 MHz and watch for the warning; run the chip erase
+  and answer its confirmation dialog (refuse it once first, and check nothing
+  happened); read a sector after the chip erase.
+- **Expected:** the JEDEC ID matches the part (a W25Qxx reads `EF 40 18`); the
+  program/verify round-trip passes; the 40 MHz setting shows the wiring warning in
+  both the page and the scene; the chip erase only proceeds on the confirmation, and
+  after it a read returns all `FF`; every op appears in the record and the text
+  export. A refused chip erase (`false`) records nothing.
+- **Result:** PENDING
+
+### 7.4 ADC against known voltages, and a capture
+
+- **Purpose:** the live millivolts against real voltages, a capture of a known
+  waveform plotted on the page, and the CSV download. **The conversion is the
+  documented model, not measured silicon** (see the open items at the end of this
+  section): this check is where the model meets real volts, and the deviation you
+  note feeds the constants item below.
+- **Setup:** a divider from a stable reference at or below 2.0 V to H1 hole 2
+  (GPIO46, channel 0) and hole 4 (GPIO47, channel 1); keep the source impedance low
+  — the SAR wants a stiff drive — and never exceed 3.3 V on any ADC pin. A floating
+  pin reads noise; connect unused channels to a known level. For the capture, wire
+  the signal tool's PWM output (H1 hole 11, GPIO38) to hole 2 with a jumper, or use
+  any known waveform within the input range.
+- **Do:** start the ADC tool; read the live millivolts at two or three known divider
+  voltages and compare with a meter; set the rate and averaging and watch the readout
+  follow. Then arm a capture on channel 0 with a rising trigger at a level the
+  waveform crosses (the PWM jumpered to hole 2: 1 kHz at 50 % is a fine source), let
+  it finish, and watch the plot on the page. Download the CSV once the capture exists
+  and open it.
+- **Expected:** the live readings follow the divider voltages; note each deviation
+  from the meter — that number is the evidence for the constants item below. The plot
+  shows the expected waveform at the armed rate. `mosaico-record.csv` holds the
+  comment lines (rate, trigger), then one row per sample with the **0-based row index
+  first**; row n is n · 1e6/rate_hz microseconds into the capture. The raw counts in
+  the CSV match the plotted waveform (the plot negates the even-channel planes the
+  SAR inverts; the CSV keeps them as recorded).
+- **Result:** PENDING
+
+### 7.5 Signal tool: PWM, frequency counter, RMT pattern
+
+- **Purpose:** the PWM output measured on a scope or counter, the frequency counter
+  against a known signal, and the RMT pattern playback. All three on the one pin,
+  GPIO38 (H1 hole 11); the modes are exclusive.
+- **Do:** start the tool in PWM mode at 1 kHz, 50 %, and measure frequency and duty
+  on hole 11; then set 100 kHz (the duty step there is 0.2 %, not 0.1 % — the
+  documented LEDC reality) and 10 Hz. Switch to the frequency counter and feed it a
+  known signal in 1 Hz..5 MHz — another board's clock, a function generator, or the
+  PWM output of a second Mosaico — and watch the stability indicator; keep leads
+  short above 1 MHz and never exceed 3.3 V. Switch to pattern mode, load a known
+  pattern (two runs of 500 µs high then low, repeat 100 Hz) and measure the period
+  and the runs on the scope.
+- **Expected:** the measured frequency is within the divider's accuracy (sub-0.1 % at
+  these ratios) and the duty matches the setting at the step in force; the counter
+  reports the known frequency and marks it stable when the last two readings agreed
+  within 2 %; a floating input reads "no signal", not a hang; the pattern's runs and
+  repeat period measure as set. The record shows `pwm N Hz duty X.Y%` at start and
+  `pwm 0 Hz duty 0.0%` at stop, whatever the mode.
+- **Result:** PENDING
+
+### 7.6 Concurrency: degradations and the recording under load
+
+- **Purpose:** the arbiter's degradation path and the confirmation, and the recording's
+  independence from the tools. The logic analyzer is not built yet (stage 3), so the
+  UART-recording check below stands in for it.
+- **Do:** start the ADC tool — it takes {46, 47} plus the free {48, 53}. Then start
+  the SPI tool from the page: a confirmation appears **on the requesting viewer
+  only** (GPIO48/53 are used by the ADC), and the other viewers see nothing. Confirm
+  it; watch the ADC turn **degraded** in both the page's rail and the device scene,
+  and check it still reads channels 0 and 1. Stop the SPI tool and watch the ADC take
+  the pool back ({48, 53} in its grant, the degraded mark cleared). Then, with the
+  target printing (or the loopback of section 3 running) and **every tool started at
+  once** — I2C, SPI, ADC (degraded is fine), PWM — watch the terminal for a minute:
+  it keeps receiving with no `data lost`, and a `Download text` meanwhile carries
+  both UART and tool records.
+- **Expected:** the confirmation reaches only the viewer that asked; the degraded mark
+  appears and clears in both UIs at the moments above; the UART recording is
+  uninterrupted throughout; nothing restarts. Check the free stack afterwards as in
+  5.6.
+- **Result:** PENDING
+
+### 7.7 AI button and Vibe Mode roles
+
+- **Purpose:** the stage-2 button roles on top of the retained Vibe Mode entry.
+- **Do:** short-press the AI button: the chrome flips between the two states (the
+  status strip visible with the soft keys hidden, and the reverse); press again to
+  flip back. Swipe to another scene, then long-press: the screen returns to the UART
+  scene and the chrome state is **unchanged**. Power off, hold the AI button, power
+  on: Vibe Mode starts. Return with `python3 mosaico.py iris run-app --project $P`.
+  Save the logs as in 2.11.
+- **Expected:** the short press toggles the two states and never changes the scene;
+  the long press lands on UART and leaves the chrome as it was; Vibe Mode entry works
+  at power-on with the same Device ID and a new Boot ID each time, and the
+  application returns healthy (zero crashes), as in 2.11.
+- **Result:** PENDING
+
+### 7.8 Stage-1 regression on hardware
+
+- **Purpose:** stage 2 must not have broken stage 1 on the real board.
+- **Do:** with the target at 921600 baud, capture a whole boot log as in 4.1; run a
+  short soak, `node $P/tools/soak.mjs --url http://IP --pin PIN --minutes 2
+  --min-rate 80000`; reload the page several times during output, as in 4.2.
+- **Expected:** the boot log starts with the target's very first line and no
+  `data lost`, as in 4.1; the soak ends `PASS`; the reloads bring back the history
+  and nothing is typed into the target.
+- **Result:** PENDING
+
+### Open items (not pass/fail checks)
+
+These two stay open until the checks above are run and their notes are read:
+
+- **ADC conversion constants.** The millivolts come from the documented model
+  (±2000 mV, 0 V mid-scale code 2196, full-scale weighted sum 4393), not from
+  measured silicon: the pinned IDF has no `adc_cali` scheme for the ESP32-S31, so
+  the tool is uncalibrated (`calibrated = false` on both UIs). Task 9's fix round
+  (bfa41d6) deferred the characterization to hardware. 7.4's deviations are the
+  evidence; if the silicon disagrees with the model, the model is replaced.
+- **The 80 kS/s capture cap.** `APP_ADC_CAPTURE_RATE_MAX_HZ` is a software-side cap
+  against the DMA's ~83.3 kS/s theoretical maximum; the actual sample rate at and
+  below the cap is unverified. The capture header's `rate` is what was asked, not
+  what was measured. 7.4's capture is the first measurement of it.
+
+---
+
 ## Summary
 
 | Section | Result |
@@ -603,6 +797,8 @@ echo "exit $?"
 | 4 A real target | not run |
 | 5 Load and robustness | not run |
 | 6 Safari | not available, no Apple device |
+| 7 Measurement tools (stage 2) | pending — not run; see the open items at the end of the section |
 
 When sections 0 to 5 have passed, remove the notes in `README.md` and `docs/user-guide.md`
-that say the firmware has not been run on hardware.
+that say the firmware has not been run on hardware; section 7's passing likewise clears
+the notes that the measurement tools have not been run on hardware.

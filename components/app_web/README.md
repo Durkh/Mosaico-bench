@@ -39,16 +39,20 @@ for the host one line of plain text says to open the address shown on the Mosaic
 | `GET /`, `GET /<file>` | | Gzipped file, or 404 |
 | `POST /api/login`, `{"pin":"000042"}` | origin | 204 and cookie `sid`; 403 wrong PIN; 429 with `Retry-After: 30`; 400 malformed |
 | `GET /api/session` | session | 204 |
-| `GET /api/download?format=raw\|text` | session | Attachment; 400 other format; 503 while another download runs |
+| `GET /api/download?format=raw\|text\|csv` | session | Attachment; 400 other format; 503 while another download runs |
 | `GET /ws` | origin, session | WebSocket, checked before the handshake; 426 without an upgrade |
 
 Other methods get 405, bodies over 128 bytes 413.
 
 `raw` holds the received bytes only. `text` starts each line with a timestamp
 such as `[    0.412345] ` and shows events and dropped output as `-- text --` on
-lines of their own. A download ends where the record ended when it began. It is cut off,
-which browsers report as an interrupted download, if that end is cleared or overwritten
-before it was sent.
+lines of their own; a tool record renders as one stamped line of its own. `csv`
+sends `mosaico-record.csv`: a finished ADC capture becomes comment lines with
+the rate and trigger, then one row per sample with the 0-based row index first
+(the row is n * 1e6/rate_hz microseconds into the capture), and every other
+entry a comment, so a hole in the data stays visible. A download ends where the
+record ended when it began. It is cut off, which browsers report as an
+interrupted download, if that end is cleared or overwritten before it was sent.
 
 A raw file cannot mark a hole, so it is also cut off when new output overwrites what it
 still has to send. To make that unlikely it needs 768 KiB of the ring (half of a ring under

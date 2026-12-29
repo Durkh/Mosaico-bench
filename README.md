@@ -1,17 +1,21 @@
 # Bench companion
 
-Firmware that turns an ESP-Mosaico into a serial adapter with a memory: it records a
-target board's console from power-on and shows it on its own screen and on a web page,
-where you can also type into the target.
+Firmware that turns an ESP-Mosaico into a bench instrument set: a serial adapter with a
+memory — it records a target board's console from power-on and shows it on its own screen
+and on a web page, where you can also type into the target — plus four measurement tools:
+I2C scan and communication, SPI flash testing, an ADC voltmeter with capture, and a signal
+tool (PWM generator, frequency counter and pattern playback).
 
-**This firmware has not been run on hardware yet.** It is tested on a PC only. Do section 0
-of the [hardware acceptance checklist](docs/hardware-acceptance.md) before connecting any
-wire.
+**The measurement tools have not been run on hardware yet.** The serial adapter part was
+checked on a real board in December 2026 — acceptance sections 0 and 1 pass, the rest is
+in progress. Do section 0 of the [hardware acceptance checklist](docs/hardware-acceptance.md)
+before connecting any wire, and section 7 before you trust a tool reading.
 
 The wire to the target's RX (GPIO10, header pin 8) is connected last, with the target already
-on. GND (pin 20) and the target's TX (pin 6) are enough to read.
+on. GND (pin 20) and the target's TX (pin 6) are enough to read. The tools' pins and wiring
+are in the user guide's table.
 
-- [User guide](docs/user-guide.md): wiring, connecting, the page and the screen, limits
+- [User guide](docs/user-guide.md): wiring, connecting, the page, the screen, the tools, limits
 - [Hardware acceptance](docs/hardware-acceptance.md): what remains to be checked, and how
 
 ## Build, simulate and install
@@ -19,8 +23,8 @@ on. GND (pin 20) and the target's TX (pin 6) are enough to read.
 From the workspace root:
 
 ```sh
-python3 mosaico.py project sim --project projects/bench_companion --interactive
-python3 mosaico.py iris system-update --project projects/bench_companion
+python3 mosaico.py project sim --project projects/Mosaico-bench --interactive
+python3 mosaico.py iris system-update --project projects/Mosaico-bench
 ```
 
 The second command builds and installs. Run `python3 mosaico.py recover` before the first
@@ -51,6 +55,11 @@ with its contract.
 | --- | --- |
 | [`app_record`](components/app_record/README.md) | The recording: a ring of entries, any number of readers |
 | [`app_uart`](components/app_uart/README.md) | The serial port to the target |
+| [`app_pins`](components/app_pins/README.md) | The pin arbiter: which tool holds which header pins |
+| [`app_i2c`](components/app_i2c/README.md) | The I2C instrument: address scan and communication |
+| [`app_spi`](components/app_spi/README.md) | The SPI flash instrument |
+| [`app_adc`](components/app_adc/README.md) | The ADC voltmeter with triggered capture |
+| [`app_signal`](components/app_signal/README.md) | PWM output, frequency counter and pattern playback |
 | [`app_auth`](components/app_auth/README.md) | PIN and sessions |
 | [`app_net`](components/app_net/README.md) | Saved network or own network |
 | [`app_web`](components/app_web/README.md) | Web server and page |

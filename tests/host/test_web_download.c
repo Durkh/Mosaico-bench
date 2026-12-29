@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 /* Runs the real download task against a fake HTTP server, while the target goes on
- * printing. Every line of the target has its number, so a hole in the file shows. */
+ * printing. Every line of the target has its number, so a hole in the file shows.
+ * The stage-2 tests append finished tool records (ADC capture, I2C op, PWM marker)
+ * and pin what the csv and text downloads make of them. */
 #include <inttypes.h>
 #include <string.h>
 
+#include "app_record_tools.h"
 #include "app_web_download.h"
 #include "idf_shim.h"
 #include "test_util.h"
@@ -320,6 +323,112 @@ static void test_text_without_its_end_fails(void)
     stop();
 }
 
+/* --- Stage-2 tool records --- */
+
+static void put_u16le(uint8_t *out, uint16_t value)
+{
+    out[0] = (uint8_t)value;
+    out[1] = (uint8_t)(value >> 8);
+}
+
+static void put_u32le(uint8_t *out, uint32_t value)
+{
+    put_u16le(out, (uint16_t)value);
+    put_u16le(out + 2, (uint16_t)(value >> 16));
+}
+
+/* A finished ADC capture: two channels, three rows, the channel-major planes
+ * after the 8-byte header, exactly the shape the capture engine records. */
+static void append_capture(void)
+{
+    const app_adc_capture_header_t header = {
+        .rate_hz = 100000, .channels = 2, .trigger_edge = 0, .trigger_level = 1800,
+    };
+    uint8_t payload[8 + 12];
+    app_adc_capture_header_encode(&header, payload);
+    static const uint16_t ch0[3] = { 100, 200, 300 };
+    static const uint16_t ch1[3] = { 1000, 2000, 3000 };
+    for (size_t i = 0; i < 3; i++) {
+        put_u16le(payload + 8 + 2 * i, ch0[i]);
+        put_u16le(payload + 8 + 6 + 2 * i, ch1[i]);
+    }
+    CHECK(app_record_append(s_record, APP_RECORD_SRC_ADC, APP_RECORD_KIND_IN, idf_time_us,
+                            payload, sizeof(payload)) == ESP_OK);
+}
+
+/* An I2C write operation: the 8-byte codec header plus two data bytes. */
+static void append_i2c_write(void)
+{
+    const app_tool_op_t op = { .op = 1, .addr = 0x50, .len = 2, .result = 0 };
+    uint8_t payload[8 + 2];
+    app_tool_op_encode(&op, payload);
+    payload[8] = 0x41;
+    payload[9] = 0x42;
+    CHECK(app_record_append(s_record, APP_RECORD_SRC_I2C, APP_RECORD_KIND_IN, idf_time_us,
+                            payload, sizeof(payload)) == ESP_OK);
+}
+
+/* A PWM output marker: freq u32 LE plus duty in tenths of a percent (R8),
+ * the payload app_signal records at start. */
+static void append_pwm_output(void)
+{
+    uint8_t payload[6];
+    put_u32le(payload, 10000);
+    put_u16le(payload + 4, 500); /* 50.0% */
+    CHECK(app_record_append(s_record, APP_RECORD_SRC_PWM, APP_RECORD_KIND_IN, idf_time_us,
+                            payload, sizeof(payload)) == ESP_OK);
+}
+
+/* The finished capture downloads as CSV: comment lines, then one row per
+ * sample. The first column is the 0-based row index (R9; sample n is
+ * n * 1e6/rate_hz microseconds into the capture, as app_record_tools.h
+ * documents), and the channel-major planes are interleaved back into rows.
+ * Everything that is not an ADC capture stays visible as a comment. */
+static void test_csv_download_of_a_finished_capture(void)
+{
+    start();
+    print_entry();        /* uart IN     -> a comment */
+    report("note");       /* system EVENT -> a comment */
+    append_i2c_write();   /* i2c IN      -> a comment */
+    append_pwm_output();  /* pwm IN      -> a comment */
+    append_capture();     /* adc IN      -> the CSV */
+    download(APP_WEB_DOWNLOAD_CSV, NULL);
+    CHECK(http.complete);
+    static const char expected[] =
+        "# skipped source uart kind in 64 bytes\n"
+        "# skipped source system kind event 4 bytes\n"
+        "# skipped source i2c kind in 10 bytes\n"
+        "# skipped source pwm kind in 6 bytes\n"
+        "# rate 100000\n"
+        "# trigger level 1800 rising\n"
+        "0,100,1000\n"
+        "1,200,2000\n"
+        "2,300,3000\n";
+    CHECK(http.len == sizeof(expected) - 1);
+    CHECK(memcmp(http.file, expected, sizeof(expected) - 1) == 0);
+    stop();
+}
+
+/* The text export renders each tool record through app_record_render_text and
+ * keeps its one shape: one stamped line per entry. The PWM marker carries the
+ * R8 duty unit through to the rendered line, and the I2C operation renders by
+ * the codec contract. */
+static void test_text_export_of_tool_records(void)
+{
+    start();
+    append_i2c_write();
+    append_pwm_output();
+    download(APP_WEB_DOWNLOAD_TEXT, NULL);
+    CHECK(http.complete);
+    CHECK(count_text("i2c write 0x50 (2 bytes) ok: 41 42") == 1);
+    CHECK(count_text("pwm 10000 Hz duty 50.0%") == 1);
+    /* Each record gets its own stamped line, not a continuation of the one
+     * before it: the stamp ends "] ", so the pwm line carries one of its own. */
+    CHECK(count_text("] i2c write 0x50 (2 bytes) ok: 41 42") == 1);
+    CHECK(count_text("] pwm 10000 Hz duty 50.0%") == 1);
+    stop();
+}
+
 int main(void)
 {
     RUN_TEST(test_empty_record);
@@ -331,5 +440,7 @@ int main(void)
     RUN_TEST(test_cleared_download_fails);
     RUN_TEST(test_text_marks_what_is_missing);
     RUN_TEST(test_text_without_its_end_fails);
+    RUN_TEST(test_csv_download_of_a_finished_capture);
+    RUN_TEST(test_text_export_of_tool_records);
     return 0;
 }

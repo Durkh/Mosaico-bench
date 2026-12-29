@@ -528,3 +528,135 @@ export function createCaptureStream() {
     },
   };
 }
+
+/* --- PWM / frequency counter / RMT pattern shaping ------------------------- */
+/* The wire contract these mirror lives in components/app_signal/app_signal_web.c.
+ * Everything here is pure state in, plain object out, so node can test it;
+ * app.js turns it into DOM and sends the commands back. */
+
+/* The tool's single pin: the PWM output, the RMT pattern and the counter input. */
+export const PWM_PIN = 38;
+
+/* The bounds the service validates (app_signal.h). Duty is in milli-percent,
+ * 0.1 % steps: 100000 is 100.0 %. */
+export const PWM_FREQ_MIN = 1;
+export const PWM_FREQ_MAX = 100_000;
+export const PWM_DUTY_MAX_MILLIPCT = 100_000;
+export const PWM_PATTERN_RUNS_MIN = 1;
+export const PWM_PATTERN_RUNS_MAX = 256;
+export const PWM_PATTERN_TOTAL_MIN_US = 10;
+export const PWM_PATTERN_TOTAL_MAX_US = 10_000_000; /* 10 s. */
+export const PWM_REPEAT_MIN_HZ = 1;
+export const PWM_REPEAT_MAX_HZ = 10_000;
+export const PWM_COUNTER_MAX_HZ = 5_000_000;
+
+/* The frequency presets the brief fixes. */
+export const PWM_FREQ_PRESETS = [1_000, 10_000, 100_000];
+
+/* The three modes, in the segmented control's order; the ids are the wire's. */
+export const PWM_MODES = [
+  { id: 0, name: "PWM" },
+  { id: 1, name: "FREQ" },
+  { id: 2, name: "RMT" },
+];
+
+/* The pattern editor shows durations in hex, so its inputs read hex too: an
+ * optional 0x prefix, then whole hex digits. null for anything else. */
+export function parseHexDuration(text) {
+  if (typeof text !== "string") return null;
+  let body = text.trim();
+  if (/^0[xX]/.test(body)) body = body.slice(2);
+  if (body === "" || !/^[0-9a-fA-F]+$/.test(body)) return null;
+  const parsed = parseInt(body, 16);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+/* Trailing-zero-free decimal, for the auto-range texts: 10, 10.5, 1.25. */
+const trimNumber = (value) => String(parseFloat(value.toFixed(3)));
+
+/* The frequency readout, auto-ranged like the counter's display: Hz below a
+ * kilo, kHz below a mega, MHz above; 0 or nothing shows as "--". */
+export function formatFreq(hz) {
+  if (typeof hz !== "number" || !Number.isSafeInteger(hz) || hz <= 0) return "--";
+  if (hz < 1_000) return `${hz} Hz`;
+  if (hz < 1_000_000) return `${trimNumber(hz / 1_000)} kHz`;
+  return `${trimNumber(hz / 1_000_000)} MHz`;
+}
+
+/* The duty as the fields show it: percent with one decimal (the wire's 0.1 %
+ * steps), so 50000 milli-% reads "50.0 %" and 100000 "100.0 %". */
+export function formatDuty(millipct) {
+  if (typeof millipct !== "number" || !Number.isSafeInteger(millipct) || millipct < 0) return "--";
+  return `${(millipct / 1000).toFixed(1)} %`;
+}
+
+/* A pattern duration as the summary shows it: whole microseconds below a
+ * milli, then milliseconds, then seconds, trailing zeros trimmed. */
+export function formatDuration(us) {
+  if (typeof us !== "number" || !Number.isSafeInteger(us) || us <= 0) return "--";
+  if (us < 1_000) return `${us} µs`;
+  if (us < 1_000_000) return `${trimNumber(us / 1_000)} ms`;
+  return `${trimNumber(us / 1_000_000)} s`;
+}
+
+/* The sum of the runs' durations, or null when any run is malformed — the
+ * editor validates with this before it sends. */
+export function pwmPatternTotal(runs) {
+  if (!Array.isArray(runs)) return null;
+  let total = 0;
+  for (const run of runs) {
+    if (run === null || typeof run !== "object" || !Number.isSafeInteger(run.us) || run.us <= 0) {
+      return null;
+    }
+    total += run.us;
+    if (total > PWM_PATTERN_TOTAL_MAX_US) return null;
+  }
+  return total;
+}
+
+/* Shape one PWM command's args and return the message, or null when the
+ * arguments are missing or malformed. cmd is one of the server's verbs. */
+export function pwmCommand(cmd, args) {
+  if (!WIRE_TOOLS.includes("pwm")) throw new Error('the device has no tool channel for "pwm"');
+  switch (cmd) {
+    case "state":
+    case "freq_read":
+      return toolCommand("pwm", cmd);
+    case "set_mode": {
+      const mode = parseDecimal(args?.mode);
+      if (mode === null || mode < PWM_MODES[0].id || mode > PWM_MODES.at(-1).id) return null;
+      return toolCommand("pwm", "set_mode", { mode });
+    }
+    case "set_pwm": {
+      const freq = parseDecimal(args?.freq_hz);
+      const duty = parseDecimal(args?.duty_millipct);
+      if (freq === null || freq < PWM_FREQ_MIN || freq > PWM_FREQ_MAX) return null;
+      if (duty === null || duty < 0 || duty > PWM_DUTY_MAX_MILLIPCT) return null;
+      return toolCommand("pwm", "set_pwm", { freq_hz: freq, duty_millipct: duty });
+    }
+    case "pattern_set": {
+      const repeat = parseDecimal(args?.repeat_hz);
+      const runs = args?.runs;
+      if (repeat === null || repeat < PWM_REPEAT_MIN_HZ || repeat > PWM_REPEAT_MAX_HZ) return null;
+      if (!Array.isArray(runs) || runs.length < PWM_PATTERN_RUNS_MIN || runs.length > PWM_PATTERN_RUNS_MAX) {
+        return null;
+      }
+      for (const run of runs) {
+        if (run === null || typeof run !== "object") return null;
+        if ((run.level !== 0 && run.level !== 1) ||
+            !Number.isSafeInteger(run.us) || run.us < 1 || run.us > 0x7FFFFFFF) {
+          return null;
+        }
+      }
+      const total = pwmPatternTotal(runs);
+      if (total === null || total < PWM_PATTERN_TOTAL_MIN_US || total > PWM_PATTERN_TOTAL_MAX_US) {
+        return null;
+      }
+      /* The repeat period must cover the pattern total, as the service checks. */
+      if (total * repeat > 1_000_000) return null;
+      return toolCommand("pwm", "pattern_set", { repeat_hz: repeat, runs });
+    }
+    default:
+      return null;
+  }
+}

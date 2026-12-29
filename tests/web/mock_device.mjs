@@ -80,6 +80,21 @@ const ADC_CAPTURE_BYTES = 256 * 1024; /* APP_ADC_CAPTURE_MAX_BYTES. */
 const ADC_WINDOW_MAX = 0x7FFFFFFF; /* The args parser's pre/post cap. */
 const ADC_LIVE_WINDOW = 16; /* The min/max/mean window the live rows show. */
 
+/* The scripted signal tool: the bounds the service validates (app_signal.c)
+ * and its web contract (app_signal_web.c). Duty is in milli-percent, 0.1 %
+ * steps, so 100000 is 100.0 %. */
+const PWM_FREQ_MIN = 1;
+const PWM_FREQ_MAX = 100_000;
+const PWM_DUTY_MAX = 100_000;
+const PWM_FREQ_DEFAULT = 1000;
+const PWM_DUTY_DEFAULT = 50_000;
+const PWM_PATTERN_RUNS_MIN = 1;
+const PWM_PATTERN_RUNS_MAX = 256;
+const PWM_PATTERN_TOTAL_MIN = 10;
+const PWM_PATTERN_TOTAL_MAX = 10_000_000;
+const PWM_REPEAT_MIN = 1;
+const PWM_REPEAT_MAX = 10_000;
+
 const PROMPT = "# ";
 const BOOT_LOG = [
   [0.000, "U-Boot 2024.01 (May 14 2024 - 09:12:31 +0000)"],
@@ -131,6 +146,17 @@ function hexBytes(value) {
   if (body === "") return [];
   if (!/^[0-9a-fA-F]+$/.test(body) || body.length % 2 !== 0) return null;
   return [...body.matchAll(/../g)].map(([pair]) => parseInt(pair, 16));
+}
+
+/* The scripted signal tool starts over: PWM mode at the driver's defaults, no
+ * pattern. The modes: 0 PWM, 1 FREQ, 2 RMT, as app_signal.h. */
+function newPwmState() {
+  return {
+    mode: 0,
+    freq: PWM_FREQ_DEFAULT,
+    duty: PWM_DUTY_DEFAULT,
+    pattern: null,          /* {runs: [{level, us}], repeat} once one is loaded. */
+  };
 }
 
 /* The scripted ADC starts over: the default rate and averaging, the first two
@@ -194,6 +220,7 @@ export class MockDevice {
   #i2cFile = new Map();   /* "addr:reg" -> the bytes the comm panel wrote there. */
   #spi = { clock: SPI_DEFAULT_CLOCK, mem: Buffer.alloc(SPI_MEM_SIZE, 0xff), have_jedec: false };
   #adc = newAdcState();
+  #pwm = newPwmState();
 
   constructor() {
     this.#server = http.createServer((request, response) => {
@@ -327,6 +354,8 @@ export class MockDevice {
     this.#spi = { clock: SPI_DEFAULT_CLOCK, mem: Buffer.alloc(SPI_MEM_SIZE, 0xff), have_jedec: false };
     /* The scripted ADC starts over too: the default settings and no capture. */
     this.#adc = newAdcState();
+    /* The scripted signal tool starts over too: PWM mode, the defaults, no pattern. */
+    this.#pwm = newPwmState();
     this.stats = { rx: 0, tx: 0, overruns: 0, line_errors: 0, dropped: 0 };
     this.#startedAt = performance.now();
     if (!bootLog) return;
@@ -584,6 +613,12 @@ export class MockDevice {
     /* The ADC channel carries the scripted voltmeter's ops beyond start/stop. */
     if (tool === "adc" && cmd !== "start" && cmd !== "stop") {
       this.#adcOp(viewer, message);
+      return;
+    }
+    /* The PWM channel carries the signal tool's ops beyond start/stop; the
+     * settings ops work while the tool is stopped, as the service allows. */
+    if (tool === "pwm" && cmd !== "start" && cmd !== "stop") {
+      this.#pwmOp(viewer, message);
       return;
     }
     if (cmd !== "start" && cmd !== "stop") {
@@ -1095,6 +1130,105 @@ export class MockDevice {
       lines.push(row.join(","));
     }
     return lines.join("\n") + "\n";
+  }
+
+  /* The scripted signal tool: the settings ops work while the tool is stopped,
+   * as the service allows, and every one answers with the whole state. The
+   * bounds follow app_signal.c; a pattern whose repeat period is shorter than
+   * its total would overlap itself, as the service refuses. */
+  #pwmOp(viewer, message) {
+    const { cmd, args = {} } = message;
+    const result = (ok, data) => viewer.replies.push({ t: "tool_result", tool: "pwm", cmd, ok, data });
+    const pwm = this.#pwm;
+    switch (cmd) {
+      case "state":
+        result(true, this.#pwmState());
+        return;
+      case "freq_read":
+        result(true, this.#pwmFreq());
+        return;
+      case "set_mode": {
+        const mode = scalar(args.mode);
+        if (mode === null || mode < 0 || mode > 2) return this.#pwmBad(viewer, cmd);
+        pwm.mode = mode;
+        result(true, this.#pwmState());
+        return;
+      }
+      case "set_pwm": {
+        const freq = scalar(args.freq_hz);
+        const duty = scalar(args.duty_millipct);
+        if (freq === null || freq < PWM_FREQ_MIN || freq > PWM_FREQ_MAX ||
+            duty === null || duty < 0 || duty > PWM_DUTY_MAX) {
+          return this.#pwmBad(viewer, cmd);
+        }
+        pwm.freq = freq;
+        pwm.duty = duty;
+        result(true, this.#pwmState());
+        return;
+      }
+      case "pattern_set": {
+        const repeat = scalar(args.repeat_hz);
+        const runs = args.runs;
+        if (repeat === null || repeat < PWM_REPEAT_MIN || repeat > PWM_REPEAT_MAX ||
+            !Array.isArray(runs) || runs.length < PWM_PATTERN_RUNS_MIN ||
+            runs.length > PWM_PATTERN_RUNS_MAX) {
+          return this.#pwmBad(viewer, cmd);
+        }
+        const parsed = [];
+        let total = 0;
+        for (const run of runs) {
+          const level = scalar(run?.level);
+          const us = scalar(run?.us);
+          if ((level !== 0 && level !== 1) || us === null || us < 1) {
+            return this.#pwmBad(viewer, cmd);
+          }
+          parsed.push({ level, us });
+          total += us;
+        }
+        if (total < PWM_PATTERN_TOTAL_MIN || total > PWM_PATTERN_TOTAL_MAX ||
+            total * repeat > 1_000_000) {
+          return this.#pwmBad(viewer, cmd);
+        }
+        pwm.pattern = { runs: parsed, repeat };
+        result(true, this.#pwmState());
+        return;
+      }
+      default:
+        return this.#pwmBad(viewer, cmd);
+    }
+  }
+
+  #pwmBad(viewer, cmd) {
+    viewer.replies.push({ t: "tool_result", tool: "pwm", cmd, ok: false, error: "bad_request" });
+  }
+
+  /* The whole state the commands answer with, in app_signal_web.c's shape. */
+  #pwmState() {
+    const pwm = this.#pwm;
+    const total = pwm.pattern?.runs.reduce((sum, run) => sum + run.us, 0) ?? 0;
+    return {
+      running: this.#pins.get("pwm").running,
+      mode: pwm.mode,
+      freq_hz: pwm.freq,
+      duty_millipct: pwm.duty,
+      pattern_runs: pwm.pattern?.runs.length ?? 0,
+      pattern_total_us: total,
+      pattern_repeat_hz: pwm.pattern?.repeat ?? 0,
+      freq: this.#pwmFreq(),
+    };
+  }
+
+  /* The frequency-counter fixture: while the tool runs in FREQ mode the counter
+   * reads the last PWM pair back, stable, as if the output were looped to
+   * GPIO38 — the sim fixture (platform_pc.c signal_fill) does the same; the
+   * two-measurement stability rule itself is pinned by the host C test. Any
+   * other mode reads nothing. */
+  #pwmFreq() {
+    const pwm = this.#pwm;
+    if (!this.#pins.get("pwm").running || pwm.mode !== 1) {
+      return { hz: 0, duty_millipct: 0, stable: false };
+    }
+    return { hz: pwm.freq, duty_millipct: pwm.duty, stable: true };
   }
 
   #confirmStart(viewer, message) {

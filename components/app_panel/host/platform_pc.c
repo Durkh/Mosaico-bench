@@ -11,6 +11,7 @@
 #include "app_panel.h"
 #include "app_pins.h"
 #include "app_record_tools.h"
+#include "app_signal.h"
 #include "gsp_sim_bridge.h"
 #include "qrcodegen.h"
 
@@ -112,6 +113,21 @@ static struct {
         size_t trigger_index;
         uint8_t capture_channels;
     } adc;
+    /* The scripted signal tool: the sim has no LEDC/RMT/GPTIMER to drive, so the
+     * ports fake the tool state and the frequency readout (see signal_fill); a
+     * stop clears the readout and keeps the settings, as on the device. The pin
+     * grant itself belongs to the arbiter, scripted through BENCH_SIM_TOOLS as
+     * for every tool. */
+    struct {
+        bool running;
+        app_sig_mode_t mode;
+        uint32_t freq_hz;
+        uint32_t duty_millipct;
+        uint32_t pattern_runs;
+        uint32_t pattern_total_us;
+        uint32_t pattern_repeat_hz;
+        app_signal_freq_t freq; /* The scripted counter readout; stops clear it. */
+    } sig;
     uint8_t chunk[UART_CHUNK + 1];
     uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_MAX_VERSION)];
     uint8_t qr_work[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_MAX_VERSION)];
@@ -334,6 +350,29 @@ static void adc_fill(app_adc_state_t *out, uint64_t now_ms)
     }
 }
 
+/* Fills the signal snapshot from the scripted tool state. While FREQ mode runs
+ * the counter readout follows the set pair and reports stable, as if the output
+ * were looped back to GPIO38; a stop clears the readout (see port_signal_stop)
+ * and keeps the settings, as on the device. */
+static void signal_fill(app_signal_state_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->running = device.sig.running;
+    out->mode = device.sig.mode;
+    out->freq_hz = device.sig.freq_hz;
+    out->duty_millipct = device.sig.duty_millipct;
+    out->pattern_runs = device.sig.pattern_runs;
+    out->pattern_total_us = device.sig.pattern_total_us;
+    out->pattern_repeat_hz = device.sig.pattern_repeat_hz;
+    if (device.sig.running && device.sig.mode == APP_SIG_MODE_FREQ) {
+        out->freq.hz = device.sig.freq_hz;
+        out->freq.duty_millipct = device.sig.duty_millipct;
+        out->freq.stable = true;
+    } else {
+        out->freq = device.sig.freq;
+    }
+}
+
 static void produce(esp_gsp_handle_t ui, void *ctx)
 {
     (void)ui;
@@ -413,6 +452,7 @@ static void port_status(void *ctx, app_panel_status_t *out)
     out->spi.have_jedec = device.spi.have_jedec;
     memcpy(out->spi.jedec, device.spi.jedec, sizeof(out->spi.jedec));
     adc_fill(&out->adc, gsp_sim_bridge_time_ms() - device.started_ms);
+    signal_fill(&out->sig);
     out->rx_bytes = device.rx_bytes;
     out->overruns = device.overruns;
     out->pin = "000042";
@@ -517,6 +557,14 @@ static esp_err_t port_stop_tool(void *ctx, int tool)
     if (tool == APP_PIN_TOOL_ADC) {
         /* The same ownership: the fake voltmeter goes down with its grant. */
         device.adc.running = false;
+    }
+    if (tool == APP_PIN_TOOL_PWM) {
+        /* And again: stopping the tool stops the output and clears the readout,
+         * while the settings and the mode stay (as on the device). */
+        device.sig.running = false;
+        device.sig.freq.hz = 0;
+        device.sig.freq.duty_millipct = 0;
+        device.sig.freq.stable = false;
     }
     return app_pins_stop((app_pin_tool_t)tool);
 }
@@ -827,6 +875,69 @@ static esp_err_t port_adc_capture_stop(void *ctx)
     return ESP_OK;
 }
 
+/* The scripted signal tool. The ports fake the service's state machine: RMT
+ * needs a pattern before it can run, a mode change while running stops the
+ * previous mode's output first, and the bounds match the service's. The scene
+ * cannot edit patterns (the web tool does), so there is no pattern port. */
+static esp_err_t port_signal_start(void *ctx)
+{
+    (void)ctx;
+    if (device.sig.mode == APP_SIG_MODE_RMT && device.sig.pattern_runs == 0) {
+        fprintf(stderr, "panel_backend: signal start refused: RMT needs a pattern\n");
+        return ESP_ERR_INVALID_STATE;
+    }
+    fprintf(stderr, "panel_backend: signal start (mode %u)\n", (unsigned)device.sig.mode);
+    device.sig.running = true;
+    return ESP_OK;
+}
+
+static esp_err_t port_signal_stop(void *ctx)
+{
+    (void)ctx;
+    fprintf(stderr, "panel_backend: signal stop\n");
+    device.sig.running = false;
+    device.sig.freq.hz = 0; /* The readout does not outlive the tool. */
+    device.sig.freq.duty_millipct = 0;
+    device.sig.freq.stable = false;
+    return ESP_OK;
+}
+
+static esp_err_t port_signal_set_mode(void *ctx, app_sig_mode_t mode)
+{
+    if (mode != APP_SIG_MODE_PWM && mode != APP_SIG_MODE_FREQ && mode != APP_SIG_MODE_RMT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (mode == device.sig.mode) {
+        return ESP_OK; /* Same mode: nothing to stop or restart. */
+    }
+    if (device.sig.running) {
+        if (mode == APP_SIG_MODE_RMT && device.sig.pattern_runs == 0) {
+            return ESP_ERR_INVALID_STATE; /* RMT needs a pattern first. */
+        }
+        /* The pinned rule: the previous mode's output stops first, and the
+         * readout does not outlive the counter. */
+        device.sig.freq.hz = 0;
+        device.sig.freq.duty_millipct = 0;
+        device.sig.freq.stable = false;
+    }
+    fprintf(stderr, "panel_backend: signal mode -> %u\n", (unsigned)mode);
+    device.sig.mode = mode;
+    return ESP_OK;
+}
+
+static esp_err_t port_signal_pwm_set(void *ctx, uint32_t freq_hz, uint32_t duty_millipct)
+{
+    if (freq_hz < APP_SIG_FREQ_MIN_HZ || freq_hz > APP_SIG_FREQ_MAX_HZ ||
+        duty_millipct > APP_SIG_DUTY_MAX_MILLIPCT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    fprintf(stderr, "panel_backend: signal pwm %" PRIu32 " Hz, %" PRIu32 "/1000 %%\n",
+            freq_hz, duty_millipct);
+    device.sig.freq_hz = freq_hz;
+    device.sig.duty_millipct = duty_millipct;
+    return ESP_OK;
+}
+
 static esp_err_t port_qr(void *ctx, const char *text, uint8_t *modules, size_t cap, int *size)
 {
     (void)ctx;
@@ -984,6 +1095,10 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
     device.adc.averaging = 1; /* The driver's averaging at start. */
     device.adc.chan_enabled[0] = true; /* GPIO46/47 are the required pins; 48/53 opt-in. */
     device.adc.chan_enabled[1] = true;
+    device.sig.mode = APP_SIG_MODE_PWM; /* The service's defaults at setup. */
+    device.sig.freq_hz = 1000;
+    device.sig.duty_millipct = 50000;
+    device.sig.pattern_repeat_hz = 100;
     memset(device.spi.mem, 0xFF, sizeof(device.spi.mem)); /* A fresh, erased part. */
     device.started_ms = device.net_since_ms = gsp_sim_bridge_time_ms();
     device.next_button_ms = BUTTON_SCRIPT_MS; /* The first scripted press waits 1 s. */
@@ -1024,6 +1139,10 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
         .adc_set_hold = port_adc_set_hold,
         .adc_capture_arm = port_adc_capture_arm,
         .adc_capture_stop = port_adc_capture_stop,
+        .signal_start = port_signal_start,
+        .signal_stop = port_signal_stop,
+        .signal_set_mode = port_signal_set_mode,
+        .signal_pwm_set = port_signal_pwm_set,
     };
     const esp_gsp_err_t panel_err = app_panel_create(ui, &ports, &device.panel);
     if (panel_err != ESP_GSP_OK) {

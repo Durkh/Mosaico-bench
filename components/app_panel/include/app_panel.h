@@ -11,6 +11,7 @@
 #include "app_panel_chrome.h"
 #include "app_pins.h"
 #include "app_record.h"
+#include "app_signal.h"
 #include "app_spi.h"
 #include "app_uart_settings.h"
 #include "esp_gsp.h"
@@ -22,14 +23,16 @@ extern "C" {
 /* Scene indices of the multi-scene bundle. The tool scenes append in Tasks
  * 7-10 in this order: uart, i2c, spi, adc, pwm, system; the system scene
  * stays last. The bundle is authored as ui/uart.json + ui/i2c.json +
- * ui/spi.json + ui/adc.json + ui/system.json in that positional order. */
+ * ui/spi.json + ui/adc.json + ui/pwm.json + ui/system.json in that
+ * positional order. */
 typedef enum {
     APP_PANEL_SCENE_UART = 0,
     APP_PANEL_SCENE_I2C = 1,
     APP_PANEL_SCENE_SPI = 2,
     APP_PANEL_SCENE_ADC = 3,
-    APP_PANEL_SCENE_SYSTEM = 4,
-    APP_PANEL_SCENE_COUNT = 5,
+    APP_PANEL_SCENE_PWM = 4,
+    APP_PANEL_SCENE_SYSTEM = 5,
+    APP_PANEL_SCENE_COUNT = 6,
 } app_panel_scene_t;
 
 typedef struct {
@@ -38,6 +41,7 @@ typedef struct {
     app_i2c_state_t i2c;        /* The I2C tool's state; the owner copies app_i2c_snapshot(). */
     app_spi_state_t spi;        /* The SPI tool's state; the owner copies app_spi_snapshot(). */
     app_adc_state_t adc;        /* The ADC tool's state; the owner copies app_adc_snapshot(). */
+    app_signal_state_t sig;     /* The signal tool's state; the owner copies app_signal_snapshot(). */
     uint64_t rx_bytes;
     uint32_t overruns;          /* Times data was lost; the hardware does not count bytes. */
     const char *pin;            /* Borrowed until the next status call. */
@@ -104,6 +108,15 @@ typedef struct {
     esp_err_t (*adc_set_hold)(void *ctx, uint8_t ch, bool on);
     esp_err_t (*adc_capture_arm)(void *ctx); /* Reserves the window; returns at once. */
     esp_err_t (*adc_capture_stop)(void *ctx);
+    /* The signal tool scene (PWM / frequency counter / RMT pattern). start takes
+     * the {38} grant and brings up the selected mode's output; switching the mode
+     * stops the previous mode's output first. The scene cannot edit patterns (the
+     * web editor does), so there is no pattern port. The state arrives through
+     * status(). */
+    esp_err_t (*signal_start)(void *ctx);
+    esp_err_t (*signal_stop)(void *ctx);
+    esp_err_t (*signal_set_mode)(void *ctx, app_sig_mode_t mode);
+    esp_err_t (*signal_pwm_set)(void *ctx, uint32_t freq_hz, uint32_t duty_millipct);
 } app_panel_ports_t;
 
 typedef struct app_panel *app_panel_handle_t;

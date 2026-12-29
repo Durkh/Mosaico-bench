@@ -423,6 +423,35 @@ static esp_err_t port_adc_capture_stop(void *ctx)
     return ESP_OK;
 }
 
+/* The chrome tests never press the signal scene's keys; the ports only have to
+ * exist so app_panel_create()'s validation passes. */
+static esp_err_t port_signal_start(void *ctx)
+{
+    (void)ctx;
+    return ESP_OK;
+}
+
+static esp_err_t port_signal_stop(void *ctx)
+{
+    (void)ctx;
+    return ESP_OK;
+}
+
+static esp_err_t port_signal_set_mode(void *ctx, app_sig_mode_t mode)
+{
+    (void)ctx;
+    (void)mode;
+    return ESP_OK;
+}
+
+static esp_err_t port_signal_pwm_set(void *ctx, uint32_t freq_hz, uint32_t duty_millipct)
+{
+    (void)ctx;
+    (void)freq_hz;
+    (void)duty_millipct;
+    return ESP_OK;
+}
+
 static void start(void)
 {
     memset(&gsp, 0, sizeof(gsp));
@@ -446,6 +475,8 @@ static void start(void)
         .adc_set_channel_enabled = port_adc_set_channel_enabled,
         .adc_set_hold = port_adc_set_hold,
         .adc_capture_arm = port_adc_capture_arm, .adc_capture_stop = port_adc_capture_stop,
+        .signal_start = port_signal_start, .signal_stop = port_signal_stop,
+        .signal_set_mode = port_signal_set_mode, .signal_pwm_set = port_signal_pwm_set,
     };
     CHECK(app_panel_create(UI, &ports, &panel) == ESP_GSP_OK);
 }

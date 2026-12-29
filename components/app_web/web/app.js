@@ -12,10 +12,13 @@ import { addTouchScrolling, TerminalFeed } from "./terminal.js";
 import { formatStamp, Timestamper } from "./timestamps.js";
 import {
   ADC_AVERAGING, ADC_CHANNELS, ADC_LEVEL_MAX, ADC_PINS, ADC_RATES, I2C_MAX_READ, I2C_RATES,
-  I2C_SCAN_FIRST, I2C_SCAN_LAST, SPI_ADDR_MAX, SPI_CLOCKS, SPI_MAX_DATA, SPI_MAX_READ, SPI_WARN_HZ,
-  TOOL_IDS, adcCommand, confirmCommand, createCaptureStream, createToolState, formatHexResult,
-  formatSpiDump, formatSpiId, handleServerMessage, i2cCommand, parseHexData, parseScalar, scanRows,
-  spiClockText, spiCommand, toolCommand,
+  I2C_SCAN_FIRST, I2C_SCAN_LAST, PWM_DUTY_MAX_MILLIPCT, PWM_FREQ_MAX, PWM_FREQ_MIN,
+  PWM_FREQ_PRESETS, PWM_MODES, PWM_PATTERN_RUNS_MAX, PWM_PATTERN_RUNS_MIN, PWM_PIN,
+  PWM_REPEAT_MAX_HZ, PWM_REPEAT_MIN_HZ, SPI_ADDR_MAX, SPI_CLOCKS, SPI_MAX_DATA, SPI_MAX_READ,
+  SPI_WARN_HZ, TOOL_IDS, adcCommand, confirmCommand, createCaptureStream, createToolState,
+  formatDuty, formatDuration, formatFreq, formatHexResult, formatSpiDump, formatSpiId,
+  handleServerMessage, i2cCommand, parseHexData, parseHexDuration, parseScalar, pwmCommand,
+  pwmPatternTotal, scanRows, spiClockText, spiCommand, toolCommand,
 } from "./tools.js";
 import { createPlot } from "./plot.js";
 import { FitAddon } from "./vendor/addon-fit.js";
@@ -230,6 +233,7 @@ function receive(message) {
     if (message.tool === "i2c") handleI2cResult(message);
     if (message.tool === "spi") handleSpiResult(message);
     if (message.tool === "adc") handleAdcResult(message);
+    if (message.tool === "pwm") handlePwmResult(message);
     if (message.ok === false) notify(toolResultText(message));
     renderConfirm();
     renderTools();
@@ -505,38 +509,6 @@ function buildRail() {
     button.addEventListener("click", () => selectTool(id));
     item.append(button);
     list.append(item);
-  }
-}
-
-/* The tool views other than UART, I2C, SPI and ADC ship as stubs: name, run state,
- * start/stop and a placeholder until their own tasks fill them (Task 10). */
-function buildStubViews() {
-  const views = $("views");
-  for (const id of TOOL_IDS) {
-    if (id === "uart") continue; /* The UART view is the terminal, already in the page. */
-    if (id === "i2c") continue; /* The I2C view is real content, built by buildI2cView(). */
-    if (id === "spi") continue; /* The SPI view is real content, built by buildSpiView(). */
-    if (id === "adc") continue; /* The ADC view is real content, built by buildAdcView(). */
-    const view = document.createElement("section");
-    view.className = "tool-view tool-stub";
-    view.id = `view-${id}`;
-    view.dataset.tool = id;
-    view.setAttribute("aria-label", `${TOOL_NAMES[id]} tool`);
-    view.innerHTML = `
-      <header>
-        <h2 class="tool-name">${TOOL_NAMES[id]}</h2>
-        <p class="run-state" data-run="${id}" data-running="false">stopped</p>
-        <div class="tools">
-          <button type="button" class="primary" data-run-button="${id}">Start</button>
-        </div>
-      </header>
-      <div class="stub-body">
-        <p>The ${TOOL_NAMES[id]} view arrives with its own task; the start and stop
-        controls are here in the meantime.</p>
-        <p class="tool-event" data-event="${id}" hidden></p>
-      </div>`;
-    views.append(view);
-    view.querySelector("[data-run-button]").addEventListener("click", () => runTool(id));
   }
 }
 
@@ -1410,6 +1382,330 @@ function adcSummary(capture) {
   holder.hidden = false;
 }
 
+/* --- The PWM view: the mode control, the output strip, the frequency and
+ * duty fields with their presets, and the pattern's runs editor --- */
+
+/* The view's own state the wire does not report back: the runs table in edit,
+ * the poll timer, and whether the fields have taken the device's settings at
+ * this run (they are the user's afterwards, until the next start). The device
+ * owns the truth; the table is the editor's. */
+const pwmState = {
+  runs: [{ level: 1, us: 1000 }], /* The editor's rows: one run at 1 ms to start. */
+  pollTimer: null,
+  armed: false,
+};
+
+/* The live refresh follows the device's grant, once a second, as the ADC's. */
+const PWM_POLL_MS = 1000;
+
+function buildPwmView() {
+  const view = document.createElement("section");
+  view.className = "tool-view tool-pwm";
+  view.id = "view-pwm";
+  view.dataset.tool = "pwm";
+  view.setAttribute("aria-label", "PWM tool");
+  view.innerHTML = `
+    <header>
+      <h2 class="tool-name">PWM</h2>
+      <p class="run-state" data-run="pwm" data-running="false">stopped</p>
+      <div class="tools">
+        <div class="segments" role="group" aria-label="Mode">
+          ${PWM_MODES.map((mode) => `<button type="button" data-pwm-mode="${mode.id}"
+            aria-pressed="${String(mode.id === 0)}">${mode.name}</button>`).join("")}
+        </div>
+        <button type="button" class="primary" data-run-button="pwm">Start</button>
+      </div>
+    </header>
+    <div class="pwm-body">
+      <p class="pwm-help">One pin, GPIO${PWM_PIN}: the PWM output, the RMT pattern and the
+      frequency counter all drive and read it. Never drive the pin above 3.3 V; the
+      tool only ever outputs 0 V or 3.3 V itself.</p>
+      <section class="pwm-output" aria-label="Output state" data-pwm-output-box hidden>
+        <p class="pwm-readout">
+          <span class="pwm-dot" data-pwm-stable data-stable="false" aria-hidden="true"></span>
+          <span class="pwm-readout-hz" data-pwm-hz>--</span>
+        </p>
+        <p class="pwm-output-state" data-pwm-output>Output stopped.</p>
+      </section>
+      <section class="pwm-panel" data-pwm-panel="0" aria-label="PWM output">
+        <div class="pwm-fields">
+          <label>Frequency<input data-pwm-freq type="text" inputmode="numeric"
+            aria-label="Frequency in hertz" value="1000"> Hz</label>
+          <label>Duty<input data-pwm-duty type="text" inputmode="decimal"
+            aria-label="Duty in percent" value="50.0"> %</label>
+          <div class="pwm-presets" role="group" aria-label="Frequency presets">
+            ${PWM_FREQ_PRESETS.map((hz) => `<button type="button" data-pwm-preset="${hz}"
+              aria-pressed="false">${formatFreq(hz)}</button>`).join("")}
+          </div>
+        </div>
+        <div class="tools">
+          <button type="button" class="primary" data-pwm-apply>Apply</button>
+        </div>
+      </section>
+      <section class="pwm-panel" data-pwm-panel="1" aria-label="Frequency counter" hidden>
+        <p class="pwm-help">The counter measures GPIO${PWM_PIN} from 1 Hz to 5 MHz. The
+        dot is steady when the last two measurements agreed.</p>
+        <div class="tools">
+          <button type="button" data-pwm-measure>Measure now</button>
+        </div>
+      </section>
+      <section class="pwm-panel" data-pwm-panel="2" aria-label="RMT pattern" hidden>
+        <table class="pwm-runs" aria-label="Pattern runs">
+          <thead><tr><th>Run</th><th>Level</th><th>Duration (hex µs)</th><th></th></tr></thead>
+          <tbody data-pwm-runs></tbody>
+        </table>
+        <div class="tools">
+          <button type="button" data-pwm-run-add>Add run</button>
+        </div>
+        <div class="pwm-fields">
+          <label>Repeat<input data-pwm-repeat type="text" inputmode="numeric"
+            aria-label="Repeat rate in hertz" value="1"> Hz</label>
+        </div>
+        <p class="pwm-summary" data-pwm-summary></p>
+        <div class="tools">
+          <button type="button" class="primary" data-pwm-pattern-load>Load pattern</button>
+        </div>
+      </section>
+      <p class="tool-event" data-event="pwm" hidden></p>
+    </div>`;
+  $("views").append(view);
+
+  view.querySelector("[data-run-button]").addEventListener("click", () => runTool("pwm"));
+  for (const button of view.querySelectorAll("[data-pwm-mode]")) {
+    button.addEventListener("click", () => {
+      sendPwm(pwmCommand("set_mode", { mode: Number(button.dataset.pwmMode) }));
+    });
+  }
+  for (const button of view.querySelectorAll("[data-pwm-preset]")) {
+    button.addEventListener("click", () => {
+      view.querySelector("[data-pwm-freq]").value = String(button.dataset.pwmPreset);
+      pwmMarkPresets(Number(button.dataset.pwmPreset));
+    });
+  }
+  view.querySelector("[data-pwm-apply]").addEventListener("click", pwmApply);
+  view.querySelector("[data-pwm-measure]").addEventListener("click", () => {
+    sendPwm(pwmCommand("freq_read"));
+  });
+  view.querySelector("[data-pwm-run-add]").addEventListener("click", pwmRunAdd);
+  view.querySelector("[data-pwm-pattern-load]").addEventListener("click", pwmPatternLoad);
+  pwmRunsRender();
+}
+
+/* Sends one PWM command; false when the page could not send it. */
+function sendPwm(message) {
+  if (message === null) return false;
+  if (connection.proto < 2) {
+    notify("The Mosaico speaks protocol 1, which has no tool channels");
+    return false;
+  }
+  if (!connection.command(message)) {
+    notify(NOT_CONNECTED);
+    return false;
+  }
+  return true;
+}
+
+/* The live polling follows the device's grant, so a start from anywhere and a
+ * stop from anywhere both settle it; the tick skips a lost connection. */
+function pwmSyncPolling(running) {
+  if (!running) {
+    pwmState.armed = false; /* The fields take the device again at the next start. */
+    /* Stopping clears the output state at once, as the snapshot contract says;
+     * no further state answer will arrive to do it, so the view does. */
+    pwmRenderOutput({ running: false });
+    pwmRenderReadout(null);
+  }
+  if (running && pwmState.pollTimer === null) {
+    pwmState.pollTimer = setInterval(() => {
+      if (toolState.grants.pwm?.running !== true) {
+        pwmSyncPolling(false);
+        return;
+      }
+      if (connection.state === "open") sendPwm(pwmCommand("state"));
+    }, PWM_POLL_MS);
+    sendPwm(pwmCommand("state")); /* The first reading at once. */
+  } else if (!running && pwmState.pollTimer !== null) {
+    clearInterval(pwmState.pollTimer);
+    pwmState.pollTimer = null;
+  }
+}
+
+/* The one answer a command gets. Failures arrive here too, but receive() has
+ * already notified with the code. Every command but freq_read answers with
+ * the whole state, so the view re-renders from one parse. */
+function handlePwmResult(message) {
+  if (message.ok === false) return;
+  const { cmd, data } = message;
+  if (cmd === "freq_read") {
+    pwmRenderReadout(data);
+    return;
+  }
+  if (data === null || typeof data !== "object") return;
+  pwmRenderState(data);
+}
+
+/* The whole state: the mode control and its panel, the fields until the user
+ * types in them, the output strip and the readout. */
+function pwmRenderState(data) {
+  const view = $("view-pwm");
+  const mode = PWM_MODES.some((entry) => entry.id === data.mode) ? data.mode : 0;
+  for (const button of view.querySelectorAll("[data-pwm-mode]")) {
+    button.setAttribute("aria-pressed", String(Number(button.dataset.pwmMode) === mode));
+  }
+  for (const panel of view.querySelectorAll("[data-pwm-panel]")) {
+    panel.hidden = Number(panel.dataset.pwmPanel) !== mode;
+  }
+  const freqField = view.querySelector("[data-pwm-freq]");
+  const dutyField = view.querySelector("[data-pwm-duty]");
+  if (!pwmState.armed && data.running === true) {
+    /* The fields take the device's settings when the tool comes up; the live
+     * polling must not overwrite an edit in progress. */
+    freqField.value = String(data.freq_hz);
+    dutyField.value = (data.duty_millipct / 1000).toFixed(1);
+    pwmMarkPresets(data.freq_hz);
+    pwmState.armed = true;
+  }
+  pwmRenderOutput(data);
+  pwmRenderReadout(data.freq);
+}
+
+/* The output strip: what the running mode puts on the pin, or "stopped". */
+function pwmRenderOutput(data) {
+  const box = document.querySelector("#view-pwm [data-pwm-output-box]");
+  const line = document.querySelector("#view-pwm [data-pwm-output]");
+  box.hidden = data.running !== true;
+  if (data.running !== true) {
+    line.textContent = "Output stopped.";
+    return;
+  }
+  if (data.mode === 0) {
+    line.textContent = `Output: ${formatFreq(data.freq_hz)} · ${formatDuty(data.duty_millipct)}`;
+  } else if (data.mode === 1) {
+    line.textContent = `Counting on GPIO${PWM_PIN}.`;
+  } else {
+    line.textContent = data.pattern_runs > 0
+      ? `Pattern repeating: ${data.pattern_runs} runs · total ${formatDuration(data.pattern_total_us)} · ${data.pattern_repeat_hz} Hz`
+      : "No pattern loaded.";
+  }
+}
+
+/* The counter readout and its stability dot: "--" until there is a measurement. */
+function pwmRenderReadout(freq) {
+  const hz = typeof freq?.hz === "number" ? freq.hz : 0;
+  document.querySelector("#view-pwm [data-pwm-hz]").textContent = formatFreq(hz);
+  document.querySelector("#view-pwm [data-pwm-stable]").dataset.stable =
+    String(freq?.stable === true);
+}
+
+function pwmMarkPresets(hz) {
+  for (const button of document.querySelectorAll("#view-pwm [data-pwm-preset]")) {
+    button.setAttribute("aria-pressed", String(Number(button.dataset.pwmPreset) === hz));
+  }
+}
+
+/* The Apply button: the fields as whole hertz and percent with one decimal,
+ * the duty converted to the wire's milli-percent. */
+function pwmApply() {
+  const view = $("view-pwm");
+  const freqText = view.querySelector("[data-pwm-freq]").value.trim();
+  const dutyText = view.querySelector("[data-pwm-duty]").value.trim();
+  if (!/^\d+$/.test(freqText)) {
+    notify("Frequency: whole hertz");
+    return;
+  }
+  if (!/^\d+(\.\d)?$/.test(dutyText)) {
+    notify("Duty: percent with one decimal");
+    return;
+  }
+  const message = pwmCommand("set_pwm", {
+    freq_hz: Number(freqText),
+    duty_millipct: Math.round(Number(dutyText) * 1000),
+  });
+  if (message === null) {
+    notify(`Frequency: ${PWM_FREQ_MIN}-${PWM_FREQ_MAX} Hz, duty: 0-100.0 %`);
+    return;
+  }
+  sendPwm(message);
+}
+
+/* The runs editor: one row per run, the duration in hex as the table shows it. */
+function pwmRunsRender() {
+  const body = document.querySelector("#view-pwm [data-pwm-runs]");
+  body.innerHTML = "";
+  pwmState.runs.forEach((run, index) => {
+    const row = document.createElement("tr");
+    row.innerHTML = `
+      <th scope="row">${index + 1}</th>
+      <td><select data-pwm-run-level aria-label="Run ${index + 1} level">
+        <option value="1"${run.level === 1 ? " selected" : ""}>High</option>
+        <option value="0"${run.level === 0 ? " selected" : ""}>Low</option>
+      </select></td>
+      <td><input data-pwm-run-us type="text" inputmode="text" spellcheck="false"
+        aria-label="Run ${index + 1} duration in hex microseconds"
+        value="${run.us.toString(16).toUpperCase()}"></td>
+      <td><button type="button" data-pwm-run-remove aria-label="Remove run ${index + 1}"${
+        pwmState.runs.length === 1 ? " disabled" : ""}>✕</button></td>`;
+    row.querySelector("[data-pwm-run-level]").addEventListener("change", (event) => {
+      run.level = Number(event.target.value);
+      pwmSummary();
+    });
+    const usField = row.querySelector("[data-pwm-run-us]");
+    usField.addEventListener("change", () => {
+      const us = parseHexDuration(usField.value);
+      if (us === null || us > 0x7FFFFFFF) {
+        notify("Duration: hex microseconds, 1 or more");
+      } else {
+        run.us = us;
+      }
+      usField.value = run.us.toString(16).toUpperCase();
+      pwmSummary();
+    });
+    row.querySelector("[data-pwm-run-remove]").addEventListener("click", () => {
+      pwmState.runs.splice(index, 1);
+      pwmRunsRender();
+    });
+    body.append(row);
+  });
+  document.querySelector("#view-pwm [data-pwm-run-add]").disabled =
+    pwmState.runs.length >= PWM_PATTERN_RUNS_MAX;
+  pwmSummary();
+}
+
+function pwmRunAdd() {
+  if (pwmState.runs.length >= PWM_PATTERN_RUNS_MAX) return;
+  pwmState.runs.push({ level: 1, us: 1000 });
+  pwmRunsRender();
+}
+
+/* The line under the editor: what the runs in the table add up to. */
+function pwmSummary() {
+  const holder = document.querySelector("#view-pwm [data-pwm-summary]");
+  const total = pwmPatternTotal(pwmState.runs);
+  holder.textContent = total === null
+    ? "The runs do not add up to a legal pattern."
+    : `${pwmState.runs.length} runs · total ${formatDuration(total)}`;
+}
+
+/* The Load button: the table as it stands, the repeat rate from its field; the
+ * service validates the totals and the repeat period and answers with the state. */
+function pwmPatternLoad() {
+  const repeatText = $("view-pwm").querySelector("[data-pwm-repeat]").value.trim();
+  if (!/^\d+$/.test(repeatText)) {
+    notify("Repeat: whole hertz");
+    return;
+  }
+  const message = pwmCommand("pattern_set", {
+    repeat_hz: Number(repeatText),
+    runs: pwmState.runs.map((run) => ({ level: run.level, us: run.us })),
+  });
+  if (message === null) {
+    notify(`Pattern: ${PWM_PATTERN_RUNS_MIN}-${PWM_PATTERN_RUNS_MAX} runs, total 10 µs-10 s, ` +
+      `repeat ${PWM_REPEAT_MIN_HZ}-${PWM_REPEAT_MAX_HZ} Hz`);
+    return;
+  }
+  sendPwm(message);
+}
+
 function selectTool(id) {
   if (rail.selected === id) return;
   /* A new state: the selection is the viewer's own choice and never touches the
@@ -1446,6 +1742,7 @@ function renderTools() {
     button.textContent = running ? "Stop" : "Start";
     button.setAttribute("aria-pressed", String(running));
     if (id === "adc") adcSyncPolling(running); /* The live table polls only while running. */
+    if (id === "pwm") pwmSyncPolling(running); /* The output strip and the readout poll only while running. */
   }
 }
 
@@ -1685,10 +1982,10 @@ if (window.visualViewport) {
 window.addEventListener("hashchange", () => location.hash.startsWith("#pin=") && enter());
 buildRail();
 renderRail();
-buildStubViews();
 buildI2cView();
 buildSpiView();
 buildAdcView();
+buildPwmView();
 renderViews();
 renderTools();
 panels.showCaptures(toolState.captures);

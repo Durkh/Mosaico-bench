@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 /* Runs the device screen's controller against a fake GSP that keeps what it is told.
- * The bundle has five scenes: the UART terminal (scene 0), the I2C tool (scene 1),
- * the SPI flash tool (scene 2), the ADC voltmeter (scene 3) and the system scene
- * (scene 4). A swipe settles as a SCENE_CHANGED event, the only way the panel changes
- * scenes in these tests; the fake scene_goto port commits it, as the owner does. */
+ * The bundle has six scenes: the UART terminal (scene 0), the I2C tool (scene 1),
+ * the SPI flash tool (scene 2), the ADC voltmeter (scene 3), the signal tool
+ * (scene 4) and the system scene (scene 5). A swipe settles as a SCENE_CHANGED
+ * event, the only way the panel changes scenes in these tests; the fake scene_goto
+ * port commits it, as the owner does. */
 #define _GNU_SOURCE /* memmem(), malloc_usable_size() */
 #include <malloc.h>
 #include <stdbool.h>
@@ -37,11 +38,13 @@
 #define PRESS_I2C(name)    press_i2c(GSP_I2C_ACTION_##name, 0)
 #define PRESS_SPI(name)    press_spi(GSP_SPI_ACTION_##name, 0)
 #define PRESS_ADC(name)    press_adc(GSP_ADC_ACTION_##name, 0)
+#define PRESS_SIGNAL(name) press_signal(GSP_PWM_ACTION_##name, 0)
 #define PRESS_SYSTEM(name) press_system(GSP_SYSTEM_ACTION_##name, 0)
 #define CHOOSE_UART(name, value) press_uart(GSP_UART_ACTION_##name, value)
 #define CHOOSE_I2C(name, value) press_i2c(GSP_I2C_ACTION_##name, value)
 #define CHOOSE_SPI(name, value) press_spi(GSP_SPI_ACTION_##name, value)
 #define CHOOSE_ADC(name, value) press_adc(GSP_ADC_ACTION_##name, value)
+#define CHOOSE_SIGNAL(name, value) press_signal(GSP_PWM_ACTION_##name, value)
 
 #define CHECK_TEXT(actual, expected) check_text(__LINE__, actual, expected)
 
@@ -268,6 +271,14 @@ static struct {
     uint32_t adc_last_rate;
     uint8_t adc_last_averaging, adc_last_channel, adc_last_hold_ch;
     bool adc_last_channel_on, adc_last_hold_on;
+    /* The signal tool's fake: the ports record what they were asked and apply the
+     * result to the status at once, as the service does on the device; the mode,
+     * the PWM pair and the pattern live in the status. */
+    esp_err_t signal_start_result, signal_stop_result, signal_set_mode_result,
+        signal_pwm_set_result;
+    int signal_starts, signal_stops, signal_modes, signal_pwm_sets;
+    app_sig_mode_t signal_last_mode;
+    uint32_t signal_last_freq, signal_last_duty;
 } device;
 
 static uint8_t ring[1 << 20];
@@ -577,6 +588,54 @@ static esp_err_t port_adc_capture_stop(void *ctx)
     return device.adc_capture_stop_result;
 }
 
+static esp_err_t port_signal_start(void *ctx)
+{
+    CHECK(ctx == &device);
+    device.signal_starts++;
+    if (device.signal_start_result == ESP_OK) {
+        device.status.sig.running = true; /* The output is up at once, as on the device. */
+    }
+    return device.signal_start_result;
+}
+
+static esp_err_t port_signal_stop(void *ctx)
+{
+    CHECK(ctx == &device);
+    device.signal_stops++;
+    if (device.signal_stop_result == ESP_OK) {
+        device.status.sig.running = false;
+        /* The readout dies with the stop; the settings survive (the service's rule). */
+        device.status.sig.freq.hz = 0;
+        device.status.sig.freq.duty_millipct = 0;
+        device.status.sig.freq.stable = false;
+    }
+    return device.signal_stop_result;
+}
+
+static esp_err_t port_signal_set_mode(void *ctx, app_sig_mode_t mode)
+{
+    CHECK(ctx == &device);
+    device.signal_modes++;
+    device.signal_last_mode = mode;
+    if (device.signal_set_mode_result == ESP_OK) {
+        device.status.sig.mode = mode; /* The mode is selected at once. */
+    }
+    return device.signal_set_mode_result;
+}
+
+static esp_err_t port_signal_pwm_set(void *ctx, uint32_t freq_hz, uint32_t duty_millipct)
+{
+    CHECK(ctx == &device);
+    device.signal_pwm_sets++;
+    device.signal_last_freq = freq_hz;
+    device.signal_last_duty = duty_millipct;
+    if (device.signal_pwm_set_result == ESP_OK) {
+        device.status.sig.freq_hz = freq_hz; /* The settings are in force at once. */
+        device.status.sig.duty_millipct = duty_millipct;
+    }
+    return device.signal_pwm_set_result;
+}
+
 /* One tool's grant, as the arbiter's snapshot reports it. */
 static void give_tool(app_pins_grant_t *grant, app_pin_tool_t tool, bool running, bool degraded,
                       const uint8_t *pins, uint8_t npins)
@@ -610,6 +669,8 @@ static app_panel_ports_t make_ports(void)
         .adc_set_channel_enabled = port_adc_set_channel_enabled,
         .adc_set_hold = port_adc_set_hold,
         .adc_capture_arm = port_adc_capture_arm, .adc_capture_stop = port_adc_capture_stop,
+        .signal_start = port_signal_start, .signal_stop = port_signal_stop,
+        .signal_set_mode = port_signal_set_mode, .signal_pwm_set = port_signal_pwm_set,
     };
     return ports;
 }
@@ -625,6 +686,10 @@ static void start(size_t record_size)
     device.status.adc.averaging = 1; /* The driver's averaging at start. */
     device.status.adc.ch[0].enabled = true; /* GPIO46/47 are the required pins; 48/53 opt-in. */
     device.status.adc.ch[1].enabled = true;
+    device.status.sig.mode = APP_SIG_MODE_PWM;         /* The service's mode after setup. */
+    device.status.sig.freq_hz = 1000;                  /* The service's default PWM pair. */
+    device.status.sig.duty_millipct = 50000;
+    device.status.sig.pattern_repeat_hz = 100;         /* The service's default repeat rate. */
     device.status.pin = PIN;
     const app_record_config_t config = { .buffer = ring, .capacity = record_size };
     CHECK(app_record_create(&config, &record) == ESP_OK);
@@ -675,6 +740,11 @@ static void press_spi(uint16_t action, uint32_t value)
 static void press_adc(uint16_t action, uint32_t value)
 {
     press(APP_PANEL_SCENE_ADC, action, value);
+}
+
+static void press_signal(uint16_t action, uint32_t value)
+{
+    press(APP_PANEL_SCENE_PWM, action, value);
 }
 
 static void press_system(uint16_t action, uint32_t value)
@@ -1855,6 +1925,184 @@ static void test_adc_settings_sheet_and_choices(void)
     stop();
 }
 
+/* ---- Signal tool scene ---- */
+
+static void test_signal_strip_names_the_scene_and_the_rate(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_PWM);
+    ticks(1);
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_STRIP_LABEL), "PWM");
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_RATE), "1000 Hz"); /* The default PWM pair. */
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ROW_PWM), "> PWM  1000 Hz  50.0 %");
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ROW_FREQ), "  FREQ  --");
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ROW_RMT), "  RMT  no pattern");
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_STATE), "Stopped");
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_PATTERN), "Pattern: none loaded");
+    /* B1: the LEDC divider cannot realize 0.1 % steps above 78 kHz; the caveat is
+     * always on the note line (see the component README). */
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_NOTE), "Above 78 kHz the duty step is 0.2 %, not 0.1 %");
+    CHECK(!VISIBLE(GSP_PWM_BIND_RUNMK));
+    CHECK(!VISIBLE(GSP_PWM_BIND_SETTINGS_SHEET));
+    /* FREQ mode: the strip keeps the output state visible; "--" before the first
+     * measurement or after a stop cleared the readout. */
+    device.status.sig.mode = APP_SIG_MODE_FREQ;
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_RATE), "--");
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ROW_FREQ), "> FREQ  --");
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ROW_PWM), "  PWM  1000 Hz  50.0 %");
+    device.status.sig.running = true;
+    device.status.sig.freq.hz = 12345;
+    device.status.sig.freq.duty_millipct = 25500;
+    device.status.sig.freq.stable = true;
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_RATE), "12345 Hz");
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ROW_FREQ), "> FREQ  12345 Hz  25.5 % stable");
+    CHECK(VISIBLE(GSP_PWM_BIND_RUNMK));
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_STATE), "Counting on GPIO38");
+    /* RMT mode: the strip shows the repeat rate, the row the loaded pattern. */
+    device.status.sig.mode = APP_SIG_MODE_RMT;
+    device.status.sig.pattern_runs = 2;
+    device.status.sig.pattern_total_us = 1000;
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_RATE), "100 Hz");
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ROW_RMT), "> RMT  2 runs  1000 us  100 Hz");
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_PATTERN), "Pattern: 2 runs, 1000 us, repeat 100 Hz");
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_STATE), "Pattern repeating on GPIO38");
+    /* A pattern of a second or more shows seconds, one decimal. */
+    device.status.sig.pattern_total_us = 1234567;
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ROW_RMT), "> RMT  2 runs  1.2 s  100 Hz");
+    stop();
+}
+
+static void test_signal_start_stop_follows_the_tool_state(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_PWM);
+    ticks(1);
+    device.signal_start_result = ESP_ERR_INVALID_STATE;
+    PRESS_SIGNAL(STARTSTOP);
+    CHECK(device.signal_starts == 1);
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ALERT), "Start failed");
+    device.signal_start_result = ESP_OK;
+    ticks(ALERT_TICKS + 1); /* The failure is no news once it has aged out. */
+    PRESS_SIGNAL(STARTSTOP);
+    CHECK(device.signal_starts == 2);
+    CHECK(device.status.sig.running);
+    CHECK(VISIBLE(GSP_PWM_BIND_RUNMK));
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_STATE), "Output up: 1000 Hz, 50.0 %");
+    PRESS_SIGNAL(STARTSTOP);
+    CHECK(device.signal_stops == 1);
+    CHECK(!VISIBLE(GSP_PWM_BIND_RUNMK));
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_STATE), "Stopped");
+    /* The settings survive the stop, like the ADC's rate and channel enables. */
+    CHECK(device.status.sig.freq_hz == 1000 && device.status.sig.duty_millipct == 50000);
+    stop();
+}
+
+static void test_signal_mode_cycle_and_rows(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_PWM);
+    ticks(1);
+    PRESS_SIGNAL(MODE); /* PWM -> FREQ. */
+    CHECK(device.signal_modes == 1 && device.signal_last_mode == APP_SIG_MODE_FREQ);
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ROW_FREQ), "> FREQ  --");
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ROW_PWM), "  PWM  1000 Hz  50.0 %");
+    PRESS_SIGNAL(MODE); /* FREQ -> RMT. */
+    CHECK(device.signal_last_mode == APP_SIG_MODE_RMT);
+    PRESS_SIGNAL(MODE); /* RMT -> PWM. */
+    CHECK(device.signal_last_mode == APP_SIG_MODE_PWM);
+    /* A mode row tap selects that mode directly; an out-of-range arg is ignored. */
+    CHOOSE_SIGNAL(MODE_SET, 2);
+    CHECK(device.signal_modes == 4 && device.signal_last_mode == APP_SIG_MODE_RMT);
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ROW_RMT), "> RMT  no pattern");
+    CHOOSE_SIGNAL(MODE_SET, 9);
+    CHECK(device.signal_modes == 4);
+    /* A refused mode switch shows an alert; the mode stays. */
+    device.signal_set_mode_result = ESP_ERR_INVALID_STATE;
+    PRESS_SIGNAL(MODE);
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ALERT), "Mode not applied");
+    CHECK(device.status.sig.mode == APP_SIG_MODE_RMT);
+    stop();
+}
+
+static void test_signal_freq_and_duty_keys(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_PWM);
+    ticks(1);
+    PRESS_SIGNAL(FREQ_UP); /* The step is a tenth of the frequency: 1000 + 100. */
+    CHECK(device.signal_pwm_sets == 1);
+    CHECK(device.signal_last_freq == 1100 && device.signal_last_duty == 50000);
+    /* The applied pair is in force at once, so the next press steps from 1100:
+     * 1100 - 110 = 990. */
+    PRESS_SIGNAL(FREQ_DOWN);
+    CHECK(device.signal_last_freq == 990);
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ROW_PWM), "> PWM  990 Hz  50.0 %");
+    /* The step saturates at the bounds instead of wrapping. */
+    device.status.sig.freq_hz = 100000;
+    ticks(STATUS_TICKS);
+    PRESS_SIGNAL(FREQ_UP);
+    CHECK(device.signal_last_freq == 100000);
+    device.status.sig.freq_hz = 1;
+    ticks(STATUS_TICKS);
+    PRESS_SIGNAL(FREQ_DOWN);
+    CHECK(device.signal_last_freq == 1);
+    /* The duty steps by 5 %, clamped to 0..100 %; the frequency rides along. */
+    device.status.sig.freq_hz = 1000;
+    device.status.sig.duty_millipct = 50000;
+    ticks(STATUS_TICKS);
+    PRESS_SIGNAL(DUTY_UP);
+    CHECK(device.signal_last_freq == 1000 && device.signal_last_duty == 55000);
+    device.status.sig.duty_millipct = 100000;
+    ticks(STATUS_TICKS);
+    PRESS_SIGNAL(DUTY_UP);
+    CHECK(device.signal_last_duty == 100000);
+    device.status.sig.duty_millipct = 0;
+    ticks(STATUS_TICKS);
+    PRESS_SIGNAL(DUTY_DOWN);
+    CHECK(device.signal_last_duty == 0);
+    /* A refused pair shows an alert and keeps the old settings. */
+    device.signal_pwm_set_result = ESP_ERR_INVALID_ARG;
+    PRESS_SIGNAL(FREQ_UP);
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ALERT), "Frequency not applied");
+    CHECK(device.status.sig.freq_hz == 1000); /* The refused pair was not applied. */
+    stop();
+}
+
+static void test_signal_settings_sheet_and_choices(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_PWM);
+    ticks(1);
+    CHECK(!VISIBLE(GSP_PWM_BIND_SETTINGS_SHEET));
+    CHECK(VISIBLE(GSP_PWM_BIND_ON_FREQ_1K)); /* The default frequency is marked. */
+    CHECK(VISIBLE(GSP_PWM_BIND_ON_DUTY_50));
+    CHECK(!VISIBLE(GSP_PWM_BIND_ON_FREQ_10K));
+    PRESS_SIGNAL(GEAR);
+    CHECK(VISIBLE(GSP_PWM_BIND_SETTINGS_SHEET));
+    CHOOSE_SIGNAL(FREQ_PRESET, 10000);
+    CHECK(device.signal_last_freq == 10000 && device.signal_last_duty == 50000);
+    CHECK(!VISIBLE(GSP_PWM_BIND_ON_FREQ_1K));
+    CHECK(VISIBLE(GSP_PWM_BIND_ON_FREQ_10K));
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_RATE), "10000 Hz"); /* The strip follows at once. */
+    CHOOSE_SIGNAL(DUTY_PRESET, 25000);
+    CHECK(device.signal_last_freq == 10000 && device.signal_last_duty == 25000);
+    CHECK(VISIBLE(GSP_PWM_BIND_ON_DUTY_25));
+    CHECK(!VISIBLE(GSP_PWM_BIND_ON_DUTY_50));
+    PRESS_SIGNAL(SETTINGS_CLOSE);
+    CHECK(!VISIBLE(GSP_PWM_BIND_SETTINGS_SHEET));
+    /* A refused setting shows an alert and keeps the old marks. */
+    device.signal_pwm_set_result = ESP_ERR_INVALID_ARG;
+    PRESS_SIGNAL(GEAR);
+    CHOOSE_SIGNAL(FREQ_PRESET, 100000);
+    CHECK_TEXT(TEXT(GSP_PWM_BIND_ALERT), "Setting not applied");
+    CHECK(VISIBLE(GSP_PWM_BIND_ON_FREQ_10K));
+    stop();
+}
+
 /* ---- Wiring table ---- */
 
 static void test_wiring_table_colors(void)
@@ -1988,6 +2236,18 @@ static void test_pin_tap_on_an_adc_pin_goes_to_the_adc_scene(void)
     CHECK(device.scene_changes == 2 && device.last_scene == APP_PANEL_SCENE_ADC);
     press_system(GSP_SYSTEM_ACTION_PIN, 34); /* H2 P2, GPIO 53: SPI claims it first. */
     CHECK(device.goto_calls == 2 && device.last_goto == APP_PANEL_SCENE_SPI);
+    stop();
+}
+
+/* R13b/T10: the signal tool's pin goes to the signal scene. */
+static void test_pin_tap_on_a_pwm_pin_goes_to_the_pwm_scene(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_SYSTEM);
+    ticks(1);
+    press_system(GSP_SYSTEM_ACTION_PIN, 11); /* H1 P11, GPIO 38: the signal tool. */
+    CHECK(device.goto_calls == 1 && device.last_goto == APP_PANEL_SCENE_PWM);
+    CHECK(device.scene_changes == 2 && device.last_scene == APP_PANEL_SCENE_PWM);
     stop();
 }
 
@@ -2451,6 +2711,11 @@ int main(void)
     RUN_TEST(test_adc_hold_freezes_the_enabled_channels);
     RUN_TEST(test_adc_capture_arms_stops_and_reports);
     RUN_TEST(test_adc_settings_sheet_and_choices);
+    RUN_TEST(test_signal_strip_names_the_scene_and_the_rate);
+    RUN_TEST(test_signal_start_stop_follows_the_tool_state);
+    RUN_TEST(test_signal_mode_cycle_and_rows);
+    RUN_TEST(test_signal_freq_and_duty_keys);
+    RUN_TEST(test_signal_settings_sheet_and_choices);
     RUN_TEST(test_wiring_table_colors);
     RUN_TEST(test_degraded_adc_renders_owned_by_spi);
     RUN_TEST(test_pin_tap_goes_to_the_owning_scene);
@@ -2459,6 +2724,7 @@ int main(void)
     RUN_TEST(test_pin_tap_on_an_i2c_pin_goes_to_the_i2c_scene);
     RUN_TEST(test_pin_tap_on_an_spi_pin_goes_to_the_spi_scene);
     RUN_TEST(test_pin_tap_on_an_adc_pin_goes_to_the_adc_scene);
+    RUN_TEST(test_pin_tap_on_a_pwm_pin_goes_to_the_pwm_scene);
     RUN_TEST(test_run_rows_list_the_running_tools);
     RUN_TEST(test_stop_button_stops_only_its_tool);
     RUN_TEST(test_suite_info);

@@ -41,11 +41,12 @@ gsp_add_backend(panel_backend
         "${COMPONENTS_DIR}/app_i2c/include"
         "${COMPONENTS_DIR}/app_spi/include"
         "${COMPONENTS_DIR}/app_record/include"
+        "${COMPONENTS_DIR}/app_signal/include"
         "${COMPONENTS_DIR}/app_text/include"
         "${COMPONENTS_DIR}/app_uart/include"
         "${COMPONENTS_DIR}/app_pins/include"
         "${PROJECT_ROOT}/tests/host/shim" # esp_err.h
         "${MANAGED_DIR}/espressif__qrcode"
     # Scene ids are positional: uart.json is scene 0, i2c.json scene 1, spi.json
-    # scene 2, adc.json scene 3, system.json scene 4.
-    SCENES ../ui/uart.json;../ui/i2c.json;../ui/spi.json;../ui/adc.json;../ui/system.json)
+    # scene 2, adc.json scene 3, pwm.json scene 4, system.json scene 5.
+    SCENES ../ui/uart.json;../ui/i2c.json;../ui/spi.json;../ui/adc.json;../ui/pwm.json;../ui/system.json)

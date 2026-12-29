@@ -49,6 +49,8 @@
 #define I2C_OUT_SHOW   12 /* Bytes the OUT label shows in full; past that, "...". */
 #define I2C_OUT_SIZE   48 /* Room for I2C_OUT_SHOW bytes, their spaces and " ...". */
 
+#define SIG_DUTY_STEP_MILLIPCT 5000 /* The D-/D+ keys step duty by 5 %. */
+
 #define SPI_ADDR_DIGITS 6 /* The address field takes six hex digits: the 24-bit space. */
 #define SPI_DATA_MAX    16 /* Bytes the op sheet's data field holds for a program. */
 #define SPI_LEN_MAX     64 /* Bytes the Read ops ask for at most. */
@@ -117,6 +119,13 @@ typedef enum {
     TEXT_ADC_CAPTURE_KEY,/* The Capture soft key's label: "Capture", or "Stop" while armed. */
     TEXT_ADC_NOTE,
     TEXT_ADC_ALERT,
+    TEXT_PWM_ROW_PWM,      /* The three mode rows: PWM, FREQ and RMT. */
+    TEXT_PWM_ROW_FREQ,
+    TEXT_PWM_ROW_RMT,
+    TEXT_PWM_STATE,        /* The tool's state line: stopped, or what is running. */
+    TEXT_PWM_PATTERN,      /* The pattern summary line. */
+    TEXT_PWM_NOTE,
+    TEXT_PWM_ALERT,
     TEXT_RUN_FIRST,
     TEXT_COUNT = TEXT_RUN_FIRST + RUN_SLOTS
 } text_id_t;
@@ -165,6 +174,16 @@ typedef enum {
     MARK_ADC_ON_AVG_64,
     MARK_ADC_ON_CH_2,
     MARK_ADC_ON_CH_3,
+    MARK_PWM_SETTINGS_SHEET,
+    MARK_PWM_RUNMK,
+    MARK_PWM_ON_FREQ_1K,
+    MARK_PWM_ON_FREQ_10K,
+    MARK_PWM_ON_FREQ_100K,
+    MARK_PWM_ON_DUTY_0,
+    MARK_PWM_ON_DUTY_25,
+    MARK_PWM_ON_DUTY_50,
+    MARK_PWM_ON_DUTY_75,
+    MARK_PWM_ON_DUTY_100,
     MARK_RUN_STOP_FIRST,
     /* After the run/stop slots, whose indices are MARK_RUN_STOP_FIRST + 0..RUN_SLOTS-1. */
     MARK_STRIP = MARK_RUN_STOP_FIRST + RUN_SLOTS,    /* Hidden in APP_CHROME_KEYS. */
@@ -313,6 +332,10 @@ struct app_panel {
      * as the other scenes' do. */
     alert_t adc_alert;
 
+    /* The signal scene has no editing state either: the mode rows and the soft
+     * keys act on the snapshot directly. */
+    alert_t signal_alert;
+
     app_chrome_state_t chrome;      /* The AI button's chrome state; the UI loop owns it. */
     /* Button events posted from the button task and drained by the UI loop's tick:
      * one producer, one consumer; a slot holds event + 1, zero means empty. */
@@ -364,6 +387,9 @@ static void sync_ui(struct app_panel *panel)
     } else if (panel->scene == APP_PANEL_SCENE_ADC) {
         text_binds = ADC_TEXT_BINDS;
         mark_binds = ADC_MARK_BINDS;
+    } else if (panel->scene == APP_PANEL_SCENE_PWM) {
+        text_binds = PWM_TEXT_BINDS;
+        mark_binds = PWM_MARK_BINDS;
     } else {
         text_binds = SYSTEM_TEXT_BINDS;
         mark_binds = SYSTEM_MARK_BINDS;
@@ -669,13 +695,14 @@ static int gpio_fallback_tool(int16_t gpio)
     case 10: case 11: return APP_PIN_TOOL_UART;
     case 0:  case 1:  return APP_PIN_TOOL_I2C;
     case 46: case 47: return APP_PIN_TOOL_ADC;
+    case 38:          return APP_PIN_TOOL_PWM;
     case 55: case 19: case 53: case 48: return APP_PIN_TOOL_SPI;
     default: return -1;
     }
 }
 
-/* The scene a tool owns. UART, I2C, SPI and ADC have scenes; PWM arrives in
- * Task 10, so a tap on its pins does nothing for now. */
+/* The scene a tool owns. Every instrument tool has one; a tap on its pins
+ * jumps there (R13b). */
 static int tool_scene(app_pin_tool_t tool)
 {
     switch (tool) {
@@ -687,6 +714,8 @@ static int tool_scene(app_pin_tool_t tool)
         return APP_PANEL_SCENE_SPI;
     case APP_PIN_TOOL_ADC:
         return APP_PANEL_SCENE_ADC;
+    case APP_PIN_TOOL_PWM:
+        return APP_PANEL_SCENE_PWM;
     default:
         return -1;
     }
@@ -1060,6 +1089,100 @@ static void want_adc(struct app_panel *panel)
     panel->wanted[MARK_ADC_ON_CH_3] = adc->ch[3].enabled;
 }
 
+/* The signal scene's rows. Each mode row shows its mode's key values and carries
+ * a "> " marker while the mode is selected; the FREQ row shows the counter's live
+ * readout while the tool runs in FREQ mode. The state line names what is running;
+ * the pattern line summarises the loaded pattern, which only the web can load. */
+static void want_signal(struct app_panel *panel)
+{
+    const app_signal_state_t *sig = &panel->status.sig;
+    char text[TEXT_SIZE];
+
+    /* Duty as "50.0 %": the milli-% keeps one decimal, which is its step. */
+    const uint32_t duty_int = sig->duty_millipct / 1000;
+    const uint32_t duty_frac = (sig->duty_millipct % 1000) / 100;
+
+    snprintf(text, sizeof(text), "%sPWM  %" PRIu32 " Hz  %" PRIu32 ".%" PRIu32 " %%",
+             sig->mode == APP_SIG_MODE_PWM ? "> " : "  ", sig->freq_hz, duty_int, duty_frac);
+    want_text(panel, TEXT_PWM_ROW_PWM, text);
+
+    if (sig->mode == APP_SIG_MODE_FREQ) {
+        if (!sig->running) {
+            snprintf(text, sizeof(text), "> FREQ  --"); /* The readout died with the stop. */
+        } else if (sig->freq.hz > 0) {
+            snprintf(text, sizeof(text),
+                     "> FREQ  %" PRIu32 " Hz  %" PRIu32 ".%" PRIu32 " %%%s", sig->freq.hz,
+                     sig->freq.duty_millipct / 1000, (sig->freq.duty_millipct % 1000) / 100,
+                     sig->freq.stable ? " stable" : "");
+        } else {
+            snprintf(text, sizeof(text), "> FREQ  measuring...");
+        }
+    } else {
+        snprintf(text, sizeof(text), "  FREQ  --");
+    }
+    want_text(panel, TEXT_PWM_ROW_FREQ, text);
+
+    if (sig->pattern_runs == 0) {
+        snprintf(text, sizeof(text), "%sRMT  no pattern",
+                 sig->mode == APP_SIG_MODE_RMT ? "> " : "  ");
+    } else if (sig->pattern_total_us >= 1000000) {
+        snprintf(text, sizeof(text), "%sRMT  %" PRIu32 " runs  %" PRIu32 ".%" PRIu32 " s  "
+                 "%" PRIu32 " Hz", sig->mode == APP_SIG_MODE_RMT ? "> " : "  ", sig->pattern_runs,
+                 sig->pattern_total_us / 1000000, (sig->pattern_total_us / 100000) % 10,
+                 sig->pattern_repeat_hz);
+    } else {
+        snprintf(text, sizeof(text), "%sRMT  %" PRIu32 " runs  %" PRIu32 " us  %" PRIu32 " Hz",
+                 sig->mode == APP_SIG_MODE_RMT ? "> " : "  ", sig->pattern_runs,
+                 sig->pattern_total_us, sig->pattern_repeat_hz);
+    }
+    want_text(panel, TEXT_PWM_ROW_RMT, text);
+
+    if (!sig->running) {
+        snprintf(text, sizeof(text), "Stopped");
+    } else {
+        switch (sig->mode) {
+        case APP_SIG_MODE_FREQ:
+            snprintf(text, sizeof(text), "Counting on GPIO38");
+            break;
+        case APP_SIG_MODE_RMT:
+            snprintf(text, sizeof(text), "Pattern repeating on GPIO38");
+            break;
+        default:
+            snprintf(text, sizeof(text), "Output up: %" PRIu32 " Hz, %" PRIu32 ".%" PRIu32 " %%",
+                     sig->freq_hz, duty_int, duty_frac);
+            break;
+        }
+    }
+    want_text(panel, TEXT_PWM_STATE, text);
+
+    if (sig->pattern_runs == 0) {
+        snprintf(text, sizeof(text), "Pattern: none loaded");
+    } else if (sig->pattern_total_us >= 1000000) {
+        snprintf(text, sizeof(text), "Pattern: %" PRIu32 " runs, %" PRIu32 ".%" PRIu32 " s, "
+                 "repeat %" PRIu32 " Hz", sig->pattern_runs, sig->pattern_total_us / 1000000,
+                 (sig->pattern_total_us / 100000) % 10, sig->pattern_repeat_hz);
+    } else {
+        snprintf(text, sizeof(text), "Pattern: %" PRIu32 " runs, %" PRIu32 " us, repeat %" PRIu32
+                 " Hz", sig->pattern_runs, sig->pattern_total_us, sig->pattern_repeat_hz);
+    }
+    want_text(panel, TEXT_PWM_PATTERN, text);
+
+    /* B1: at the 100 kHz top end the LEDC divider cannot realize 0.1 % duty steps,
+     * so the scene carries the caveat the component README documents. */
+    want_note(panel, TEXT_PWM_NOTE, TEXT_PWM_ALERT, &panel->signal_alert,
+              "Above 78 kHz the duty step is 0.2 %, not 0.1 %");
+
+    panel->wanted[MARK_PWM_RUNMK] = sig->running;
+    panel->wanted[MARK_PWM_ON_FREQ_1K] = sig->freq_hz == 1000;
+    panel->wanted[MARK_PWM_ON_FREQ_10K] = sig->freq_hz == 10000;
+    panel->wanted[MARK_PWM_ON_FREQ_100K] = sig->freq_hz == 100000;
+    panel->wanted[MARK_PWM_ON_DUTY_0] = sig->duty_millipct == 0;
+    panel->wanted[MARK_PWM_ON_DUTY_25] = sig->duty_millipct == 25000;
+    panel->wanted[MARK_PWM_ON_DUTY_50] = sig->duty_millipct == 50000;
+    panel->wanted[MARK_PWM_ON_DUTY_75] = sig->duty_millipct == 75000;
+    panel->wanted[MARK_PWM_ON_DUTY_100] = sig->duty_millipct == 100000;
+}
+
 static void qr_completed(esp_gsp_handle_t ui, uint16_t bind, gsp_err_t status, void *ctx)
 {
     (void)ui;
@@ -1225,6 +1348,25 @@ static void sync_chrome(struct app_panel *panel)
         char rate[16];
         snprintf(rate, sizeof(rate), "%" PRIu32 " S/s", panel->status.adc.rate_hz);
         want_text(panel, TEXT_RATE, rate);
+    } else if (panel->scene == APP_PANEL_SCENE_PWM) {
+        /* The strip keeps the output state visible while the tool is active: the
+         * counter's live readout in FREQ mode, the repeat rate in RMT mode, the
+         * set frequency otherwise; the run marker shows that it runs at all. */
+        want_text(panel, TEXT_STRIP_LABEL, "PWM");
+        char rate[16];
+        const app_signal_state_t *sig = &panel->status.sig;
+        if (sig->mode == APP_SIG_MODE_FREQ) {
+            if (sig->running && sig->freq.hz > 0) {
+                snprintf(rate, sizeof(rate), "%" PRIu32 " Hz", sig->freq.hz);
+            } else {
+                snprintf(rate, sizeof(rate), "--");
+            }
+        } else if (sig->mode == APP_SIG_MODE_RMT) {
+            snprintf(rate, sizeof(rate), "%" PRIu32 " Hz", sig->pattern_repeat_hz);
+        } else {
+            snprintf(rate, sizeof(rate), "%" PRIu32 " Hz", sig->freq_hz);
+        }
+        want_text(panel, TEXT_RATE, rate);
     } else {
         want_text(panel, TEXT_STRIP_LABEL, "System");
         want_text(panel, TEXT_RATE, "");
@@ -1343,6 +1485,8 @@ static void update_ui(struct app_panel *panel)
         want_spi(panel);
     } else if (panel->scene == APP_PANEL_SCENE_ADC) {
         want_adc(panel);
+    } else if (panel->scene == APP_PANEL_SCENE_PWM) {
+        want_signal(panel);
     }
     panel->wanted[MARK_PAUSED] = panel->paused;
     sync_chrome(panel);
@@ -1400,6 +1544,9 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
     }
     if (panel->scene == APP_PANEL_SCENE_ADC) {
         age_alert(&panel->adc_alert); /* Elsewhere it waits to be seen. */
+    }
+    if (panel->scene == APP_PANEL_SCENE_PWM) {
+        age_alert(&panel->signal_alert); /* Elsewhere it waits to be seen. */
     }
     age_alert(&panel->serial_alert);
     if (panel->request_ticks > 0 && --panel->request_ticks == 0) {
@@ -2143,6 +2290,147 @@ static void handle_adc_action(struct app_panel *panel, const gsp_adc_call_event_
     }
 }
 
+/* ---- Signal scene handlers ---- */
+
+/* Start-Stop brings the output up or down. The {38} grant is exclusive and never
+ * degraded, so a failure here is a real one; the strip's run marker follows the
+ * next status, which this asks for at once so the tap shows immediately. */
+static void signal_startstop(struct app_panel *panel)
+{
+    const bool was_running = panel->status.sig.running;
+    const esp_err_t err =
+        was_running ? panel->ports.signal_stop(panel->ports.ctx)
+                    : panel->ports.signal_start(panel->ports.ctx);
+    if (err != ESP_OK) {
+        raise_alert(&panel->signal_alert, was_running ? "Stop failed" : "Start failed");
+    }
+    refresh_status(panel);
+}
+
+/* The Mode soft key cycles PWM -> FREQ -> RMT -> PWM. The service stops the
+ * previous mode's output first (the pinned rule) and records the change; the
+ * rows show the new mode at once. */
+static void signal_mode_cycle(struct app_panel *panel)
+{
+    app_sig_mode_t next;
+    switch (panel->status.sig.mode) {
+    case APP_SIG_MODE_PWM:
+        next = APP_SIG_MODE_FREQ;
+        break;
+    case APP_SIG_MODE_FREQ:
+        next = APP_SIG_MODE_RMT;
+        break;
+    default:
+        next = APP_SIG_MODE_PWM;
+        break;
+    }
+    if (panel->ports.signal_set_mode(panel->ports.ctx, next) != ESP_OK) {
+        raise_alert(&panel->signal_alert, "Mode not applied");
+    }
+    refresh_status(panel);
+}
+
+/* The F-/F+ keys step the frequency by a tenth of itself (at least 1 Hz),
+ * clamped to the 1 Hz..100 kHz bounds; the duty rides along unchanged. The
+ * service applies the new pair live while PWM mode runs. */
+static void signal_freq_adjust(struct app_panel *panel, int dir)
+{
+    const app_signal_state_t *sig = &panel->status.sig;
+    uint32_t step = sig->freq_hz / 10;
+    if (step == 0) {
+        step = 1;
+    }
+    uint32_t next;
+    if (dir > 0) {
+        next = sig->freq_hz + step;
+        if (next > APP_SIG_FREQ_MAX_HZ || next < sig->freq_hz) {
+            next = APP_SIG_FREQ_MAX_HZ; /* Saturate at the top bound. */
+        }
+    } else {
+        next = sig->freq_hz > step ? sig->freq_hz - step : APP_SIG_FREQ_MIN_HZ;
+    }
+    if (panel->ports.signal_pwm_set(panel->ports.ctx, next, sig->duty_millipct) != ESP_OK) {
+        raise_alert(&panel->signal_alert, "Frequency not applied");
+    } else {
+        refresh_status(panel);
+    }
+}
+
+/* The D-/D+ keys step the duty by 5 %, clamped to 0..100 %; the frequency rides
+ * along. */
+static void signal_duty_adjust(struct app_panel *panel, int dir)
+{
+    const app_signal_state_t *sig = &panel->status.sig;
+    int32_t next = (int32_t)sig->duty_millipct +
+                   (dir > 0 ? SIG_DUTY_STEP_MILLIPCT : -(int32_t)SIG_DUTY_STEP_MILLIPCT);
+    if (next < 0) {
+        next = 0;
+    } else if (next > (int32_t)APP_SIG_DUTY_MAX_MILLIPCT) {
+        next = (int32_t)APP_SIG_DUTY_MAX_MILLIPCT;
+    }
+    if (panel->ports.signal_pwm_set(panel->ports.ctx, sig->freq_hz, (uint32_t)next) != ESP_OK) {
+        raise_alert(&panel->signal_alert, "Duty not applied");
+    } else {
+        refresh_status(panel);
+    }
+}
+
+static void handle_signal_action(struct app_panel *panel, const gsp_pwm_call_event_t *call)
+{
+    switch (call->action) {
+    case GSP_PWM_ACTION_GEAR:
+        panel->wanted[MARK_PWM_SETTINGS_SHEET] = true;
+        break;
+    case GSP_PWM_ACTION_SETTINGS_CLOSE:
+        panel->wanted[MARK_PWM_SETTINGS_SHEET] = false;
+        break;
+    case GSP_PWM_ACTION_STARTSTOP:
+        signal_startstop(panel);
+        break;
+    case GSP_PWM_ACTION_MODE:
+        signal_mode_cycle(panel);
+        break;
+    case GSP_PWM_ACTION_MODE_SET:
+        /* A mode row tap: select that mode directly. */
+        if (call->arg <= (uint32_t)APP_SIG_MODE_RMT) {
+            if (panel->ports.signal_set_mode(panel->ports.ctx,
+                                             (app_sig_mode_t)call->arg) != ESP_OK) {
+                raise_alert(&panel->signal_alert, "Mode not applied");
+            }
+            refresh_status(panel); /* The rows show the new mode at once. */
+        }
+        break;
+    case GSP_PWM_ACTION_FREQ_DOWN:
+        signal_freq_adjust(panel, -1);
+        break;
+    case GSP_PWM_ACTION_FREQ_UP:
+        signal_freq_adjust(panel, +1);
+        break;
+    case GSP_PWM_ACTION_DUTY_DOWN:
+        signal_duty_adjust(panel, -1);
+        break;
+    case GSP_PWM_ACTION_DUTY_UP:
+        signal_duty_adjust(panel, +1);
+        break;
+    case GSP_PWM_ACTION_FREQ_PRESET:
+    case GSP_PWM_ACTION_DUTY_PRESET: {
+        /* The sheet's presets: one side of the pair is the arg, the other side
+         * rides along from the snapshot. */
+        const app_signal_state_t *sig = &panel->status.sig;
+        const uint32_t freq =
+            call->action == GSP_PWM_ACTION_FREQ_PRESET ? call->arg : sig->freq_hz;
+        const uint32_t duty =
+            call->action == GSP_PWM_ACTION_FREQ_PRESET ? sig->duty_millipct : call->arg;
+        if (panel->ports.signal_pwm_set(panel->ports.ctx, freq, duty) != ESP_OK) {
+            raise_alert(&panel->signal_alert, "Setting not applied");
+        } else {
+            refresh_status(panel); /* The sheet's marks show the new value at once. */
+        }
+        break;
+    }
+    }
+}
+
 static void handle_system_action(struct app_panel *panel, const gsp_system_call_event_t *call)
 {
     switch (call->action) {
@@ -2186,6 +2474,9 @@ static void handle_event(esp_gsp_handle_t ui, const esp_gsp_event_t *event, void
         if (panel->scene != APP_PANEL_SCENE_ADC) {
             drop_key_alerts(&panel->adc_alert); /* Not news while off the ADC view. */
         }
+        if (panel->scene != APP_PANEL_SCENE_PWM) {
+            drop_key_alerts(&panel->signal_alert); /* Not news while off the signal view. */
+        }
         panel->ports.scene_changed(panel->ports.ctx, event->scene_id);
         refresh_status(panel); /* The connection details are fetched and forgotten here. */
         resync_all(panel);
@@ -2216,6 +2507,12 @@ static void handle_event(esp_gsp_handle_t ui, const esp_gsp_event_t *event, void
     gsp_adc_call_event_t adc_call;
     if (gsp_adc_event_decode_call(event, &adc_call)) {
         handle_adc_action(panel, &adc_call);
+        update_ui(panel);
+        return;
+    }
+    gsp_pwm_call_event_t pwm_call;
+    if (gsp_pwm_event_decode_call(event, &pwm_call)) {
+        handle_signal_action(panel, &pwm_call);
         update_ui(panel);
         return;
     }
@@ -2271,7 +2568,9 @@ esp_gsp_err_t app_panel_create(esp_gsp_handle_t ui, const app_panel_ports_t *por
             !ports->spi_read || !ports->spi_program || !ports->spi_erase_sector ||
             !ports->spi_erase_chip || !ports->adc_start || !ports->adc_stop ||
             !ports->adc_set_rate || !ports->adc_set_averaging || !ports->adc_set_channel_enabled ||
-            !ports->adc_set_hold || !ports->adc_capture_arm || !ports->adc_capture_stop) {
+            !ports->adc_set_hold || !ports->adc_capture_arm || !ports->adc_capture_stop ||
+            !ports->signal_start || !ports->signal_stop || !ports->signal_set_mode ||
+            !ports->signal_pwm_set) {
         return ESP_GSP_ERR_INVALID_ARG;
     }
     struct app_panel *panel = calloc(1, sizeof(*panel));

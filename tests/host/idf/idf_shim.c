@@ -152,6 +152,14 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t semaphore)
     return xQueueSend(semaphore, NULL, 0);
 }
 
+BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t semaphore, BaseType_t *higher_priority_woken)
+{
+    if (higher_priority_woken != NULL) {
+        *higher_priority_woken = pdFALSE; /* One thread: no task can be woken. */
+    }
+    return xSemaphoreGive(semaphore);
+}
+
 void vSemaphoreDelete(SemaphoreHandle_t semaphore)
 {
     vQueueDelete(semaphore);

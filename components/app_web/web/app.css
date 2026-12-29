@@ -296,17 +296,6 @@ dd { text-align: right; font-variant-numeric: tabular-nums; }
 .run-state[data-running="true"] { color: var(--tx); }
 .run-state[data-running="true"]::before { background: var(--tx); }
 
-.stub-body {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 24px;
-  color: var(--muted);
-  text-align: center;
-}
 .tool-event { color: var(--text); font-family: var(--mono); font-size: 13px; }
 
 /* --- The I2C view --- */
@@ -409,6 +398,46 @@ dd { text-align: right; font-variant-numeric: tabular-nums; }
 .adc-status { font: 600 13px var(--mono); font-variant-numeric: tabular-nums; }
 .adc-summary { color: var(--muted); font: 600 12px var(--mono); font-variant-numeric: tabular-nums; }
 .adc-plot { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; background: #000; }
+
+/* --- The PWM view --- */
+.tool-pwm .pwm-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px 20px;
+  overflow-y: auto;
+}
+.pwm-help { color: var(--muted); font-size: 13px; max-width: 60em; }
+.pwm-output {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--panel);
+}
+.pwm-readout { display: flex; align-items: center; gap: 10px; }
+/* The stability dot: steady (accent) when the last two measurements agreed,
+ * dim while they have not. */
+.pwm-dot { width: 12px; height: 12px; border-radius: 6px; background: var(--line); flex: none; }
+.pwm-dot[data-stable="true"] { background: var(--tx); }
+.pwm-readout-hz { font: 600 22px var(--mono); font-variant-numeric: tabular-nums; }
+.pwm-output-state { color: var(--muted); font: 600 13px var(--mono); font-variant-numeric: tabular-nums; }
+.pwm-fields { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; }
+.pwm-fields label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.pwm-fields input { min-width: 90px; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pwm-fields input[data-pwm-freq] { width: 7em; }
+.pwm-fields input[data-pwm-duty] { width: 5em; }
+.pwm-presets { display: flex; gap: var(--gap); }
+.pwm-runs { border-collapse: collapse; font-size: 13px; }
+.pwm-runs th, .pwm-runs td { padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); text-align: left; }
+.pwm-runs thead th { color: var(--muted); font-size: 12px; font-weight: 600; }
+.pwm-runs input { width: 6em; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pwm-runs select { font-family: var(--mono); }
+.pwm-summary { color: var(--muted); font: 600 12px var(--mono); font-variant-numeric: tabular-nums; }
 
 .panel-state { padding-top: 12px; }
 .panel-state .link { margin-left: 0; }

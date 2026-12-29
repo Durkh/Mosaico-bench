@@ -14,6 +14,8 @@
 #include "app_net.h"
 #include "app_panel.h"
 #include "app_record.h"
+#include "app_signal.h"
+#include "app_signal_web.h"
 #include "app_spi.h"
 #include "app_spi_web.h"
 #include "app_uart.h"
@@ -134,6 +136,10 @@ static const app_web_tool_t web_tools[] = {
      * its streaming hook (see the app_web README, "Tool streaming"). */
     { .name = "adc", .start = app_adc_web_start, .stop = app_adc_web_stop,
       .op = app_adc_web_op, .pump = app_adc_web_pump, .ctx = NULL },
+    /* The signal tool streams nothing: a PWM output is silent and the frequency
+     * readout is polled with the freq_read command, so it has no pump. */
+    { .name = "pwm", .start = app_signal_web_start, .stop = app_signal_web_stop,
+      .op = app_signal_web_op, .ctx = NULL },
 };
 
 static void start_web(void)
@@ -232,6 +238,9 @@ void app_main(void)
      * capture and live-sampler tasks here; it owns no pins until something starts
      * it (the panel scene or the web tool). */
     (void)succeeded(app_adc_setup(application.record), "adc");
+    /* The signal tool borrows the record for its output start/stop markers; it
+     * owns no pins until the panel scene or the web tool starts it. */
+    (void)succeeded(app_signal_setup(application.record), "signal");
     iris_ota_support_start(); /* From here on Vibe Mode can be entered. */
     (void)succeeded(create_auth(), "PIN");
     start_web();

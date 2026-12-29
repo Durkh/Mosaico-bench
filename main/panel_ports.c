@@ -8,6 +8,7 @@
 #include "app_i2c.h"
 #include "app_net.h"
 #include "app_pins.h"
+#include "app_signal.h"
 #include "app_spi.h"
 #include "app_uart.h"
 #include "esp_log.h"
@@ -57,6 +58,7 @@ static void status(void *ctx, app_panel_status_t *out)
     app_i2c_snapshot(&out->i2c);
     app_spi_snapshot(&out->spi);
     app_adc_snapshot(&out->adc);
+    app_signal_snapshot(&out->sig);
     out->rx_bytes = stats.rx_bytes;
     out->overruns = stats.overruns;
     out->pin = app_auth_pin(ports->auth);
@@ -145,6 +147,11 @@ static esp_err_t stop_tool(void *ctx, int tool)
         /* The same ownership again: the voltmeter holds its pin grant with its
          * driver, so stopping it releases both. */
         return app_adc_stop();
+    }
+    if (tool == APP_PIN_TOOL_PWM) {
+        /* And again: the signal tool holds the GPIO38 grant with its output and
+         * counter, so stopping it releases both. */
+        return app_signal_stop();
     }
     return app_pins_stop((app_pin_tool_t)tool);
 }
@@ -301,6 +308,33 @@ static esp_err_t adc_capture_stop(void *ctx)
     return app_adc_capture_stop();
 }
 
+/* The signal service runs on the caller's task and takes no context; the ports
+ * only forward. The scene cannot edit patterns (the web tool does), so there is
+ * no pattern port. */
+static esp_err_t signal_start(void *ctx)
+{
+    (void)ctx;
+    return app_signal_start();
+}
+
+static esp_err_t signal_stop(void *ctx)
+{
+    (void)ctx;
+    return app_signal_stop();
+}
+
+static esp_err_t signal_set_mode(void *ctx, app_sig_mode_t mode)
+{
+    (void)ctx;
+    return app_signal_set_mode(mode);
+}
+
+static esp_err_t signal_pwm_set(void *ctx, uint32_t freq_hz, uint32_t duty_millipct)
+{
+    (void)ctx;
+    return app_signal_pwm_set(freq_hz, duty_millipct);
+}
+
 static void retry_wifi(void *ctx)
 {
     (void)ctx;
@@ -400,6 +434,10 @@ esp_err_t panel_ports_create(esp_gsp_handle_t ui, app_record_handle_t record,
         .adc_set_hold = adc_set_hold,
         .adc_capture_arm = adc_capture_arm,
         .adc_capture_stop = adc_capture_stop,
+        .signal_start = signal_start,
+        .signal_stop = signal_stop,
+        .signal_set_mode = signal_set_mode,
+        .signal_pwm_set = signal_pwm_set,
     };
     return ESP_OK;
 

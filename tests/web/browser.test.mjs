@@ -970,18 +970,16 @@ test("the rail switches views and never starts a tool", async () => {
   await openPage();
   await page.shows("Welcome to Buildroot");
   assert.equal(await selected(), "uart");
-  /* I2C, SPI and ADC have real views of their own (tested below); the rest are still stubs. */
-  for (const id of ["pwm"]) {
-    await page.click(`#rail-list [data-tool="${id}"]`);
-    assert.equal(await page.visible(`#view-${id}`), true, `the ${id} view shows`);
-    assert.equal(await page.visible("#view-uart"), false, "the terminal hides");
-    assert.equal(await selected(), id);
-    /* The stub carries the name, the run state, the start button and the placeholder. */
-    assert.equal(await page.text(`#view-${id} .tool-name`), id.toUpperCase());
-    assert.equal(await page.text(`[data-run="${id}"]`), "stopped");
-    assert.equal(await page.text(`[data-run-button="${id}"]`), "Start");
-    assert.match(await page.text(`#view-${id} .stub-body`), /arrives with its own task/);
-  }
+  /* Every tool has a real view of its own now (the tool views are tested below);
+   * no stubs remain. */
+  assert.equal(await page.run(`document.querySelectorAll(".tool-stub").length`), 0);
+  await page.click('#rail-list [data-tool="pwm"]');
+  assert.equal(await page.visible("#view-pwm"), true, "the pwm view shows");
+  assert.equal(await page.visible("#view-uart"), false, "the terminal hides");
+  assert.equal(await selected(), "pwm");
+  assert.equal(await page.text("#view-pwm .tool-name"), "PWM");
+  assert.equal(await page.text('[data-run="pwm"]'), "stopped");
+  assert.equal(await page.text('[data-run-button="pwm"]'), "Start");
   assert.deepEqual(device.toolMessages, [], "switching views sends no tool command");
   await page.click('#rail-list [data-tool="uart"]');
   assert.equal(await page.visible("#view-uart"), true);
@@ -1229,6 +1227,99 @@ test("the ADC view shows the live channels, captures a triggered window and plot
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("the PWM view drives the output, the counter and the pattern editor", async () => {
+  await openPage();
+  await until("the status", async () => await page.text("#format") === "115200 8N1");
+  await page.click('#rail-list [data-tool="pwm"]');
+  assert.equal(await page.visible("#view-pwm"), true);
+  /* The mode control starts on PWM; only the PWM panel shows, and there is no
+   * output state while the tool is stopped. */
+  assert.equal(await page.run(`document.querySelector('#view-pwm [data-pwm-mode="0"]').getAttribute("aria-pressed")`), "true");
+  assert.equal(await page.run(`document.querySelector('#view-pwm [data-pwm-panel="1"]').hidden`), true);
+  assert.equal(await page.run(`document.querySelector('#view-pwm [data-pwm-panel="2"]').hidden`), true);
+  assert.equal(await page.visible("#view-pwm [data-pwm-output-box]"), false);
+
+  /* Start: the grant arrives and the output strip shows the driver's defaults. */
+  await page.click('[data-run-button="pwm"]');
+  await until("the PWM marker", async () => await marker("pwm") === "true");
+  await until("the running button", async () => await page.text('[data-run-button="pwm"]') === "Stop");
+  await until("the output strip", async () => await page.visible("#view-pwm [data-pwm-output-box]"));
+  await until("the default output", async () =>
+    (await page.text("#view-pwm [data-pwm-output]")) === "Output: 1 kHz · 50.0 %");
+  /* The fields take the device's settings at the start, and the preset marks. */
+  assert.equal(await page.run(`document.querySelector("#view-pwm [data-pwm-freq]").value`), "1000");
+  assert.equal(await page.run(`document.querySelector("#view-pwm [data-pwm-duty]").value`), "50.0");
+  assert.equal(await page.run(`document.querySelector('#view-pwm [data-pwm-preset="1000"]').getAttribute("aria-pressed")`), "true");
+
+  /* The 10 kHz preset fills the field; 25 % goes in by hand; Apply sends the
+   * pair in the wire's units (percent with one decimal -> milli-percent). */
+  await page.click('#view-pwm [data-pwm-preset="10000"]');
+  assert.equal(await page.run(`document.querySelector("#view-pwm [data-pwm-freq]").value`), "10000");
+  await page.run(`(() => {
+    const field = document.querySelector("#view-pwm [data-pwm-duty]");
+    field.value = "25.0";
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  await page.click("#view-pwm [data-pwm-apply]");
+  await until("the applied output", async () =>
+    (await page.text("#view-pwm [data-pwm-output]")) === "Output: 10 kHz · 25.0 %");
+  const sentPwm = device.toolMessages.filter((m) => m.cmd === "set_pwm").at(-1);
+  assert.deepEqual(sentPwm.args, { freq_hz: 10_000, duty_millipct: 25_000 });
+
+  /* FREQ: the mode switch brings up the counter; the fixture reads the last
+   * pair back, stable, and the dot lights. */
+  await page.click('#view-pwm [data-pwm-mode="1"]');
+  const sentMode = device.toolMessages.filter((m) => m.cmd === "set_mode").at(-1);
+  assert.deepEqual(sentMode.args, { mode: 1 });
+  await until("the FREQ panel", async () => await page.visible('#view-pwm [data-pwm-panel="1"]'));
+  await until("the counting line", async () =>
+    (await page.text("#view-pwm [data-pwm-output]")) === "Counting on GPIO38.");
+  await until("the reading", async () => (await page.text("#view-pwm [data-pwm-hz]")) === "10 kHz");
+  assert.equal(await page.run(`document.querySelector("#view-pwm [data-pwm-stable]").dataset.stable`), "true");
+  assert.equal(await page.run(`document.querySelector('#view-pwm [data-pwm-panel="0"]').hidden`), true);
+  /* The polling state does not overwrite the fields the user may be editing. */
+  assert.equal(await page.run(`document.querySelector("#view-pwm [data-pwm-freq]").value`), "10000");
+
+  /* RMT: the runs editor starts with one 1 ms run; add a row, give it a hex
+   * duration, set the repeat and load the pattern. */
+  await page.click('#view-pwm [data-pwm-mode="2"]');
+  await until("the pattern panel", async () => await page.visible('#view-pwm [data-pwm-panel="2"]'));
+  assert.equal(await page.text("#view-pwm [data-pwm-summary]"), "1 runs · total 1 ms");
+  await page.click("#view-pwm [data-pwm-run-add]");
+  assert.equal(await page.run(`document.querySelectorAll("#view-pwm [data-pwm-runs] tr").length`), 2);
+  assert.equal(await page.text("#view-pwm [data-pwm-summary]"), "2 runs · total 2 ms");
+  await page.run(`(() => {
+    const field = document.querySelectorAll("#view-pwm [data-pwm-run-us]")[1];
+    field.value = "7D0";
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  assert.equal(await page.run(`document.querySelectorAll("#view-pwm [data-pwm-run-us]")[1].value`), "7D0");
+  assert.equal(await page.text("#view-pwm [data-pwm-summary]"), "2 runs · total 3 ms");
+  await page.run(`(() => {
+    const field = document.querySelector("#view-pwm [data-pwm-repeat]");
+    field.value = "100";
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  await page.click("#view-pwm [data-pwm-pattern-load]");
+  await until("the loaded pattern", async () =>
+    (await page.text("#view-pwm [data-pwm-output]")) ===
+    "Pattern repeating: 2 runs · total 3 ms · 100 Hz");
+  const sentPattern = device.toolMessages.filter((m) => m.cmd === "pattern_set").at(-1);
+  assert.deepEqual(sentPattern.args, {
+    repeat_hz: 100,
+    runs: [{ level: 1, us: 1000 }, { level: 1, us: 2000 }],
+  });
+
+  /* Stop: the output state clears, as the snapshot contract says. */
+  await page.click('[data-run-button="pwm"]');
+  await until("the stopped marker", async () => await marker("pwm") === "false");
+  await until("the stopped button", async () => await page.text('[data-run-button="pwm"]') === "Start");
+  await until("the output hidden", async () =>
+    (await page.run(`document.querySelector("#view-pwm [data-pwm-output-box]").hidden`)) === true);
+  assert.equal(await page.text('[data-run="pwm"]'), "stopped");
+  finish();
 });
 
 test("run markers and the wiring tables follow the grants", async () => {

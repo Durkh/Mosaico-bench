@@ -8,10 +8,14 @@ import {
   ADC_AVERAGING, ADC_CHANNELS, ADC_FULL_SCALE_MV, ADC_FULL_SCALE_RAW, ADC_LEVEL_MAX, ADC_MID_RAW,
   ADC_N_SIDE, ADC_PINS, ADC_RATE_MAX, ADC_RATE_MIN, ADC_RATES,
   I2C_EEPROM_FIRST, I2C_EEPROM_LAST, I2C_MAX_READ, I2C_RATES, I2C_SCAN_FIRST, I2C_SCAN_LAST,
+  PWM_COUNTER_MAX_HZ, PWM_DUTY_MAX_MILLIPCT, PWM_FREQ_MAX, PWM_FREQ_MIN, PWM_FREQ_PRESETS,
+  PWM_MODES, PWM_PATTERN_RUNS_MAX, PWM_PATTERN_RUNS_MIN, PWM_PATTERN_TOTAL_MAX_US,
+  PWM_PATTERN_TOTAL_MIN_US, PWM_PIN, PWM_REPEAT_MAX_HZ, PWM_REPEAT_MIN_HZ,
   SPI_ADDR_MAX, SPI_CLOCKS, SPI_MAX_DATA, SPI_MAX_READ, SPI_WARN_HZ, TOOL_IDS,
-  adcCommand, adcRawToMv, confirmCommand, createCaptureStream, createToolState, formatHexResult,
-  formatSpiDump, formatSpiId, handleServerMessage, i2cCommand, isEepromAddress, parseHexData,
-  parseScalar, scanRows, spiClockText, spiCommand, toolCommand,
+  adcCommand, adcRawToMv, confirmCommand, createCaptureStream, createToolState, formatDuty,
+  formatDuration, formatFreq, formatHexResult, formatSpiDump, formatSpiId, handleServerMessage,
+  i2cCommand, isEepromAddress, parseHexData, parseHexDuration, parseScalar, pwmCommand,
+  pwmPatternTotal, scanRows, spiClockText, spiCommand, toolCommand,
 } from "../../components/app_web/web/tools.js";
 
 test("TOOL_IDS is the rail order, UART first", () => {
@@ -421,4 +425,112 @@ test("createCaptureStream reassembles the header and the planes", () => {
   stream2.push({ seq: 0, payload: header });
   stream2.push({ seq: 1, payload: planes });
   assert.deepEqual(stream2.finish(3).planes[0], [2000, -2000, -135]);
+});
+
+test("the PWM bounds, modes and presets are the settled ones", () => {
+  assert.equal(PWM_PIN, 38, "the tool's single pin");
+  assert.equal(PWM_FREQ_MIN, 1);
+  assert.equal(PWM_FREQ_MAX, 100_000);
+  assert.equal(PWM_DUTY_MAX_MILLIPCT, 100_000, "100.0 % in 0.1 % steps");
+  assert.equal(PWM_PATTERN_RUNS_MIN, 1);
+  assert.equal(PWM_PATTERN_RUNS_MAX, 256);
+  assert.equal(PWM_PATTERN_TOTAL_MIN_US, 10);
+  assert.equal(PWM_PATTERN_TOTAL_MAX_US, 10_000_000, "10 s");
+  assert.equal(PWM_REPEAT_MIN_HZ, 1);
+  assert.equal(PWM_REPEAT_MAX_HZ, 10_000);
+  assert.equal(PWM_COUNTER_MAX_HZ, 5_000_000, "the counter's top");
+  assert.deepEqual(PWM_FREQ_PRESETS, [1_000, 10_000, 100_000], "the brief's presets");
+  assert.deepEqual(PWM_MODES, [
+    { id: 0, name: "PWM" },
+    { id: 1, name: "FREQ" },
+    { id: 2, name: "RMT" },
+  ], "the modes in the segmented control's order, the ids the wire's");
+});
+
+test("parseHexDuration reads the editor's hex microseconds", () => {
+  assert.equal(parseHexDuration("3E8"), 1000);
+  assert.equal(parseHexDuration("0x3E8"), 1000);
+  assert.equal(parseHexDuration(" 9C4 "), 2500);
+  assert.equal(parseHexDuration("ff"), 255);
+  assert.equal(parseHexDuration("0"), null, "a run never lasts zero");
+  assert.equal(parseHexDuration(""), null);
+  assert.equal(parseHexDuration("zz"), null);
+  assert.equal(parseHexDuration("10"), 16, "bare digits are hex, as the table shows them");
+  assert.equal(parseHexDuration(1000), null, "the field gives text");
+  assert.equal(parseHexDuration(null), null);
+});
+
+test("formatFreq, formatDuty and formatDuration auto-range like the counter", () => {
+  assert.equal(formatFreq(0), "--");
+  assert.equal(formatFreq(null), "--");
+  assert.equal(formatFreq(1), "1 Hz");
+  assert.equal(formatFreq(999), "999 Hz");
+  assert.equal(formatFreq(1000), "1 kHz");
+  assert.equal(formatFreq(10_500), "10.5 kHz");
+  assert.equal(formatFreq(100_000), "100 kHz");
+  assert.equal(formatFreq(1_000_000), "1 MHz");
+  assert.equal(formatFreq(1_250_000), "1.25 MHz");
+  assert.equal(formatFreq(5_000_000), "5 MHz");
+
+  assert.equal(formatDuty(0), "0.0 %");
+  assert.equal(formatDuty(50_000), "50.0 %");
+  assert.equal(formatDuty(100_000), "100.0 %");
+  assert.equal(formatDuty(25_100), "25.1 %");
+  assert.equal(formatDuty(-1), "--");
+  assert.equal(formatDuty(null), "--");
+
+  assert.equal(formatDuration(0), "--");
+  assert.equal(formatDuration(10), "10 µs");
+  assert.equal(formatDuration(999), "999 µs");
+  assert.equal(formatDuration(1000), "1 ms");
+  assert.equal(formatDuration(1500), "1.5 ms");
+  assert.equal(formatDuration(999_936), "999.936 ms");
+  assert.equal(formatDuration(1_000_000), "1 s");
+  assert.equal(formatDuration(10_000_000), "10 s");
+});
+
+test("pwmPatternTotal sums the runs and refuses the malformed", () => {
+  assert.equal(pwmPatternTotal([{ level: 1, us: 10 }, { level: 0, us: 20 }]), 30);
+  assert.equal(pwmPatternTotal([]), 0, "an empty table sums to nothing");
+  assert.equal(pwmPatternTotal(null), null);
+  assert.equal(pwmPatternTotal([{ level: 1, us: 0 }]), null, "a run never lasts zero");
+  assert.equal(pwmPatternTotal([{ level: 1 }]), null);
+  /* The sum is capped at the bound, so a huge table cannot overflow. */
+  assert.equal(pwmPatternTotal([{ level: 1, us: PWM_PATTERN_TOTAL_MAX_US }, { level: 1, us: 1 }]), null);
+});
+
+test("pwmCommand shapes each verb and refuses bad arguments", () => {
+  assert.deepEqual(pwmCommand("state"), { t: "tool", tool: "pwm", cmd: "state" });
+  assert.deepEqual(pwmCommand("freq_read"), { t: "tool", tool: "pwm", cmd: "freq_read" });
+  assert.deepEqual(pwmCommand("set_mode", { mode: 1 }),
+    { t: "tool", tool: "pwm", cmd: "set_mode", args: { mode: 1 } });
+  assert.deepEqual(pwmCommand("set_pwm", { freq_hz: 10_000, duty_millipct: 25_000 }),
+    { t: "tool", tool: "pwm", cmd: "set_pwm", args: { freq_hz: 10_000, duty_millipct: 25_000 } });
+  const runs = [{ level: 1, us: 500 }, { level: 0, us: 500 }];
+  assert.deepEqual(pwmCommand("pattern_set", { repeat_hz: 100, runs }),
+    { t: "tool", tool: "pwm", cmd: "pattern_set", args: { repeat_hz: 100, runs } });
+  /* Bad or missing arguments give no message rather than a malformed one. */
+  assert.equal(pwmCommand("set_mode", { mode: 3 }), null, "only the three modes");
+  assert.equal(pwmCommand("set_mode", { mode: -1 }), null);
+  assert.equal(pwmCommand("set_pwm", { freq_hz: 0, duty_millipct: 0 }), null);
+  assert.equal(pwmCommand("set_pwm", { freq_hz: 100_001, duty_millipct: 0 }), null);
+  assert.equal(pwmCommand("set_pwm", { freq_hz: 1000, duty_millipct: 100_001 }), null);
+  assert.equal(pwmCommand("set_pwm", { freq_hz: 1000 }), null, "duty is required");
+  assert.equal(pwmCommand("pattern_set", { repeat_hz: 0, runs }), null);
+  assert.equal(pwmCommand("pattern_set", { repeat_hz: 10_001, runs }), null);
+  assert.equal(pwmCommand("pattern_set", { repeat_hz: 1 }), null, "runs are required");
+  assert.equal(pwmCommand("pattern_set", { repeat_hz: 1, runs: [] }), null, "at least one run");
+  assert.equal(pwmCommand("pattern_set", { repeat_hz: 1,
+    runs: Array.from({ length: 257 }, () => ({ level: 1, us: 10 })) }), null, "at most 256 runs");
+  assert.equal(pwmCommand("pattern_set", { repeat_hz: 1, runs: [{ level: 2, us: 10 }] }), null,
+    "the level is 0 or 1");
+  assert.equal(pwmCommand("pattern_set", { repeat_hz: 1, runs: [{ level: 1, us: 0 }] }), null);
+  assert.equal(pwmCommand("pattern_set", { repeat_hz: 1, runs: [{ level: 1, us: 9 }] }), null,
+    "the total is at least 10 µs");
+  /* A repeat period shorter than the pattern total would overlap itself. */
+  assert.equal(pwmCommand("pattern_set", { repeat_hz: 1000, runs: [{ level: 1, us: 2000 }] }), null);
+  assert.deepEqual(pwmCommand("pattern_set", { repeat_hz: 1000, runs: [{ level: 1, us: 1000 }] }),
+    { t: "tool", tool: "pwm", cmd: "pattern_set", args: { repeat_hz: 1000, runs: [{ level: 1, us: 1000 }] } },
+    "exactly covering is fine");
+  assert.equal(pwmCommand("bogus"), null);
 });

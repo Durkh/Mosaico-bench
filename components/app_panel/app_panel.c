@@ -1005,9 +1005,10 @@ static void want_adc(struct app_panel *panel)
         } else if (!c->active) {
             snprintf(text, sizeof(text), "CH%u %d  no pin", (unsigned)ch, (int)ADC_GPIOS[ch]);
         } else {
-            snprintf(text, sizeof(text), "CH%u %d  %4u mV  %4u/%4u/%4u%s", (unsigned)ch,
-                     (int)ADC_GPIOS[ch], (unsigned)c->mv, (unsigned)c->min_mv,
-                     (unsigned)c->max_mv, (unsigned)c->mean_mv, c->hold ? " HOLD" : "");
+            /* The documented model is bipolar (-2 V..+2 V), so the readings print signed. */
+            snprintf(text, sizeof(text), "CH%u %d  %4d mV  %4d/%4d/%4d%s", (unsigned)ch,
+                     (int)ADC_GPIOS[ch], (int)c->mv, (int)c->min_mv, (int)c->max_mv,
+                     (int)c->mean_mv, c->hold ? " HOLD" : "");
         }
         want_text(panel, TEXT_ADC_CH_FIRST + ch, text);
     }
@@ -1042,7 +1043,10 @@ static void want_adc(struct app_panel *panel)
     const bool capturing = adc->capture_state == APP_ADC_CAPTURE_ARMED ||
                            adc->capture_state == APP_ADC_CAPTURE_CAPTURING;
     want_text(panel, TEXT_ADC_CAPTURE_KEY, capturing ? "Stop" : "Capture");
-    want_note(panel, TEXT_ADC_NOTE, TEXT_ADC_ALERT, &panel->adc_alert, "");
+    /* B1: this target ships no calibration scheme, so the scene carries the caveat the
+     * web shows, while the snapshot says calibrated=false. A calibrated target has none. */
+    want_note(panel, TEXT_ADC_NOTE, TEXT_ADC_ALERT, &panel->adc_alert,
+              adc->calibrated ? "" : "Uncalibrated: mV are indicative; raw counts are exact");
     panel->wanted[MARK_ADC_RUNMK] = adc->running;
     panel->wanted[MARK_ADC_ON_RATE_1] = adc->rate_hz == 1;
     panel->wanted[MARK_ADC_ON_RATE_10] = adc->rate_hz == 10;

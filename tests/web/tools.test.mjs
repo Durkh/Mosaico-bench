@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  ADC_AVERAGING, ADC_CHANNELS, ADC_FULL_SCALE_MV, ADC_FULL_SCALE_RAW, ADC_LEVEL_MAX, ADC_PINS,
-  ADC_RATE_MAX, ADC_RATE_MIN, ADC_RATES,
+  ADC_AVERAGING, ADC_CHANNELS, ADC_FULL_SCALE_MV, ADC_FULL_SCALE_RAW, ADC_LEVEL_MAX, ADC_MID_RAW,
+  ADC_N_SIDE, ADC_PINS, ADC_RATE_MAX, ADC_RATE_MIN, ADC_RATES,
   I2C_EEPROM_FIRST, I2C_EEPROM_LAST, I2C_MAX_READ, I2C_RATES, I2C_SCAN_FIRST, I2C_SCAN_LAST,
   SPI_ADDR_MAX, SPI_CLOCKS, SPI_MAX_DATA, SPI_MAX_READ, SPI_WARN_HZ, TOOL_IDS,
   adcCommand, adcRawToMv, confirmCommand, createCaptureStream, createToolState, formatHexResult,
@@ -289,16 +289,41 @@ test("the ADC channels, pins, rates and averaging depths are the settled ones", 
   assert.deepEqual(ADC_RATES, [1, 10, 50, 200]);
   assert.deepEqual(ADC_AVERAGING, [1, 4, 16, 64]);
   assert.equal(ADC_LEVEL_MAX, 4095, "the page never offers what a sample cannot reach");
-  assert.equal(ADC_FULL_SCALE_MV, 3300);
-  assert.equal(ADC_FULL_SCALE_RAW, 4393, "this target has no calibration, so the scale is fixed");
+  /* The documented model of the S31 SAR (review B2): the pinned IDF documents a
+   * -2 V..+2 V input range, the 0 V mid-scale code 2196 and the full-scale weighted
+   * sum 4393 (esp_adc adc_oneshot.h / adc_continuous.h notes; S31 test app
+   * ADC_TEST_LOW_VAL 2196 / ADC_TEST_HIGH_VAL 4393; hal/adc_types.h). */
+  assert.equal(ADC_FULL_SCALE_MV, 2000);
+  assert.equal(ADC_FULL_SCALE_RAW, 4393);
+  assert.equal(ADC_MID_RAW, 2196, "0 V reads mid-scale on every channel");
+  /* Even SAR channels are N-side and polarity-inverted: ch0 GPIO46 -> ADC1_CH4 and
+   * ch2 GPIO48 -> ADC1_CH6 (soc/esp32s31 adc_channel.h); ch1 (ADC1_CH5) and ch3
+   * (ADC2_CH3) are odd. The parity rule is the IDF test app's own. */
+  assert.deepEqual(ADC_N_SIDE, [true, false, true, false]);
 });
 
-test("adcRawToMv weights the raw count like the driver", () => {
-  assert.equal(adcRawToMv(0), 0);
-  assert.equal(adcRawToMv(4393), 3300, "the full scale maps to the full supply");
-  assert.equal(adcRawToMv(2048), Math.trunc(2048 * 3300 / 4393), "truncated, as raw_to_mv truncates");
-  assert.equal(adcRawToMv(-5), 0, "clamped low like the driver");
-  assert.equal(adcRawToMv(90_000), 65_535, "clamped high");
+test("adcRawToMv follows the documented model like the driver", () => {
+  /* P-side (odd SAR channel): 0 V at the mid-scale code, +-2 V at the ends. */
+  assert.equal(adcRawToMv(2196), 0, "0 V lands on the mid-scale code");
+  assert.equal(adcRawToMv(4393), 2000, "the full scale maps to +2 V");
+  assert.equal(adcRawToMv(0), -2000, "raw 0 maps to -2 V");
+  assert.equal(adcRawToMv(2048), Math.trunc((2 * 2048 - 4393) * 2000 / 4393),
+    "truncated, as the driver truncates");
+  assert.equal(adcRawToMv(2048), -135);
+  assert.equal(adcRawToMv(90_000), 2000, "clamped high like the driver");
+  assert.equal(adcRawToMv(-5), -2000, "clamped low like the driver");
+  /* N-side (even SAR channel, e.g. GPIO46/48): the IDF documents the raw data
+   * polarity-inverted -- raw 0 is the +2 V end (the test app's high level) and
+   * 4393 the -2 V end; 0 V still lands on the mid-scale code. */
+  assert.equal(adcRawToMv(2196, true), 0, "0 V lands on the mid-scale code inverted too");
+  assert.equal(adcRawToMv(0, true), 2000, "the inverted raw 0 reads +2 V");
+  assert.equal(adcRawToMv(4393, true), -2000);
+  assert.equal(adcRawToMv(2048, true), 135, "the even-channel inversion flips the sign");
+  assert.equal(adcRawToMv(90_000, true), -2000);
+  /* The two polarities are exact negations of each other across the range. */
+  for (let raw = 0; raw <= 4393; raw += 7) {
+    assert.equal(adcRawToMv(raw), -adcRawToMv(raw, true));
+  }
   assert.equal(adcRawToMv("x"), 0);
   assert.equal(adcRawToMv(null), 0);
   assert.equal(adcRawToMv(Number.NaN), 0);
@@ -362,14 +387,20 @@ test("createCaptureStream reassembles the header and the planes", () => {
   assert.deepEqual(stream.header, { rate: 10_000, channels: 2, edge: 1, level: 2048 });
   assert.equal(stream.push({ seq: 1, payload: planes.subarray(0, 6) }), true);
   assert.equal(stream.push({ seq: 2, payload: planes.subarray(6) }), true);
-  const capture = stream.finish(3);
+  /* The device's capture_map (plane -> logical channel): plane 0 is logical ch0
+   * (GPIO46 -> ADC1_CH4, even, N-side) and plane 1 logical ch1 (GPIO47 ->
+   * ADC1_CH5, odd, P-side). */
+  const capture = stream.finish(3, [0, 1]);
   assert.deepEqual(capture, {
     rate: 10_000, channels: 2, edge: 1, level: 2048, frames: 3,
     planes: [
-      [3300, 0, 1538],      /* 4393 -> 3300 mV, 0, 2048 -> 1538 mV */
-      [751, 1502, 2253],    /* 1000, 2000, 3000 raw, truncated */
+      [-2000, 2000, 135],   /* N-side: raw 4393 -> -2 V, 0 -> +2 V, 2048 -> +135 mV */
+      [-1089, -178, 731],   /* P-side: 1000, 2000, 3000 raw, truncated */
     ],
   });
+  /* Without the device's plane map the conversion has no polarity to apply and
+   * every plane converts P-side. */
+  assert.deepEqual(stream.finish(3).planes[0], [2000, -2000, -135]);
 
   /* A torn window never plots: the planes must fill the count exactly. */
   const torn = createCaptureStream();
@@ -389,5 +420,5 @@ test("createCaptureStream reassembles the header and the planes", () => {
   /* A fresh seq 0 restarts the window, as a re-arm does on the device. */
   stream2.push({ seq: 0, payload: header });
   stream2.push({ seq: 1, payload: planes });
-  assert.deepEqual(stream2.finish(3).planes[0], [3300, 0, 1538]);
+  assert.deepEqual(stream2.finish(3).planes[0], [2000, -2000, -135]);
 });

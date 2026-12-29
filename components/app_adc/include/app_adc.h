@@ -40,6 +40,23 @@ typedef enum {
     APP_ADC_CAPTURE_DONE,      /* Window complete or stopped early. */
 } app_adc_capture_state_t;
 
+/* One raw sample as whole millivolts under the documented model for this target,
+ * clamped to +-2000. The pinned IDF documents the S31 input range as -2 V..+2 V with
+ * the 0 V mid-scale code 2196 and the full-scale weighted sum 4393 (esp_adc
+ * adc_oneshot.h / adc_continuous.h notes; S31 test app ADC_TEST_LOW_VAL 2196 /
+ * ADC_TEST_HIGH_VAL 4393; hal/adc_types.h), so:
+ *   P-side (odd SAR channel):  mv =  (2*raw - 4393) * 2000 / 4393
+ *   N-side (even SAR channel): mv = -(2*raw - 4393) * 2000 / 4393
+ * Even SAR channels are N-side and the IDF documents their raw data as polarity
+ * inverted (raw 0 <-> +2 V, raw 4393 <-> -2 V; S31 test app: high -> 0, low -> 2196).
+ * For this tool's pins that means logical ch0 (GPIO46 -> ADC1_CH4) and ch2
+ * (GPIO48 -> ADC1_CH6) are N-side; ch1 (ADC1_CH5) and ch3 (ADC2_CH3) are P-side.
+ * 0 V lands on raw 2196 for both polarities (2*2196 = 4392 ~= 4393, so the integer
+ * formula truncates to 0 mV there). This is the documented model, not measured
+ * silicon: Task 11 characterizes the real transfer function on hardware and replaces
+ * it if the silicon disagrees. Until then the snapshot stays calibrated=false. */
+int16_t app_adc_raw_to_mv(int raw, bool n_side);
+
 /* Live sampling limits. The default ~10 S/s per channel keeps the SAR idle most of the
  * time; 200 S/s is the top of the justifiable range for oneshot reads with averaging.
  * The capture rate is a combined conversion ceiling, not a per-channel rate; see the
@@ -56,10 +73,12 @@ typedef struct {
     bool enabled; /* User intent (set_channel_enabled). */
     bool hold;    /* Freeze this channel's displayed value. */
     bool active;  /* enabled and its pin is granted; derived, for display. */
-    uint16_t mv;
-    uint16_t min_mv;
-    uint16_t max_mv;
-    uint16_t mean_mv;
+    /* Millivolts under the documented model below: the range is -2000..+2000, so
+     * these are signed. A grounded pin reads 0 on every polarity. */
+    int16_t mv;
+    int16_t min_mv;
+    int16_t max_mv;
+    int16_t mean_mv;
 } app_adc_channel_t;
 
 typedef struct {

@@ -183,7 +183,38 @@ static void test_degraded_start_against_spi(void)
     app_adc_snapshot(&st);
     CHECK(st.ch[0].active && st.ch[1].active);
     CHECK(!st.ch[2].active && !st.ch[3].active);
-    CHECK(!st.calibrated); /* No scheme on this target; readings use the linear fallback. */
+    CHECK(!st.calibrated); /* No scheme on this target; readings use the documented model. */
+}
+
+/* The raw-to-millivolt model the driver converts with (review B2). The pinned IDF
+ * documents the S31 input range as -2 V..+2 V, the 0 V mid-scale code as 2196 and the
+ * full-scale weighted sum as 4393 (esp_adc adc_oneshot.h / adc_continuous.h notes; S31
+ * test app test_common_adc.h ADC_TEST_LOW_VAL 2196 / ADC_TEST_HIGH_VAL 4393;
+ * hal/adc_types.h), and even SAR channels are N-side with polarity-inverted raw data
+ * (test_common_adc.c: high -> 0, low -> 2196) -- which for this tool's pins means
+ * logical ch0 (GPIO46 -> ADC1_CH4) and ch2 (GPIO48 -> ADC1_CH6). These rows pin the
+ * conversion to that documented model; Task 11 replaces it if the silicon disagrees. */
+static void test_documented_conversion_model(void)
+{
+    /* P-side (odd SAR channel, e.g. GPIO47 -> ADC1_CH5). */
+    CHECK(app_adc_raw_to_mv(2196, false) == 0);     /* 0 V lands on the mid-scale code. */
+    CHECK(app_adc_raw_to_mv(2197, false) == 0);
+    CHECK(app_adc_raw_to_mv(4393, false) == 2000);  /* Full scale maps to +2 V. */
+    CHECK(app_adc_raw_to_mv(0, false) == -2000);    /* Raw 0 maps to -2 V. */
+    CHECK(app_adc_raw_to_mv(2048, false) == -135);  /* trunc((2*2048-4393)*2000/4393). */
+    CHECK(app_adc_raw_to_mv(90000, false) == 2000); /* Clamped at the documented range. */
+    CHECK(app_adc_raw_to_mv(-5, false) == -2000);
+    /* N-side (even SAR channel, e.g. GPIO46 -> ADC1_CH4): the raw data is inverted,
+     * so raw 0 is the +2 V end (the test app's high level) and 4393 the -2 V end. */
+    CHECK(app_adc_raw_to_mv(2196, true) == 0);
+    CHECK(app_adc_raw_to_mv(0, true) == 2000);
+    CHECK(app_adc_raw_to_mv(4393, true) == -2000);
+    CHECK(app_adc_raw_to_mv(2048, true) == 135);    /* The inversion flips the sign. */
+    CHECK(app_adc_raw_to_mv(90000, true) == -2000);
+    /* The two polarities are exact negations of each other across the range. */
+    for (int raw = 0; raw <= 4393; raw++) {
+        CHECK(app_adc_raw_to_mv(raw, false) == -app_adc_raw_to_mv(raw, true));
+    }
 }
 
 /* A finished capture must reach the record as one header+plane entry (channel-major, the
@@ -280,6 +311,7 @@ int main(void)
 
     RUN_TEST(test_arm_without_pins_is_invalid_state); /* Before any start. */
     RUN_TEST(test_degraded_start_against_spi);
+    RUN_TEST(test_documented_conversion_model);
     RUN_TEST(test_capture_done_records);
     RUN_TEST(test_arm_no_mem);
 

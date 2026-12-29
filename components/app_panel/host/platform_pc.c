@@ -100,10 +100,10 @@ static struct {
         bool chan_hold[APP_ADC_CHANNEL_COUNT];
         bool frozen[APP_ADC_CHANNEL_COUNT]; /* A held channel keeps its last value. */
         bool seen[APP_ADC_CHANNEL_COUNT];   /* A channel has shown a value once. */
-        uint16_t frozen_mv[APP_ADC_CHANNEL_COUNT];
-        uint16_t min_mv[APP_ADC_CHANNEL_COUNT];
-        uint16_t max_mv[APP_ADC_CHANNEL_COUNT];
-        uint16_t mean_mv[APP_ADC_CHANNEL_COUNT];
+        int16_t frozen_mv[APP_ADC_CHANNEL_COUNT]; /* The documented model is signed. */
+        int16_t min_mv[APP_ADC_CHANNEL_COUNT];
+        int16_t max_mv[APP_ADC_CHANNEL_COUNT];
+        int16_t mean_mv[APP_ADC_CHANNEL_COUNT];
         app_adc_capture_state_t capture_state;
         uint64_t capture_start_ms; /* When the capture armed (or triggered), sim time. */
         uint64_t captured;
@@ -229,7 +229,9 @@ static void advance_net(void)
 
 /* One scripted live sample, deterministic in time so a screenshot reproduces:
  * ch0 a triangle around mid-scale, ch1 a square wave, ch2 a slow ramp, ch3 a
- * slower triangle -- all inside the 0..3300 mV the wiring help warns about. */
+ * slower triangle. The sim fakes millivolts directly (there is no SAR here, so
+ * no raw conversion runs); the values stay inside the int16 range the signed
+ * rows use. */
 static uint16_t scripted_mv(uint8_t ch, uint64_t ms)
 {
     switch (ch) {
@@ -292,7 +294,7 @@ static void adc_fill(app_adc_state_t *out, uint64_t now_ms)
         if (!c->active) {
             continue;
         }
-        uint16_t mv = scripted_mv(ch, now_ms);
+        int16_t mv = (int16_t)scripted_mv(ch, now_ms);
         if (c->hold) {
             if (!device.adc.frozen[ch]) {
                 device.adc.frozen[ch] = true;
@@ -311,7 +313,7 @@ static void adc_fill(app_adc_state_t *out, uint64_t now_ms)
                 device.adc.seen[ch] = true;
                 device.adc.mean_mv[ch] = mv;
             } else {
-                device.adc.mean_mv[ch] = (uint16_t)((device.adc.mean_mv[ch] * 3 + mv) / 4);
+                device.adc.mean_mv[ch] = (int16_t)((device.adc.mean_mv[ch] * 3 + mv) / 4);
             }
         }
         c->mv = mv;
@@ -724,8 +726,8 @@ static esp_err_t port_adc_start(void *ctx)
     fprintf(stderr, "panel_backend: adc start\n");
     device.adc.running = true;
     for (uint8_t ch = 0; ch < APP_ADC_CHANNEL_COUNT; ch++) {
-        device.adc.min_mv[ch] = UINT16_MAX;
-        device.adc.max_mv[ch] = 0;
+        device.adc.min_mv[ch] = INT16_MAX; /* Signed rows: the first sample always wins. */
+        device.adc.max_mv[ch] = INT16_MIN;
         device.adc.seen[ch] = false;
         device.adc.frozen[ch] = false;
     }

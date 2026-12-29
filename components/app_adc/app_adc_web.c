@@ -146,8 +146,9 @@ static esp_err_t web_state(char *data, size_t cap)
     for (uint8_t ch = 0; ch < APP_ADC_CHANNEL_COUNT; ch++) {
         DATA_OR_RETURN(data_append(
             data, cap, &len,
-            "%s{\"mv\":%u,\"min\":%u,\"max\":%u,\"mean\":%u,\"on\":%s,\"hold\":%s,\"active\":%s}",
-            ch ? "," : "", st.ch[ch].mv, st.ch[ch].min_mv, st.ch[ch].max_mv, st.ch[ch].mean_mv,
+            "%s{\"mv\":%d,\"min\":%d,\"max\":%d,\"mean\":%d,\"on\":%s,\"hold\":%s,\"active\":%s}",
+            ch ? "," : "", (int)st.ch[ch].mv, (int)st.ch[ch].min_mv, (int)st.ch[ch].max_mv,
+            (int)st.ch[ch].mean_mv,
             st.ch[ch].enabled ? "true" : "false", st.ch[ch].hold ? "true" : "false",
             st.ch[ch].active ? "true" : "false"));
     }

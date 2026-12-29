@@ -1147,18 +1147,21 @@ test("the ADC view shows the live channels, captures a triggered window and plot
     assert.match(help, /Wi-Fi/);
 
     /* Start: the live table fills in as the polling arrives; CH0 and CH1 record
-     * by default, CH2 and CH3 stay off, and the note names the conversion. */
+     * by default, CH2 and CH3 stay off, and the note names the conversion. The
+     * documented model is bipolar, so a reading may carry a minus sign. */
     await page.click('[data-run-button="adc"]');
     await until("the ADC marker", async () => await marker("adc") === "true");
     await until("the first live reading", async () => await page.text('[data-adc-mv="0"]') !== "--");
-    assert.match(await page.text('[data-adc-mv="0"]'), /^\d+ mV$/);
-    assert.match(await page.text('[data-adc-mv="1"]'), /^\d+ mV$/);
+    assert.match(await page.text('[data-adc-mv="0"]'), /^-?\d+ mV$/);
+    assert.match(await page.text('[data-adc-mv="1"]'), /^-?\d+ mV$/);
     assert.equal(await page.text('[data-adc-mv="2"]'), "off");
     assert.equal(await page.text('[data-adc-mv="3"]'), "off");
     assert.equal(await page.run(
       `document.querySelector('[data-adc-rate="10"]').getAttribute("aria-pressed")`), "true");
     assert.equal(await page.run(`document.querySelector("[data-adc-note]").hidden`), false);
-    assert.match(await page.text("[data-adc-note]"), /3300\/4393/);
+    /* The note names the documented model the millivolts follow (review B2). */
+    assert.match(await page.text("[data-adc-note]"), /Uncalibrated/);
+    assert.match(await page.text("[data-adc-note]"), /2196/);
 
     /* The rate selector marks the rate in force. */
     await page.click('[data-adc-rate="50"]');
@@ -1183,7 +1186,7 @@ test("the ADC view shows the live channels, captures a triggered window and plot
       box.dispatchEvent(new Event("change"));
     })()`);
     await until("the third live row", async () => await page.text('[data-adc-mv="2"]') !== "off");
-    assert.match(await page.text('[data-adc-mv="2"]'), /^\d+ mV$/);
+    assert.match(await page.text('[data-adc-mv="2"]'), /^-?\d+ mV$/);
     assert.deepEqual(await page.run(
       `[...document.querySelector("[data-adc-trig-ch]").options].map((o) => o.value)`),
       ["0", "1", "2"]);

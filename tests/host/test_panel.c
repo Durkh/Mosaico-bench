@@ -1655,9 +1655,39 @@ static void test_adc_strip_names_the_scene_and_the_rate(void)
     CHECK_TEXT(TEXT(GSP_ADC_BIND_STATE), "Stopped");
     CHECK_TEXT(TEXT(GSP_ADC_BIND_CAPTURE_STATE), ""); /* No capture yet. */
     CHECK_TEXT(TEXT(GSP_ADC_BIND_CAPTURE_KEY), "Capture");
-    CHECK_TEXT(TEXT(GSP_ADC_BIND_NOTE), "");
+    /* B1: the target reports calibrated=false, so the uncalibrated caveat is on the
+     * note line even while the tool is down (see test_adc_note_warns_when_uncalibrated). */
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_NOTE), "Uncalibrated: mV are indicative; raw counts are exact");
     CHECK(!VISIBLE(GSP_ADC_BIND_RUNMK));
     CHECK(!VISIBLE(GSP_ADC_BIND_SETTINGS_SHEET));
+    stop();
+}
+
+/* B1: the device scene carries the uncalibrated caveat exactly while the snapshot says
+ * calibrated=false, and a bipolar (documented-model) reading renders with its sign. */
+static void test_adc_note_warns_when_uncalibrated(void)
+{
+    start(sizeof(ring));
+    change_scene(APP_PANEL_SCENE_ADC);
+    ticks(1);
+    CHECK(!device.status.adc.calibrated); /* The fake target has no calibration scheme. */
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_NOTE), "Uncalibrated: mV are indicative; raw counts are exact");
+    /* A calibrated target reports no caveat. */
+    device.status.adc.calibrated = true;
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_NOTE), "");
+    /* The documented model is bipolar: a negative reading shows its sign. */
+    device.status.adc.calibrated = false;
+    device.status.adc.running = true;
+    device.status.adc.ch[0].enabled = true;
+    device.status.adc.ch[0].active = true;
+    device.status.adc.ch[0].mv = -135;
+    device.status.adc.ch[0].min_mv = -1230;
+    device.status.adc.ch[0].max_mv = 135;
+    device.status.adc.ch[0].mean_mv = 0;
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_CH_0), "CH0 46  -135 mV  -1230/ 135/   0");
+    CHECK_TEXT(TEXT(GSP_ADC_BIND_NOTE), "Uncalibrated: mV are indicative; raw counts are exact");
     stop();
 }
 
@@ -2416,6 +2446,7 @@ int main(void)
     RUN_TEST(test_spi_keypad_edits_the_focused_field);
     RUN_TEST(test_spi_op_failures_show_alerts);
     RUN_TEST(test_adc_strip_names_the_scene_and_the_rate);
+    RUN_TEST(test_adc_note_warns_when_uncalibrated);
     RUN_TEST(test_adc_start_stop_follows_the_tool_state);
     RUN_TEST(test_adc_hold_freezes_the_enabled_channels);
     RUN_TEST(test_adc_capture_arms_stops_and_reports);

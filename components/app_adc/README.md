@@ -49,10 +49,45 @@ The brief calls for calibration through the pinned IDF's `adc_cali` API. On the
 ESP32-S31 there is no scheme to create: `adc_cali_check_scheme()` reports an empty
 mask and the `create_scheme` symbols do not exist (calling them is a link error).
 The service therefore probes the scheme at runtime and, finding none — always, on
-this target — converts linearly: `mV = raw * 3300 / 4393`, clamped, with
-`calibrated = false` in the snapshot. Displayed millivolts are indicative; the
-recorded capture data is raw counts, which are exact. Characterizing the atten-0
-full scale and the weighted-sum linearity on hardware is Task 11.
+this target — converts under the model the pinned IDF itself documents, with
+`calibrated = false` in the snapshot, surfaced on both the device scene and the
+page.
+
+**The documented model (not measured silicon).** The pinned IDF documents the S31
+SAR as a differential input spanning **-2 V..+2 V**, with the **0 V mid-scale code
+2196** and the **full-scale weighted sum 4393**:
+
+- The `adc_oneshot.h` / `adc_continuous.h` read notes state the input range and
+  that "the N-side raw code is 4393 to 0".
+- The IDF's own S31 ADC test app (`test_apps/adc/main/test_common_adc.h`) uses
+  `ADC_TEST_LOW_VAL 2196` (the 0 V mid-scale code) and `ADC_TEST_HIGH_VAL 4393`
+  (the full-scale weighted sum).
+- `hal/adc_types.h` documents the DMA's 17-bit format with the 4393 maximum
+  weighted sum.
+- The same test app inverts even SAR channels: with `SOC_ADC_DIFF_SUPPORTED`, even
+  channels are N-side and their raw data is polarity-inverted (high level -> 0,
+  low level -> 2196). For this tool's pins
+  (`soc/esp32s31/include/soc/adc_channel.h`) logical ch0 (GPIO46 -> ADC1_CH4) and
+  ch2 (GPIO48 -> ADC1_CH6) are even/N-side; ch1 (ADC1_CH5) and ch3 (ADC2_CH3) are
+  odd/P-side.
+
+The driver (`app_adc_raw_to_mv`, mirrored by the page's `adcRawToMv`) therefore
+converts against the full-scale weighted sum, truncated toward zero and clamped to
++-2000, so the millivolts are signed end to end:
+
+```
+P-side (odd SAR channel):  mv =  (2*raw - 4393) * 2000 / 4393
+N-side (even SAR channel): mv = -(2*raw - 4393) * 2000 / 4393
+```
+
+0 V reads 0 on both polarities (2*2196 = 4392 ~= 4393, so the integer formula
+truncates to 0 there). Displayed millivolts are indicative under this documented
+model. **The recorded capture data stays raw counts** (exact); note that an
+even-channel plane carries the N-side inverted raw data as the SAR reports it —
+the plot negates those planes through the capture's plane -> logical-channel map.
+Characterizing the real transfer function on hardware — the atten-0 full scale,
+the weighted-sum linearity and the N-side polarity — is **Task 11**, which
+replaces this model if the silicon disagrees.
 
 ## Capture
 

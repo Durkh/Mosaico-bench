@@ -34,14 +34,25 @@
  * Wi-Fi, so it is optional and never enabled by default. */
 static const uint8_t s_chan_gpio[APP_ADC_CHANNEL_COUNT] = {46, 47, 48, 53};
 
-/* The raw-to-millivolt fallback. The ESP32-S31 ships no adc_cali scheme (see below), so
- * readings are a linear estimate: raw counts scaled by this full-scale millivolt value
- * over the SAR's 4393-count full-scale weighted sum. The exact atten-0 full scale and
- * the weighted-sum linearity are unverified and are characterized on hardware in Task 11;
- * until then treat displayed millivolts as indicative, and the recorded capture data as
- * raw counts (which are exact). */
-#define APP_ADC_FULL_SCALE_MV 3300
-#define APP_ADC_FULL_SCALE_RAW 4393
+/* The raw-to-millivolt model (app_adc_raw_to_mv() below, documented in app_adc.h).
+ * The ESP32-S31 ships no adc_cali scheme (see cali_probe), so readings are the
+ * vendor-documented linear model, not a calibration. The pinned IDF documents the S31
+ * input range as -2 V..+2 V with the N-side raw code running 4393..0 (esp_adc
+ * adc_oneshot.h's adc_oneshot_read note and adc_continuous.h's adc_continuous_read
+ * note, both under SOC_ADC_DIFF_SUPPORTED, which soc/esp32s31 sets), the 0 V mid-scale
+ * code as 2196 and the full-scale weighted sum as 4393 (esp_adc test_apps/adc
+ * test_common_adc.h: ESP32S31 ADC_TEST_LOW_VAL 2196 / ADC_TEST_HIGH_VAL 4393;
+ * hal/adc_types.h's S31 DMA format, max value 4393), and even SAR channels as N-side
+ * with polarity-inverted raw data (test_common_adc.c: high -> 0, low -> 2196). For this
+ * tool's pins (soc/esp32s31 adc_channel.h): logical ch0 GPIO46 -> ADC1_CH4 and ch2
+ * GPIO48 -> ADC1_CH6 are even/N-side; ch1 (ADC1_CH5) and ch3 (ADC2_CH3) are odd/P-side.
+ * This is the documented model, not measured silicon: Task 11 characterizes the real
+ * transfer function on hardware and replaces these constants if it disagrees. Until
+ * then displayed millivolts stay calibrated=false and indicative, and the recorded
+ * capture data stays raw counts (exact, though N-side channels' raw data is inverted
+ * per the documentation above -- the trigger works in raw units, so it is unaffected). */
+#define APP_ADC_FULL_SCALE_MV 2000  /* One side of the documented -2 V..+2 V range. */
+#define APP_ADC_FULL_SCALE_RAW 4393 /* The full-scale weighted sum; 0 V lands at 2196. */
 
 /* Live min/max/mean window: the most recent samples per channel. */
 #define APP_ADC_WINDOW 64
@@ -65,8 +76,8 @@ static struct {
     bool chan_enabled[APP_ADC_CHANNEL_COUNT];
     bool chan_hold[APP_ADC_CHANNEL_COUNT];
     bool chan_active[APP_ADC_CHANNEL_COUNT]; /* enabled and granted; for the snapshot. */
-    uint16_t mv[APP_ADC_CHANNEL_COUNT];
-    uint16_t win[APP_ADC_CHANNEL_COUNT][APP_ADC_WINDOW];
+    int16_t mv[APP_ADC_CHANNEL_COUNT]; /* Documented-model millivolts; signed. */
+    int16_t win[APP_ADC_CHANNEL_COUNT][APP_ADC_WINDOW];
     uint8_t win_count[APP_ADC_CHANNEL_COUNT];
     uint8_t win_pos[APP_ADC_CHANNEL_COUNT];
 
@@ -138,8 +149,8 @@ static size_t refresh_active(uint8_t *out_map)
 /* The ESP32-S31 has no adc_cali scheme implementation: adc_cali_check_scheme() reports
  * an empty mask and there is no adc_cali create_scheme symbol to link against, so a
  * calibration handle can never be created here. We still probe the scheme mask at runtime
- * (so a future calibrated target is detectable) but always fall back to the linear
- * estimate in raw_to_mv(); calibrated stays false. */
+ * (so a future calibrated target is detectable) but always fall back to the documented
+ * model in app_adc_raw_to_mv(); calibrated stays false. */
 static void cali_probe(void)
 {
     adc_cali_scheme_ver_t mask = 0;
@@ -148,21 +159,42 @@ static void cali_probe(void)
     s_adc.cali = NULL;
 }
 
-static uint16_t raw_to_mv(int raw)
+/* The documented raw-to-millivolt model (see app_adc.h for the full derivation and the
+ * IDF evidence). The raw span about the 0 V mid-scale code is 2*raw - 4393 (-1 at raw
+ * 2196, +1 at 2197 -- the true midpoint 2196.5 is not a code -- and +-4393 at the
+ * ends); one code is APP_ADC_FULL_SCALE_MV * 2 / 4393 millivolts, so 0 V truncates to
+ * 0 mV. N-side channels invert the raw data, which is exactly a negation of the
+ * conversion. Integer division truncates toward zero, like the web mirror in tools.js. */
+int16_t app_adc_raw_to_mv(int raw, bool n_side)
+{
+    const int64_t span = n_side ? (int64_t)APP_ADC_FULL_SCALE_RAW - 2 * (int64_t)raw
+                                : 2 * (int64_t)raw - (int64_t)APP_ADC_FULL_SCALE_RAW;
+    int64_t mv = span * APP_ADC_FULL_SCALE_MV / APP_ADC_FULL_SCALE_RAW;
+    if (mv > APP_ADC_FULL_SCALE_MV) {
+        mv = APP_ADC_FULL_SCALE_MV;
+    } else if (mv < -APP_ADC_FULL_SCALE_MV) {
+        mv = -APP_ADC_FULL_SCALE_MV;
+    }
+    return (int16_t)mv;
+}
+
+/* The snapshot-facing conversion: the calibration handle when a future target has one,
+ * otherwise the documented model. `n_side` is the SAR channel's polarity (even channels
+ * are N-side on this target; see sample_locked()). */
+static int16_t raw_to_mv(int raw, bool n_side)
 {
     if (s_adc.calibrated && s_adc.cali != NULL) {
         int mv = 0;
         if (adc_cali_raw_to_voltage(s_adc.cali, raw, &mv) == ESP_OK && mv >= 0) {
-            return (uint16_t)(mv > 65535 ? 65535 : mv);
+            return (int16_t)(mv > 32767 ? 32767 : mv);
         }
     }
-    const int64_t mv = (int64_t)raw * APP_ADC_FULL_SCALE_MV / APP_ADC_FULL_SCALE_RAW;
-    return (uint16_t)(mv > 65535 ? 65535 : (mv < 0 ? 0 : mv));
+    return app_adc_raw_to_mv(raw, n_side);
 }
 
 /* ---- Live window ---- */
 
-static void win_push(uint8_t ch, uint16_t val)
+static void win_push(uint8_t ch, int16_t val)
 {
     s_adc.win[ch][s_adc.win_pos[ch]] = val;
     s_adc.win_pos[ch] = (uint8_t)((s_adc.win_pos[ch] + 1) % APP_ADC_WINDOW);
@@ -171,24 +203,24 @@ static void win_push(uint8_t ch, uint16_t val)
     }
 }
 
-static void win_stats(uint8_t ch, uint16_t *min, uint16_t *max, uint16_t *mean)
+static void win_stats(uint8_t ch, int16_t *min, int16_t *max, int16_t *mean)
 {
     const uint8_t n = s_adc.win_count[ch];
     if (n == 0) {
         *min = *max = *mean = 0;
         return;
     }
-    uint32_t sum = 0;
-    uint16_t mn = 0xFFFF, mx = 0;
+    int32_t sum = 0;
+    int16_t mn = INT16_MAX, mx = INT16_MIN;
     for (uint8_t i = 0; i < n; i++) {
-        const uint16_t v = s_adc.win[ch][i];
+        const int16_t v = s_adc.win[ch][i];
         sum += v;
         if (v < mn) mn = v;
         if (v > mx) mx = v;
     }
     *min = mn;
     *max = mx;
-    *mean = (uint16_t)(sum / n);
+    *mean = (int16_t)(sum / n);
 }
 
 /* ---- Oneshot (live) ---- */
@@ -273,7 +305,11 @@ static void sample_locked(void)
         if (reads == 0) {
             continue;
         }
-        const uint16_t mv = raw_to_mv((int)(sum / reads));
+        /* Even SAR channels are N-side on this target, and the IDF documents their raw
+         * data as polarity-inverted (the S31 test app applies the same parity rule);
+         * the conversion negates them. */
+        const bool n_side = (chan & 1) == 0;
+        const int16_t mv = raw_to_mv((int)(sum / reads), n_side);
         if (s_adc.chan_hold[ch]) {
             continue; /* Freeze the displayed value and window. */
         }
@@ -289,7 +325,7 @@ static void sample_locked(void)
                 int len = snprintf(line, sizeof(line), "adc live");
                 for (uint8_t ch = 0; ch < APP_ADC_CHANNEL_COUNT && (size_t)len < sizeof(line); ch++) {
                     if (s_adc.chan_active[ch]) {
-                        len += snprintf(line + len, sizeof(line) - len, " ch%u=%umV", ch, s_adc.mv[ch]);
+                        len += snprintf(line + len, sizeof(line) - len, " ch%u=%dmV", ch, s_adc.mv[ch]);
                     }
                 }
                 (void)app_record_append(s_adc.record, APP_RECORD_SRC_ADC, APP_RECORD_KIND_EVENT,

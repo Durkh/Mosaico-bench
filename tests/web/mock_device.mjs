@@ -154,11 +154,20 @@ function newAdcState() {
   };
 }
 
-/* One raw sample as whole millivolts: the driver's uncalibrated estimate,
- * raw x 3300/4393 truncated (app_adc.c raw_to_mv), clamped like it clamps. */
-function adcMv(raw) {
-  const mv = Math.trunc((raw * 3300) / 4393);
-  return mv > 65535 ? 65535 : (mv < 0 ? 0 : mv);
+/* Even SAR channels are N-side and the IDF documents their raw data as
+ * polarity-inverted; for this tool's pins logical ch0 (GPIO46 -> ADC1_CH4) and
+ * ch2 (GPIO48 -> ADC1_CH6) are even (soc/esp32s31 adc_channel.h). */
+const ADC_N_SIDE = [true, false, true, false];
+
+/* One raw sample as signed whole millivolts under the documented model the driver
+ * uses (app_adc.c app_adc_raw_to_mv): -2 V..+2 V, 0 V at the mid-scale code 2196,
+ * full-scale weighted sum 4393; truncated and clamped to +-2000 like the driver. */
+function adcMv(raw, nSide) {
+  const span = nSide ? 4393 - 2 * raw : 2 * raw - 4393;
+  let mv = Math.trunc((span * 2000) / 4393);
+  if (mv > 2000) mv = 2000;
+  else if (mv < -2000) mv = -2000;
+  return mv === 0 ? 0 : mv;
 }
 
 export class MockDevice {
@@ -940,7 +949,7 @@ export class MockDevice {
       if (adc.ch[ch].hold && adc.holdMv[ch] !== null) {
         stats = adc.holdMv[ch];
       } else if (active) {
-        const mv = adcMv(this.#adcRaw(ch, adc.tick));
+        const mv = adcMv(this.#adcRaw(ch, adc.tick), ADC_N_SIDE[ch]);
         const win = adc.win[ch];
         win.push(mv);
         if (win.length > ADC_LIVE_WINDOW) win.shift();

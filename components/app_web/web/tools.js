@@ -373,17 +373,32 @@ export const ADC_AVERAGING = [1, 4, 16, 64];
  * 65535, but a sample never exceeds 4095, so the page offers no more. */
 export const ADC_LEVEL_MAX = 4095;
 
-/* The calibration reality of this target: no efuse calibration, so millivolts
- * are the raw count weighted by the 3300 mV / 4393-count full scale, the same
- * integer math the driver uses (app_adc.c raw_to_mv). */
-export const ADC_FULL_SCALE_MV = 3300;
+/* The calibration reality of this target: it ships no calibration scheme, and the
+ * pinned IDF documents the ESP32-S31 SAR as a -2 V..+2 V input with the 0 V
+ * mid-scale code 2196 and the full-scale weighted sum 4393 (esp_adc
+ * adc_oneshot.h / adc_continuous.h notes; S31 test app ADC_TEST_LOW_VAL 2196 /
+ * ADC_TEST_HIGH_VAL 4393; hal/adc_types.h). Even SAR channels are N-side and the
+ * IDF documents their raw data as polarity-inverted; for this tool's pins logical
+ * ch0 (GPIO46 -> ADC1_CH4) and ch2 (GPIO48 -> ADC1_CH6) are even. This is the
+ * documented model, not measured silicon: Task 11 characterizes the real transfer
+ * function on hardware and replaces it if the silicon disagrees; until then the
+ * snapshot stays calibrated=false. The same integer math the driver uses
+ * (app_adc.c app_adc_raw_to_mv). */
+export const ADC_FULL_SCALE_MV = 2000;
 export const ADC_FULL_SCALE_RAW = 4393;
+export const ADC_MID_RAW = 2196; /* The raw code 0 V lands on, both polarities. */
+/* Per logical channel: true when its SAR channel is even (N-side, inverted raw). */
+export const ADC_N_SIDE = [true, false, true, false];
 
-/* One raw sample as whole millivolts, clamped like the driver clamps. */
-export function adcRawToMv(raw) {
+/* One raw sample as signed whole millivolts under the documented model, clamped to
+ * +-2000 like the driver clamps; nSide applies the even-channel inversion. */
+export function adcRawToMv(raw, nSide = false) {
   if (typeof raw !== "number" || !Number.isFinite(raw)) return 0;
-  const mv = Math.trunc(raw * ADC_FULL_SCALE_MV / ADC_FULL_SCALE_RAW);
-  return mv > 65535 ? 65535 : (mv < 0 ? 0 : mv);
+  const span = nSide ? ADC_FULL_SCALE_RAW - 2 * raw : 2 * raw - ADC_FULL_SCALE_RAW;
+  let mv = Math.trunc(span * ADC_FULL_SCALE_MV / ADC_FULL_SCALE_RAW);
+  if (mv > ADC_FULL_SCALE_MV) mv = ADC_FULL_SCALE_MV;
+  else if (mv < -ADC_FULL_SCALE_MV) mv = -ADC_FULL_SCALE_MV;
+  return mv === 0 ? 0 : mv; /* Integer math has no -0; match the driver's 0. */
 }
 
 /* One ADC argument as a whole decimal number: the page's inputs are decimal,
@@ -478,7 +493,10 @@ export function createCaptureStream() {
     },
     /* The capture as {rate, channels, edge, level, frames, planes}, planes[i]
      * the millivolts of the i-th plane over the captured window. */
-    finish(captured) {
+    /* channelMap is the device's capture_map (plane -> logical channel), so each
+     * plane converts with its own SAR polarity; without it every plane converts
+     * P-side, because guessing a polarity would be worse than none. */
+    finish(captured, channelMap) {
       if (header === null || !Number.isSafeInteger(captured) || captured < 0) return null;
       if (header.channels === 0 || bytes !== captured * header.channels * 2) return null;
       const all = new Uint8Array(bytes);
@@ -489,10 +507,13 @@ export function createCaptureStream() {
       }
       const planes = [];
       for (let ch = 0; ch < header.channels; ch++) {
+        const logical = Array.isArray(channelMap) ? channelMap[ch] : undefined;
+        const nSide = Number.isSafeInteger(logical) && logical >= 0 && logical < ADC_N_SIDE.length
+          ? ADC_N_SIDE[logical] : false;
         const samples = [];
         for (let i = 0; i < captured; i++) {
           const offset = (ch * captured + i) * 2;
-          samples.push(adcRawToMv(all[offset] | (all[offset + 1] << 8)));
+          samples.push(adcRawToMv(all[offset] | (all[offset + 1] << 8), nSide));
         }
         planes.push(samples);
       }

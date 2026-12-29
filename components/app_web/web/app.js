@@ -1036,8 +1036,8 @@ function buildAdcView() {
           </tr>`).join("")}
         </tbody>
       </table>
-      <p class="adc-note" data-adc-note hidden>Uncalibrated: millivolts are the raw
-      count x 3300/4393.</p>
+      <p class="adc-note" data-adc-note hidden>Uncalibrated: mV are indicative; the
+      documented model puts 0 V at raw 2196. Raw counts are exact.</p>
       <section class="adc-capture" aria-label="Capture">
         <h3>Capture</h3>
         <div class="adc-fields">
@@ -1275,7 +1275,9 @@ function adcCaptureState(data) {
   adcStatus(text);
   adcCaptureButtons("idle");
   if (Array.isArray(data?.map) && data.map.length > 0) adcState.map = [...data.map];
-  const capture = adcState.stream?.finish(captured) ?? null;
+  /* The plane map carries each plane's logical channel, so the plot converts
+   * with the right SAR polarity (even channels are N-side, inverted). */
+  const capture = adcState.stream?.finish(captured, adcState.map) ?? null;
   if (capture && capture.rate > 0) {
     adcState.last = { capture, triggerIndex: Number(data?.trigger_index) || 0 };
     adcPlotRender();

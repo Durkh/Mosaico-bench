@@ -176,7 +176,7 @@
    "name": "runmk",
    "bind": "runmk",
    "bind_target": "visible",
-   "hidden": false
+   "hidden": true
   },
   {
    "type": "container",

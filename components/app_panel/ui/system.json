@@ -193,7 +193,7 @@
    "y": 16,
    "w": 8,
    "h": 8,
-   "bg_color": "#4A4741",
+   "bg_color": "#2A2825",
    "radius": 4,
    "name": "dot_0"
   },
@@ -204,7 +204,7 @@
    "y": 16,
    "w": 8,
    "h": 8,
-   "bg_color": "#4A4741",
+   "bg_color": "#2A2825",
    "radius": 4,
    "name": "dot_1"
   },
@@ -215,7 +215,7 @@
    "y": 16,
    "w": 8,
    "h": 8,
-   "bg_color": "#4A4741",
+   "bg_color": "#2A2825",
    "radius": 4,
    "name": "dot_2"
   },
@@ -226,7 +226,7 @@
    "y": 16,
    "w": 8,
    "h": 8,
-   "bg_color": "#4A4741",
+   "bg_color": "#2A2825",
    "radius": 4,
    "name": "dot_3"
   },
@@ -237,7 +237,7 @@
    "y": 16,
    "w": 8,
    "h": 8,
-   "bg_color": "#4A4741",
+   "bg_color": "#2A2825",
    "radius": 4,
    "name": "dot_4"
   },

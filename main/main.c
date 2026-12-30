@@ -167,9 +167,14 @@ static void start_screen(void)
             !succeeded(app_display_init(&display), "display")) {
         return;
     }
+    /* GSP's decode task is the last pipeline stack still allocated from internal RAM
+     * (the render stack already prefers PSRAM). Move it too, returning ~4 KiB of the
+     * internal DMA heap that Wi-Fi's static buffers need. */
+    (void)esp_gsp_config_set(&scene, ESP_GSP_FIELD_DECODE_TASK_STACK_PSRAM, 1);
     /* The mirror has to exist before the first frame. The screen works without it. */
     const bool mirrored = succeeded(iris_screen_mirror_init(), "screen mirror");
-    if (!succeeded(esp_gsp_esp_lcd_start(&scene, &display, &application.ui), "user interface")) {
+    const esp_err_t ui_err = esp_gsp_esp_lcd_start(&scene, &display, &application.ui);
+    if (!succeeded(ui_err, "user interface")) {
         return;
     }
     if (mirrored) {
@@ -258,8 +263,13 @@ void app_main(void)
     (void)succeeded(app_signal_setup(application.record), "signal");
     iris_ota_support_start(); /* From here on Vibe Mode can be entered. */
     (void)succeeded(create_auth(), "PIN");
-    start_web();
+    /* The screen comes up before the network on purpose. Wi-Fi driver init allocates
+     * its DMA buffers on app_net's task; the display pipeline needs the same internal
+     * DMA-capable heap for its first frame. Running the two together left that frame
+     * short of memory (ESP_ERR_NO_MEM on hardware, 2026-12-30), so the screen wins
+     * the boot race and the web interface simply appears a moment later. */
     start_screen();
+    start_web();
     start_ai_button();
     ESP_LOGI(TAG, "started; free memory: %u KiB internal, %u KiB PSRAM",
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),

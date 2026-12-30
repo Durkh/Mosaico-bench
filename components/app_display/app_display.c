@@ -79,6 +79,16 @@ esp_err_t app_display_init(esp_gsp_esp_lcd_config_t *out_config)
     };
     ESP_RETURN_ON_ERROR(board_display_init(&config.display), TAG, "display initialization");
     ESP_RETURN_ON_ERROR(board_touch_init(&config.touch), TAG, "touch initialization");
+    /* Wi-Fi's static RX/TX buffers must live in the small internal DMA-capable heap,
+     * which the display pipeline draws from as well; with the bench UI up, Wi-Fi init
+     * ran out of it on hardware (ESP_ERR_NO_MEM, 2026-12-30). Keep the pipeline's own
+     * footprint out of that heap: one partition draw buffer (the auto policy would use
+     * two on this dual-core target, buying tile-copy/render overlap at the cost of a
+     * 4 KiB async-copy worker), allocated in PSRAM rather than internal DMA, and the
+     * GSP render stack in PSRAM too. */
+    config.display.drawbuf.buffers = 1;
+    config.display.drawbuf.in_psram = true;
+    config.task_stack_psram = true;
     *out_config = config;
     return ESP_OK;
 }

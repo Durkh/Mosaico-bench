@@ -47,6 +47,29 @@ CONFIG_SPIRAM=y
 CONFIG_SPIRAM_SPEED_250M=y
 CONFIG_SPIRAM_XIP_FROM_PSRAM=y
 CONFIG_SPIRAM_MEMTEST=n
+# Prefer PSRAM for LWIP packet buffers so the small internal DMA-capable heap stays
+# freer for the display pipeline while Wi-Fi runs. This does not move the Wi-Fi MAC's
+# own RX/TX buffers; the start-up contention that broke the first frame is fixed by
+# bringing the screen up before the network in main.c.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+
+# Wi-Fi's static buffers live in the small internal DMA-capable heap (~208 KiB on
+# the ESP32-S31). With the bench UI live the heap is fully committed before Wi-Fi
+# init: display pipeline ~111 KiB, UI scenes ~16 KiB, netif/lwIP ~5 KiB, and a
+# ~49 KiB concurrent startup burst (button/USB/mDNS window) leave the driver ~27
+# KiB. The driver then spends its TX ring (8 x 1748 B), TX-FG, management and
+# firmware structures first, and the static RX ring is allocated last - it lands on
+# 0 bytes free and fails with ESP_ERR_NO_MEM at every count tried, 16 down to 4
+# (hardware 2026-12-30, traced through the driver's OSI _malloc_internal wrapper).
+# The rings are therefore cut to fit what is left: RX 4 (the largest RX_BA_WIN the
+# driver's compile check allows, RX_BA_WIN <= 2 x STATIC_RX), TX 2, management 8.
+# Trade-off: less RX burst absorption, a smaller Block-Ack window and a shallow TX
+# ring, i.e. lower peak throughput under sustained bulk load, which the bench web
+# UI does not exercise.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+CONFIG_ESP_WIFI_RX_BA_WIN=8
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=2
+CONFIG_ESP_WIFI_MGMT_SBUF_NUM=8
 
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=20480
 CONFIG_ESP_TASK_WDT_INIT=n

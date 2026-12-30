@@ -63,7 +63,9 @@ static void test_uart_granted_at_create(void)
     CHECK(all[APP_PIN_TOOL_UART].tool == APP_PIN_TOOL_UART);
     CHECK(all[APP_PIN_TOOL_UART].running);
     CHECK(!all[APP_PIN_TOOL_UART].degraded);
-    check_pins(&all[APP_PIN_TOOL_UART], (const uint8_t[]){10, 11}, 2);
+    check_pins(&all[APP_PIN_TOOL_UART], (const uint8_t[]) {
+        10, 11
+    }, 2);
     for (int t = APP_PIN_TOOL_I2C; t < APP_PIN_TOOL_COUNT; t++) {
         CHECK(!all[t].running);
         CHECK(!all[t].degraded);
@@ -74,7 +76,9 @@ static void test_uart_granted_at_create(void)
     CHECK(app_pins_create(on_changed, NULL) == ESP_OK);
     snapshot_all(all);
     CHECK(all[APP_PIN_TOOL_UART].running);
-    check_pins(&all[APP_PIN_TOOL_UART], (const uint8_t[]){10, 11}, 2);
+    check_pins(&all[APP_PIN_TOOL_UART], (const uint8_t[]) {
+        10, 11
+    }, 2);
     CHECK(s_changed == 0);
 }
 
@@ -85,7 +89,9 @@ static void test_stop_uart_refused(void)
     CHECK(app_pins_is_running(APP_PIN_TOOL_UART));
     app_pins_grant_t all[APP_PIN_TOOL_COUNT];
     snapshot_all(all);
-    check_pins(&all[APP_PIN_TOOL_UART], (const uint8_t[]){10, 11}, 2);
+    check_pins(&all[APP_PIN_TOOL_UART], (const uint8_t[]) {
+        10, 11
+    }, 2);
     CHECK(s_changed == 0); /* a refused stop changes nothing */
 }
 
@@ -103,10 +109,14 @@ static void test_start_i2c_pwm_concurrent(void)
     snapshot_all(all);
     CHECK(all[APP_PIN_TOOL_I2C].running);
     CHECK(!all[APP_PIN_TOOL_I2C].degraded);
-    check_pins(&all[APP_PIN_TOOL_I2C], (const uint8_t[]){0, 1}, 2);
+    check_pins(&all[APP_PIN_TOOL_I2C], (const uint8_t[]) {
+        0, 1
+    }, 2);
     CHECK(all[APP_PIN_TOOL_PWM].running);
     CHECK(!all[APP_PIN_TOOL_PWM].degraded);
-    check_pins(&all[APP_PIN_TOOL_PWM], (const uint8_t[]){38}, 1);
+    check_pins(&all[APP_PIN_TOOL_PWM], (const uint8_t[]) {
+        38
+    }, 1);
     CHECK(all[APP_PIN_TOOL_UART].running); /* UART untouched */
     CHECK(s_changed == 2);                 /* one grant change each */
 }
@@ -132,13 +142,17 @@ static void test_spi_over_running_adc(void)
     app_pins_grant_t all[APP_PIN_TOOL_COUNT];
     snapshot_all(all);
     CHECK(!all[APP_PIN_TOOL_ADC].degraded);
-    check_pins(&all[APP_PIN_TOOL_ADC], (const uint8_t[]){46, 47, 48, 53}, 4);
+    check_pins(&all[APP_PIN_TOOL_ADC], (const uint8_t[]) {
+        46, 47, 48, 53
+    }, 4);
 
     CHECK(app_pins_start(APP_PIN_TOOL_SPI, conflicts, 4, &n) == APP_PINS_START_NEED_CONFIRM);
     CHECK(n == 1);
     CHECK(conflicts[0].tool == APP_PIN_TOOL_ADC);
     CHECK(conflicts[0].npins == 2);
-    CHECK(memcmp(conflicts[0].pins, (const uint8_t[]){48, 53}, 2) == 0);
+    CHECK(memcmp(conflicts[0].pins, (const uint8_t[]) {
+        48, 53
+    }, 2) == 0);
 
     /* Nothing is granted until the confirmation. */
     snapshot_all(all);
@@ -160,10 +174,14 @@ static void test_confirm_takes_pool(void)
     snapshot_all(all);
     CHECK(all[APP_PIN_TOOL_SPI].running);
     CHECK(!all[APP_PIN_TOOL_SPI].degraded);
-    check_pins(&all[APP_PIN_TOOL_SPI], (const uint8_t[]){19, 48, 53, 55}, 4);
+    check_pins(&all[APP_PIN_TOOL_SPI], (const uint8_t[]) {
+        19, 48, 53, 55
+    }, 4);
     CHECK(all[APP_PIN_TOOL_ADC].running);
     CHECK(all[APP_PIN_TOOL_ADC].degraded);
-    check_pins(&all[APP_PIN_TOOL_ADC], (const uint8_t[]){46, 47}, 2);
+    check_pins(&all[APP_PIN_TOOL_ADC], (const uint8_t[]) {
+        46, 47
+    }, 2);
     CHECK(s_changed == 2); /* SPI granted, ADC degraded */
 
     /* The pending confirmation is consumed. */
@@ -188,7 +206,9 @@ static void test_stop_spi_returns_pool(void)
     /* The running degraded ADC re-acquires the pool in the same call. */
     CHECK(all[APP_PIN_TOOL_ADC].running);
     CHECK(!all[APP_PIN_TOOL_ADC].degraded);
-    check_pins(&all[APP_PIN_TOOL_ADC], (const uint8_t[]){46, 47, 48, 53}, 4);
+    check_pins(&all[APP_PIN_TOOL_ADC], (const uint8_t[]) {
+        46, 47, 48, 53
+    }, 4);
     CHECK(s_changed == 1); /* the stop fires changed once for the whole
                              * operation: SPI grant dropped, ADC re-acquired */
 }
@@ -207,9 +227,13 @@ static void test_adc_starts_degraded(void)
     snapshot_all(all);
     CHECK(all[APP_PIN_TOOL_ADC].running);
     CHECK(all[APP_PIN_TOOL_ADC].degraded);
-    check_pins(&all[APP_PIN_TOOL_ADC], (const uint8_t[]){46, 47}, 2);
+    check_pins(&all[APP_PIN_TOOL_ADC], (const uint8_t[]) {
+        46, 47
+    }, 2);
     CHECK(all[APP_PIN_TOOL_SPI].running);
-    check_pins(&all[APP_PIN_TOOL_SPI], (const uint8_t[]){19, 48, 53, 55}, 4);
+    check_pins(&all[APP_PIN_TOOL_SPI], (const uint8_t[]) {
+        19, 48, 53, 55
+    }, 4);
     CHECK(s_changed == 2);
 }
 

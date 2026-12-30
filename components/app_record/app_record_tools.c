@@ -272,7 +272,7 @@ static bool adc_header(const uint8_t *payload, size_t len, uint32_t *rate, uint8
     *edge = payload[5];
     *level = get_u16le(payload + 6);
     *dlen = len - 8;
-    return *channels != 0 && *edge <= 1 && (*dlen % ((size_t)*channels * 2)) == 0;
+    return *channels != 0 && *edge <= 1 && (*dlen % ((size_t) * channels * 2)) == 0;
 }
 
 static void render_adc(text_out_t *t, const uint8_t *payload, size_t len)

@@ -415,7 +415,7 @@ size_t app_web_format_confirm(const uint8_t id[4], app_pin_tool_t tool,
         }
         for (const char *c = holder; *c != '\0'; c++) {
             len = append_json(out, APP_WEB_JSON_SIZE, len, "%c",
-                              (char)toupper((unsigned char)*c));
+                              (char)toupper((unsigned char) * c));
         }
     }
     return append_json(out, APP_WEB_JSON_SIZE, len,

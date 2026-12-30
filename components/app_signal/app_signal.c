@@ -290,7 +290,7 @@ static size_t tx_encode(rmt_symbol_word_t *out, size_t cap_words)
         uint32_t rem = s_sig.runs[i].duration_us;
         while (rem != 0) {
             const uint32_t take = rem > SIG_RMT_MAX_SEGMENT_TICKS ? SIG_RMT_MAX_SEGMENT_TICKS
-                                                                  : rem;
+                                  : rem;
             if (si % 2u == 0) {
                 out[si / 2u].level0 = s_sig.runs[i].level;
                 out[si / 2u].duration0 = take;
@@ -306,7 +306,7 @@ static size_t tx_encode(rmt_symbol_word_t *out, size_t cap_words)
     uint32_t gap_rem = gap_us;
     while (gap_rem != 0) {
         const uint32_t take = gap_rem > SIG_RMT_MAX_SEGMENT_TICKS ? SIG_RMT_MAX_SEGMENT_TICKS
-                                                                  : gap_rem;
+                              : gap_rem;
         if (si % 2u == 0) {
             out[si / 2u].level0 = 0;
             out[si / 2u].duration0 = take;
@@ -619,7 +619,7 @@ void app_signal_freq_measure(void)
      * change waits for this cycle instead of tearing the handles down underneath it. */
     xSemaphoreTake(s_sig.lock, portMAX_DELAY);
     if (!s_sig.running || s_sig.mode != APP_SIG_MODE_FREQ || s_sig.freq_stop ||
-        s_sig.rx_chan == NULL || s_sig.gate == NULL) {
+            s_sig.rx_chan == NULL || s_sig.gate == NULL) {
         xSemaphoreGive(s_sig.lock);
         return;
     }
@@ -728,7 +728,7 @@ static esp_err_t mode_output_up(app_sig_mode_t mode)
         return tx_up();
     case APP_SIG_MODE_FREQ:
         return rx_up(s_rx_ranges[SIG_RX_CAND_MID].res_hz) == ESP_OK ? gate_up()
-                                                                    : ESP_ERR_INVALID_STATE;
+               : ESP_ERR_INVALID_STATE;
     default:
         return ESP_ERR_INVALID_ARG;
     }
@@ -896,7 +896,7 @@ esp_err_t app_signal_pwm_set(uint32_t freq_hz, uint32_t duty_millipct)
 esp_err_t app_signal_pattern_set(const app_sig_run_t *runs, size_t n, uint32_t repeat_hz)
 {
     if (!app_signal_pattern_valid(runs, n) || !app_signal_repeat_valid(repeat_hz) ||
-        s_sig.lock == NULL) {
+            s_sig.lock == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
     uint32_t total = 0;

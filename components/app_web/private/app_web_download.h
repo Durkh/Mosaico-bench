@@ -9,7 +9,7 @@
 /* raw: the received bytes; text: timestamped lines for every source; csv:
  * ADC capture chunks as CSV, other entries as comments. */
 typedef enum { APP_WEB_DOWNLOAD_RAW, APP_WEB_DOWNLOAD_TEXT, APP_WEB_DOWNLOAD_CSV }
-    app_web_download_format_t;
+app_web_download_format_t;
 
 /* Called by the starting task, before the server runs and after it has stopped.
  * destroy accepts a partial or missing create. */

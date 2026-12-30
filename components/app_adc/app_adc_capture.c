@@ -21,7 +21,7 @@ int64_t app_adc_trigger_find(const uint16_t *samples, size_t n, size_t stride_ch
                              size_t channel, const app_adc_trigger_t *t)
 {
     if (samples == NULL || t == NULL || n == 0 || stride_channels == 0 ||
-        channel >= stride_channels) {
+            channel >= stride_channels) {
         return -1;
     }
     size_t n_frames = n / stride_channels;
@@ -66,8 +66,8 @@ static void compute_stats(app_adc_capture_t *c)
     c->win_dropped = dropped;
     c->win_partial = (dropped > 0);
     c->trigger_pos = (stored_start <= c->trigger_idx)
-                         ? (size_t)(c->trigger_idx - stored_start)
-                         : 0;
+                     ? (size_t)(c->trigger_idx - stored_start)
+                     : 0;
 }
 
 esp_err_t app_adc_capture_init(app_adc_capture_t *c, uint8_t *buf, size_t cap,
@@ -150,7 +150,7 @@ void app_adc_capture_feed(app_adc_capture_t *c, const uint16_t *samples, size_t 
         c->fed++;
 
         if (c->state == APP_ADC_CAPTURE_ARMED && c->have_prev &&
-            trigger_crossing(c->prev_trig, cur, &c->trig)) {
+                trigger_crossing(c->prev_trig, cur, &c->trig)) {
             c->state = APP_ADC_CAPTURE_CAPTURING;
             c->triggered = true;
             c->trigger_idx = frame_index;
@@ -160,7 +160,7 @@ void app_adc_capture_feed(app_adc_capture_t *c, const uint16_t *samples, size_t 
         c->have_prev = true;
 
         if (c->state == APP_ADC_CAPTURE_CAPTURING &&
-            c->wr_total - 1 >= c->trigger_idx + c->trig.post) {
+                c->wr_total - 1 >= c->trigger_idx + c->trig.post) {
             c->state = APP_ADC_CAPTURE_DONE; /* The post window is full. */
             return;
         }

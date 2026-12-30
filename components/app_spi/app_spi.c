@@ -102,7 +102,7 @@ static esp_err_t cs_gpio_up(void)
 {
     const gpio_config_t cs = {
         .pin_bit_mask = 1ULL << APP_SPI_PIN_CS,
-        .mode = GPIO_MODE_OUTPUT,
+                             .mode = GPIO_MODE_OUTPUT,
     };
     esp_err_t err = gpio_config(&cs);
     if (err == ESP_OK) {
@@ -177,7 +177,8 @@ static esp_err_t transmit(const uint8_t *tx, size_t tx_len, uint8_t *rx, size_t 
 static esp_err_t read_locked(uint32_t addr, uint8_t *out, size_t len)
 {
     const uint8_t cmd[4] = { APP_SPI_CMD_READ,
-                             (uint8_t)(addr >> 16), (uint8_t)(addr >> 8), (uint8_t)addr };
+                             (uint8_t)(addr >> 16), (uint8_t)(addr >> 8), (uint8_t)addr
+                           };
     (void)gpio_set_level(APP_SPI_PIN_CS, 0);
     esp_err_t err = transmit_nocs(cmd, sizeof(cmd), NULL, 0);
     if (err == ESP_OK) {
@@ -494,7 +495,7 @@ esp_err_t app_spi_verify(uint32_t addr, const uint8_t *expect, size_t len, uint3
 esp_err_t app_spi_raw(const app_spi_xfer_t *xfer)
 {
     if (xfer == NULL || xfer->data == NULL || xfer->len == 0 ||
-        xfer->len > APP_SPI_MAX_LEN || !op_valid_addr(xfer->addr)) {
+            xfer->len > APP_SPI_MAX_LEN || !op_valid_addr(xfer->addr)) {
         return ESP_ERR_INVALID_ARG;
     }
     if (!op_begin()) {

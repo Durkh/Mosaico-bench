@@ -168,7 +168,7 @@ static void cali_probe(void)
 int16_t app_adc_raw_to_mv(int raw, bool n_side)
 {
     const int64_t span = n_side ? (int64_t)APP_ADC_FULL_SCALE_RAW - 2 * (int64_t)raw
-                                : 2 * (int64_t)raw - (int64_t)APP_ADC_FULL_SCALE_RAW;
+                         : 2 * (int64_t)raw - (int64_t)APP_ADC_FULL_SCALE_RAW;
     int64_t mv = span * APP_ADC_FULL_SCALE_MV / APP_ADC_FULL_SCALE_RAW;
     if (mv > APP_ADC_FULL_SCALE_MV) {
         mv = APP_ADC_FULL_SCALE_MV;
@@ -215,8 +215,12 @@ static void win_stats(uint8_t ch, int16_t *min, int16_t *max, int16_t *mean)
     for (uint8_t i = 0; i < n; i++) {
         const int16_t v = s_adc.win[ch][i];
         sum += v;
-        if (v < mn) mn = v;
-        if (v > mx) mx = v;
+        if (v < mn) {
+            mn = v;
+        }
+        if (v > mx) {
+            mx = v;
+        }
     }
     *min = mn;
     *max = mx;
@@ -329,7 +333,7 @@ static void sample_locked(void)
                     }
                 }
                 (void)app_record_append(s_adc.record, APP_RECORD_SRC_ADC, APP_RECORD_KIND_EVENT,
-                                         now, line, (size_t)len);
+                                        now, line, (size_t)len);
             }
         }
     }
@@ -435,11 +439,11 @@ static void cap_task(void *arg)
             continue;
         }
         while (s_adc.capturing && !s_adc.cap_stop &&
-               app_adc_capture_state(&s_adc.cap) != APP_ADC_CAPTURE_DONE) {
+                app_adc_capture_state(&s_adc.cap) != APP_ADC_CAPTURE_DONE) {
             uint32_t got = 0;
             if (adc_continuous_read(s_adc.cont, s_dma_buf, sizeof(s_dma_buf), &got,
                                     DMA_READ_TIMEOUT) != ESP_OK ||
-                got == 0) {
+                    got == 0) {
                 break; /* DMA stalled or the script ran dry; finish with what we have. */
             }
             (void)feed_chunk(got, s_adc.cap_nplanes);
@@ -487,8 +491,8 @@ esp_err_t app_adc_setup(app_record_handle_t record)
     cali_probe();
     if (xTaskCreate(cap_task, "app_adc_cap", ADC_TASK_STACK, NULL, ADC_TASK_PRIORITY,
                     &s_adc.cap_task) != pdPASS ||
-        xTaskCreate(live_task, "app_adc_live", ADC_TASK_STACK, NULL, ADC_TASK_PRIORITY,
-                    &s_adc.live_task) != pdPASS) {
+            xTaskCreate(live_task, "app_adc_live", ADC_TASK_STACK, NULL, ADC_TASK_PRIORITY,
+                        &s_adc.live_task) != pdPASS) {
         vSemaphoreDelete(s_adc.lock);
         vQueueDelete(s_adc.cap_queue);
         s_adc.lock = NULL;
@@ -695,7 +699,7 @@ esp_err_t app_adc_capture_arm(const app_adc_trigger_t *t)
         .conv_mode = need_unit2 ? ADC_CONV_BOTH_UNIT : ADC_CONV_SINGLE_UNIT_1,
     };
     if (adc_continuous_config(s_adc.cont, &ccfg) != ESP_OK ||
-        adc_continuous_start(s_adc.cont) != ESP_OK) {
+            adc_continuous_start(s_adc.cont) != ESP_OK) {
         continuous_down();
         heap_caps_free(buf);
         xSemaphoreGive(s_adc.lock);

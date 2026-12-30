@@ -12,7 +12,8 @@ extern "C" {
 #endif
 
 typedef enum { APP_PIN_TOOL_UART = 0, APP_PIN_TOOL_I2C, APP_PIN_TOOL_SPI,
-               APP_PIN_TOOL_ADC, APP_PIN_TOOL_PWM, APP_PIN_TOOL_COUNT } app_pin_tool_t;
+               APP_PIN_TOOL_ADC, APP_PIN_TOOL_PWM, APP_PIN_TOOL_COUNT
+             } app_pin_tool_t;
 
 typedef struct {                       /* one tool's current grant */
     app_pin_tool_t tool;

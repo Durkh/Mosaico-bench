@@ -45,7 +45,7 @@ static bool hex_digit(char c)
 static unsigned hex_value(char c)
 {
     return isdigit((unsigned char)c) ? (unsigned)(c - '0')
-                                     : (unsigned)(tolower((unsigned char)c) - 'a' + 10);
+           : (unsigned)(tolower((unsigned char)c) - 'a' + 10);
 }
 
 /* An even-length hex string into bytes; anything else is ESP_ERR_INVALID_ARG. */
@@ -125,7 +125,7 @@ static esp_err_t get_read_len(const cJSON *root, size_t *out)
 
 /* Appends one piece to the data buffer; fails when it would not fit. */
 static esp_err_t data_append(char *data, size_t cap, size_t *len, const char *fmt, ...)
-    __attribute__((format(printf, 4, 5)));
+__attribute__((format(printf, 4, 5)));
 
 static esp_err_t data_append(char *data, size_t cap, size_t *len, const char *fmt, ...)
 {

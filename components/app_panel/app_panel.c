@@ -1705,7 +1705,7 @@ static void i2c_startstop(struct app_panel *panel)
 {
     const bool was_running = panel->status.i2c.running;
     const esp_err_t err = was_running ? panel->ports.i2c_stop(panel->ports.ctx)
-                                      : panel->ports.i2c_start(panel->ports.ctx);
+                          : panel->ports.i2c_start(panel->ports.ctx);
     if (err != ESP_OK) {
         raise_alert(&panel->i2c_alert, was_running ? "Stop failed" : "Start failed");
     }
@@ -1821,8 +1821,8 @@ static void handle_i2c_action(struct app_panel *panel, const gsp_i2c_call_event_
         break;
     case GSP_I2C_ACTION_HIT: {
         const size_t shown = panel->status.i2c.nhits < I2C_HIT_ROWS
-                                 ? panel->status.i2c.nhits
-                                 : I2C_HIT_ROWS;
+                             ? panel->status.i2c.nhits
+                             : I2C_HIT_ROWS;
         if (call->arg >= shown) {
             break; /* An empty row: no device was found there. */
         }
@@ -2172,7 +2172,7 @@ static void adc_startstop(struct app_panel *panel)
     const bool was_running = panel->status.adc.running;
     const esp_err_t err =
         was_running ? panel->ports.adc_stop(panel->ports.ctx)
-                    : panel->ports.adc_start(panel->ports.ctx);
+        : panel->ports.adc_start(panel->ports.ctx);
     if (err != ESP_OK) {
         raise_alert(&panel->adc_alert, was_running ? "Stop failed" : "Start failed");
     }
@@ -2300,7 +2300,7 @@ static void signal_startstop(struct app_panel *panel)
     const bool was_running = panel->status.sig.running;
     const esp_err_t err =
         was_running ? panel->ports.signal_stop(panel->ports.ctx)
-                    : panel->ports.signal_start(panel->ports.ctx);
+        : panel->ports.signal_start(panel->ports.ctx);
     if (err != ESP_OK) {
         raise_alert(&panel->signal_alert, was_running ? "Stop failed" : "Start failed");
     }

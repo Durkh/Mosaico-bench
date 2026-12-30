@@ -208,8 +208,8 @@ esp_err_t app_i2c_write(uint8_t addr, const uint8_t *data, size_t len)
     }
     xSemaphoreTake(s_i2c.lock, portMAX_DELAY);
     const esp_err_t err = s_i2c.bus != NULL
-                              ? run_transfer(APP_I2C_OP_WRITE, addr, data, len, NULL, 0)
-                              : ESP_ERR_INVALID_STATE;
+                          ? run_transfer(APP_I2C_OP_WRITE, addr, data, len, NULL, 0)
+                          : ESP_ERR_INVALID_STATE;
     xSemaphoreGive(s_i2c.lock);
     return err;
 }
@@ -224,8 +224,8 @@ esp_err_t app_i2c_read(uint8_t addr, uint8_t *out, size_t len)
     }
     xSemaphoreTake(s_i2c.lock, portMAX_DELAY);
     const esp_err_t err = s_i2c.bus != NULL
-                              ? run_transfer(APP_I2C_OP_READ, addr, NULL, 0, out, len)
-                              : ESP_ERR_INVALID_STATE;
+                          ? run_transfer(APP_I2C_OP_READ, addr, NULL, 0, out, len)
+                          : ESP_ERR_INVALID_STATE;
     xSemaphoreGive(s_i2c.lock);
     return err;
 }
@@ -246,9 +246,9 @@ esp_err_t app_i2c_write_reg(uint8_t addr, uint8_t reg, uint16_t reg_width,
     memcpy(frame + reg_len, data, len);
     xSemaphoreTake(s_i2c.lock, portMAX_DELAY);
     const esp_err_t err = s_i2c.bus != NULL
-                              ? run_transfer(APP_I2C_OP_WRITE_REG, addr, frame, reg_len + len,
-                                             NULL, 0)
-                              : ESP_ERR_INVALID_STATE;
+                          ? run_transfer(APP_I2C_OP_WRITE_REG, addr, frame, reg_len + len,
+                                         NULL, 0)
+                          : ESP_ERR_INVALID_STATE;
     xSemaphoreGive(s_i2c.lock);
     return err;
 }
@@ -266,8 +266,8 @@ esp_err_t app_i2c_read_reg(uint8_t addr, uint8_t reg, uint16_t reg_width,
     const size_t reg_len = reg_bytes(reg, reg_width, reg_wire);
     xSemaphoreTake(s_i2c.lock, portMAX_DELAY);
     const esp_err_t err = s_i2c.bus != NULL
-                              ? run_transfer(APP_I2C_OP_READ_REG, addr, reg_wire, reg_len, out, len)
-                              : ESP_ERR_INVALID_STATE;
+                          ? run_transfer(APP_I2C_OP_READ_REG, addr, reg_wire, reg_len, out, len)
+                          : ESP_ERR_INVALID_STATE;
     xSemaphoreGive(s_i2c.lock);
     return err;
 }

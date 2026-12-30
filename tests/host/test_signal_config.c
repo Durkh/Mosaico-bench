@@ -177,7 +177,9 @@ esp_err_t rmt_new_tx_channel(const rmt_tx_channel_config_t *cfg, rmt_channel_han
     CHECK(cfg->gpio_num == 38);
     CHECK(cfg->resolution_hz == 1000000); /* 1 tick = 1 us, as documented. */
     CHECK(cfg->flags.with_dma);           /* The symbol buffer outgrows the memory. */
-    s_tx_chan = (struct idf_rmt_channel) { .tx = true };
+    s_tx_chan = (struct idf_rmt_channel) {
+        .tx = true
+    };
     *out = &s_tx_chan;
     return ESP_OK;
 }
@@ -228,7 +230,9 @@ esp_err_t rmt_disable(rmt_channel_handle_t channel)
 esp_err_t rmt_del_channel(rmt_channel_handle_t channel)
 {
     CHECK(channel == &s_tx_chan || channel == &s_rx_chan);
-    *channel = (struct idf_rmt_channel) { 0 };
+    *channel = (struct idf_rmt_channel) {
+        0
+    };
     return ESP_OK;
 }
 
@@ -297,7 +301,9 @@ esp_err_t gptimer_new_timer(const gptimer_config_t *cfg, gptimer_handle_t *out)
     CHECK(cfg->clk_src == GPTIMER_CLK_SRC_DEFAULT);
     CHECK(cfg->direction == GPTIMER_COUNT_UP);
     CHECK(cfg->resolution_hz == 1000000); /* 1 count = 1 us, matching the windows. */
-    s_gate_obj = (struct idf_gptimer) { 0 };
+    s_gate_obj = (struct idf_gptimer) {
+        0
+    };
     *out = &s_gate_obj;
     return ESP_OK;
 }
@@ -305,7 +311,9 @@ esp_err_t gptimer_new_timer(const gptimer_config_t *cfg, gptimer_handle_t *out)
 esp_err_t gptimer_del_timer(gptimer_handle_t timer)
 {
     CHECK(timer == &s_gate_obj);
-    *timer = (struct idf_gptimer) { 0 };
+    *timer = (struct idf_gptimer) {
+        0
+    };
     return ESP_OK;
 }
 
@@ -409,7 +417,9 @@ static void test_pattern_rows(void)
     static const app_sig_run_t one[1] = { { 1, 10 } };
     static app_sig_run_t many[257];
     for (size_t i = 0; i < 257; i++) {
-        many[i] = (app_sig_run_t) { .level = 1, .duration_us = 1 };
+        many[i] = (app_sig_run_t) {
+            .level = 1, .duration_us = 1
+        };
     }
     CHECK(app_signal_pattern_valid(one, 1));
     CHECK(!app_signal_pattern_valid(NULL, 0));
@@ -611,7 +621,9 @@ static void test_rmt_pattern_records(void)
 
     static app_sig_run_t big[257];
     for (size_t i = 0; i < 257; i++) {
-        big[i] = (app_sig_run_t) { .level = (uint8_t)(!(i & 1)), .duration_us = 3906 };
+        big[i] = (app_sig_run_t) {
+            .level = (uint8_t)(!(i & 1)), .duration_us = 3906
+        };
     }
     CHECK(app_signal_pattern_set(big, 256, 1) == ESP_OK);
     CHECK(!app_signal_pattern_valid(big, 257)); /* The run bound holds at 256. */

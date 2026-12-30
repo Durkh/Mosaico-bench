@@ -102,7 +102,7 @@ static esp_err_t get_bool(const cJSON *root, const char *key, bool *out)
 
 /* Appends one piece to the data buffer; fails when it would not fit. */
 static esp_err_t data_append(char *data, size_t cap, size_t *len, const char *fmt, ...)
-    __attribute__((format(printf, 4, 5)));
+__attribute__((format(printf, 4, 5)));
 
 static esp_err_t data_append(char *data, size_t cap, size_t *len, const char *fmt, ...)
 {
@@ -145,12 +145,12 @@ static esp_err_t web_state(char *data, size_t cap)
                                (unsigned long)st.autolog_ms));
     for (uint8_t ch = 0; ch < APP_ADC_CHANNEL_COUNT; ch++) {
         DATA_OR_RETURN(data_append(
-            data, cap, &len,
-            "%s{\"mv\":%d,\"min\":%d,\"max\":%d,\"mean\":%d,\"on\":%s,\"hold\":%s,\"active\":%s}",
-            ch ? "," : "", (int)st.ch[ch].mv, (int)st.ch[ch].min_mv, (int)st.ch[ch].max_mv,
-            (int)st.ch[ch].mean_mv,
-            st.ch[ch].enabled ? "true" : "false", st.ch[ch].hold ? "true" : "false",
-            st.ch[ch].active ? "true" : "false"));
+                           data, cap, &len,
+                           "%s{\"mv\":%d,\"min\":%d,\"max\":%d,\"mean\":%d,\"on\":%s,\"hold\":%s,\"active\":%s}",
+                           ch ? "," : "", (int)st.ch[ch].mv, (int)st.ch[ch].min_mv, (int)st.ch[ch].max_mv,
+                           (int)st.ch[ch].mean_mv,
+                           st.ch[ch].enabled ? "true" : "false", st.ch[ch].hold ? "true" : "false",
+                           st.ch[ch].active ? "true" : "false"));
     }
     return data_append(data, cap, &len, "]}");
 }
@@ -218,7 +218,7 @@ static esp_err_t web_channel_bool(const cJSON *root, esp_err_t (*set)(uint8_t, b
     long ch = -1;
     bool on = false;
     if (get_number(root, "ch", &ch) != ESP_OK || get_bool(root, "on", &on) != ESP_OK ||
-        ch < 0 || ch > 255) {
+            ch < 0 || ch > 255) {
         return ESP_ERR_INVALID_ARG;
     }
     return set((uint8_t)ch, on);
@@ -242,12 +242,12 @@ static esp_err_t web_capture_arm(const cJSON *root, char *data, size_t cap)
 {
     long channel = -1, level = -1, edge = -1, pre = -1, post = -1;
     if (get_number(root, "channel", &channel) != ESP_OK || get_number(root, "level", &level) != ESP_OK ||
-        get_number(root, "edge", &edge) != ESP_OK || get_number(root, "pre", &pre) != ESP_OK ||
-        get_number(root, "post", &post) != ESP_OK) {
+            get_number(root, "edge", &edge) != ESP_OK || get_number(root, "pre", &pre) != ESP_OK ||
+            get_number(root, "post", &post) != ESP_OK) {
         return ESP_ERR_INVALID_ARG;
     }
     if (channel < 0 || channel > 255 || level < 0 || level > 65535 || edge < 0 || edge > 1 ||
-        pre < 0 || pre > WEB_WINDOW_MAX || post < 0 || post > WEB_WINDOW_MAX) {
+            pre < 0 || pre > WEB_WINDOW_MAX || post < 0 || post > WEB_WINDOW_MAX) {
         return ESP_ERR_INVALID_ARG;
     }
     const app_adc_trigger_t trig = {
@@ -321,7 +321,9 @@ static esp_err_t web_capture_read(struct app_web_viewer *viewer, char *data, siz
     if (slot == NULL) {
         return ESP_ERR_INVALID_STATE; /* No slot free; the table is all active. */
     }
-    *slot = (struct stream_slot) { .viewer = viewer, .active = true };
+    *slot = (struct stream_slot) {
+        .viewer = viewer, .active = true
+    };
     /* Best effort: an ARMED/CAPTURING capture streams when it completes; an IDLE
      * one (never armed, or the tool stopped) ends the stream at once. */
     (void)app_adc_capture_restart();

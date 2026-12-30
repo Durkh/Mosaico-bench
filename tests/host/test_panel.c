@@ -238,7 +238,7 @@ static struct {
     /* The I2C tool's fake: the ports record what they were asked, and a read
      * transfer answers from the scripted i2c_read_bytes. */
     esp_err_t i2c_start_result, i2c_stop_result, i2c_scan_result, i2c_rate_result,
-        i2c_transfer_result;
+              i2c_transfer_result;
     int i2c_starts, i2c_stops, i2c_scan_requests, i2c_transfers;
     uint32_t i2c_rate;
     uint8_t i2c_op, i2c_addr, i2c_reg;
@@ -250,7 +250,7 @@ static struct {
     /* The SPI tool's fake: the ports record what they were asked, a read answers
      * from the scripted spi_read_bytes, and the ID tap answers from spi_jedec_id. */
     esp_err_t spi_start_result, spi_stop_result, spi_jedec_result, spi_clock_result,
-        spi_read_result, spi_program_result, spi_erase_sector_result, spi_erase_chip_result;
+              spi_read_result, spi_program_result, spi_erase_sector_result, spi_erase_chip_result;
     int spi_starts, spi_stops, spi_jedecs, spi_clocks, spi_reads, spi_programs,
         spi_erase_sectors, spi_erase_chips;
     uint32_t spi_clock, spi_read_addr, spi_erase_addr, spi_program_addr, spi_program_len;
@@ -265,7 +265,7 @@ static struct {
      * settings to the status at once, as the driver does on the device; the
      * live values and the capture counters are scripted through the status. */
     esp_err_t adc_start_result, adc_stop_result, adc_rate_result, adc_averaging_result,
-        adc_channel_result, adc_hold_result, adc_arm_result, adc_capture_stop_result;
+              adc_channel_result, adc_hold_result, adc_arm_result, adc_capture_stop_result;
     int adc_starts, adc_stops, adc_rates, adc_averagings, adc_channels, adc_holds,
         adc_arms, adc_capture_stops;
     uint32_t adc_last_rate;
@@ -275,7 +275,7 @@ static struct {
      * result to the status at once, as the service does on the device; the mode,
      * the PWM pair and the pattern live in the status. */
     esp_err_t signal_start_result, signal_stop_result, signal_set_mode_result,
-        signal_pwm_set_result;
+              signal_pwm_set_result;
     int signal_starts, signal_stops, signal_modes, signal_pwm_sets;
     app_sig_mode_t signal_last_mode;
     uint32_t signal_last_freq, signal_last_duty;
@@ -1088,7 +1088,7 @@ static void test_settings_shown_are_those_in_force(void)
     device.status.uart = device.asked;
     ticks(STATUS_TICKS);
     CHECK(VISIBLE(GSP_UART_BIND_ON_BAUD_9600) && VISIBLE(GSP_UART_BIND_ON_PARITY_EVEN) &&
-            !VISIBLE(GSP_UART_BIND_ON_BAUD_115200));
+          !VISIBLE(GSP_UART_BIND_ON_BAUD_115200));
     CHECK_TEXT(TEXT(GSP_UART_BIND_SERIAL_TITLE), "9600 8E1");
 
     /* Once in force, the request no longer hides changes made on the web page. */
@@ -2109,7 +2109,9 @@ static void test_wiring_table_colors(void)
 {
     start(sizeof(ring));
     give_tool(&device.status.tools[APP_PIN_TOOL_UART], APP_PIN_TOOL_UART, true, false,
-              (const uint8_t[]) { 10, 11 }, 2);
+    (const uint8_t[]) {
+        10, 11
+    }, 2);
     device.status.ntools = 1;
     change_scene(APP_PANEL_SCENE_SYSTEM);
     ticks(1);
@@ -2130,9 +2132,13 @@ static void test_degraded_adc_renders_owned_by_spi(void)
 {
     start(sizeof(ring));
     give_tool(&device.status.tools[APP_PIN_TOOL_UART], APP_PIN_TOOL_UART, true, false,
-              (const uint8_t[]) { 10, 11 }, 2);
+    (const uint8_t[]) {
+        10, 11
+    }, 2);
     give_tool(&device.status.tools[APP_PIN_TOOL_SPI], APP_PIN_TOOL_SPI, true, false,
-              (const uint8_t[]) { 19, 48, 53, 55 }, 4);
+    (const uint8_t[]) {
+        19, 48, 53, 55
+    }, 4);
     give_tool(&device.status.tools[APP_PIN_TOOL_ADC], APP_PIN_TOOL_ADC, true, true, NULL, 0);
     device.status.ntools = APP_PIN_TOOL_COUNT;
     change_scene(APP_PANEL_SCENE_SYSTEM);
@@ -2160,7 +2166,9 @@ static void test_pin_tap_goes_to_the_owning_scene(void)
 {
     start(sizeof(ring));
     give_tool(&device.status.tools[APP_PIN_TOOL_UART], APP_PIN_TOOL_UART, true, false,
-              (const uint8_t[]) { 10, 11 }, 2);
+    (const uint8_t[]) {
+        10, 11
+    }, 2);
     device.status.ntools = 1;
     change_scene(APP_PANEL_SCENE_SYSTEM);
     ticks(1);
@@ -2176,7 +2184,9 @@ static void test_pin_tap_prefers_the_snapshot_holder(void)
 {
     start(sizeof(ring));
     give_tool(&device.status.tools[APP_PIN_TOOL_SPI], APP_PIN_TOOL_SPI, true, false,
-              (const uint8_t[]) { 10, 19, 48, 53, 55 }, 5);
+    (const uint8_t[]) {
+        10, 19, 48, 53, 55
+    }, 5);
     device.status.ntools = APP_PIN_TOOL_COUNT;
     change_scene(APP_PANEL_SCENE_SYSTEM);
     ticks(1);
@@ -2257,9 +2267,13 @@ static void test_run_rows_list_the_running_tools(void)
 {
     start(sizeof(ring));
     give_tool(&device.status.tools[APP_PIN_TOOL_UART], APP_PIN_TOOL_UART, true, false,
-              (const uint8_t[]) { 10, 11 }, 2);
+    (const uint8_t[]) {
+        10, 11
+    }, 2);
     give_tool(&device.status.tools[APP_PIN_TOOL_I2C], APP_PIN_TOOL_I2C, true, false,
-              (const uint8_t[]) { 0, 1 }, 2);
+    (const uint8_t[]) {
+        0, 1
+    }, 2);
     give_tool(&device.status.tools[APP_PIN_TOOL_ADC], APP_PIN_TOOL_ADC, true, true, NULL, 0);
     device.status.ntools = APP_PIN_TOOL_COUNT;
     change_scene(APP_PANEL_SCENE_SYSTEM);
@@ -2392,7 +2406,7 @@ static void test_credentials_go_with_their_network(void)
     ticks(STATUS_TICKS); /* The state change is seen; the code is forgotten. */
     CHECK(device.retries == 0);
     CHECK(VISIBLE(GSP_SYSTEM_BIND_NET_MESSAGE) && !VISIBLE(GSP_SYSTEM_BIND_NET_DETAILS) &&
-            !VISIBLE(GSP_SYSTEM_BIND_NET_RETRY));
+          !VISIBLE(GSP_SYSTEM_BIND_NET_RETRY));
     CHECK_TEXT(TEXT(GSP_SYSTEM_BIND_NET_NAME), "Caf?");
     CHECK(gsp.blanks == 1);
     finish_image(GSP_OK);

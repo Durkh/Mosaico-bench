@@ -65,7 +65,7 @@ static void test_toggle_never_leaves_the_two_states(void)
      * somehow holds neither is normalised by the next toggle. */
     for (int start = 0; start < 4; start++) {
         app_chrome_state_t state = start < 2 ? (app_chrome_state_t)start
-                                             : (app_chrome_state_t)(100 + start);
+                                   : (app_chrome_state_t)(100 + start);
         for (int n = 0; n < 6; n++) {
             app_panel_chrome_apply(&state, APP_CHROME_TOGGLE);
             CHECK(state == APP_CHROME_STRIP || state == APP_CHROME_KEYS);

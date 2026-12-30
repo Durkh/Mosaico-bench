@@ -421,7 +421,7 @@ static void produce(esp_gsp_handle_t ui, void *ctx)
         (void)app_panel_post_button(device.panel, device.sim_button);
         fprintf(stderr, "panel_backend: BENCH_SIM_BUTTON %s\n",
                 device.sim_button == APP_CHROME_TOGGLE ? "short -> toggle chrome"
-                                                       : "long -> uart home");
+                : "long -> uart home");
     }
     advance_net();
 }
@@ -528,8 +528,8 @@ static esp_err_t port_scene_goto(void *ctx, int scene)
     fprintf(stderr, "panel_backend: goto scene %d\n", scene);
     /* The owner picks the transition; the bundle swipes horizontally. */
     return esp_gsp_goto_scene(device.ui, (uint16_t)scene, ESP_GSP_SLIDE_LEFT) == ESP_GSP_OK
-               ? ESP_OK
-               : ESP_FAIL;
+           ? ESP_OK
+           : ESP_FAIL;
 }
 
 static void port_scene_changed(void *ctx, int scene)
@@ -620,15 +620,15 @@ static esp_err_t port_i2c_transfer(void *ctx, app_i2c_transfer_t *request)
     char line[96];
     size_t used = (size_t)snprintf(line, sizeof(line), "panel_backend: i2c %s 0x%02X len %u:",
                                    writes
-                                       ? (request->op == APP_I2C_OP_WRITE ? "write" : "write-reg")
-                                       : (request->op == APP_I2C_OP_READ ? "read" : "read-reg"),
+                                   ? (request->op == APP_I2C_OP_WRITE ? "write" : "write-reg")
+                                   : (request->op == APP_I2C_OP_READ ? "read" : "read-reg"),
                                    request->addr, request->len);
     uint8_t payload[17]; /* A register byte, then the data the wire saw. */
     size_t payload_len = 0;
     if (writes) {
         const size_t n = request->len < sizeof(device.i2c.echo)
-                             ? request->len
-                             : sizeof(device.i2c.echo);
+                         ? request->len
+                         : sizeof(device.i2c.echo);
         memcpy(device.i2c.echo, request->data, n);
         device.i2c.echo_len = n;
         if (request->op == APP_I2C_OP_WRITE_REG) {
@@ -835,7 +835,7 @@ static esp_err_t port_adc_capture_arm(void *ctx)
         return ESP_ERR_INVALID_STATE;
     }
     if (device.adc.capture_state == APP_ADC_CAPTURE_ARMED ||
-        device.adc.capture_state == APP_ADC_CAPTURE_CAPTURING) {
+            device.adc.capture_state == APP_ADC_CAPTURE_CAPTURING) {
         return ESP_ERR_INVALID_STATE;
     }
     bool granted[APP_ADC_CHANNEL_COUNT];
@@ -861,7 +861,7 @@ static esp_err_t port_adc_capture_arm(void *ctx)
 static esp_err_t port_adc_capture_stop(void *ctx)
 {
     if (device.adc.capture_state != APP_ADC_CAPTURE_ARMED &&
-        device.adc.capture_state != APP_ADC_CAPTURE_CAPTURING) {
+            device.adc.capture_state != APP_ADC_CAPTURE_CAPTURING) {
         return ESP_ERR_INVALID_STATE;
     }
     const bool was_capturing = device.adc.capture_state == APP_ADC_CAPTURE_CAPTURING;
@@ -928,7 +928,7 @@ static esp_err_t port_signal_set_mode(void *ctx, app_sig_mode_t mode)
 static esp_err_t port_signal_pwm_set(void *ctx, uint32_t freq_hz, uint32_t duty_millipct)
 {
     if (freq_hz < APP_SIG_FREQ_MIN_HZ || freq_hz > APP_SIG_FREQ_MAX_HZ ||
-        duty_millipct > APP_SIG_DUTY_MAX_MILLIPCT) {
+            duty_millipct > APP_SIG_DUTY_MAX_MILLIPCT) {
         return ESP_ERR_INVALID_ARG;
     }
     fprintf(stderr, "panel_backend: signal pwm %" PRIu32 " Hz, %" PRIu32 "/1000 %%\n",
@@ -1021,7 +1021,7 @@ static void script_tool(const char *entry)
         return;
     }
     if (strcmp(mode, "degraded") == 0 && tool == APP_PIN_TOOL_ADC &&
-        !app_pins_is_running(APP_PIN_TOOL_SPI)) {
+            !app_pins_is_running(APP_PIN_TOOL_SPI)) {
         start_tool(APP_PIN_TOOL_SPI); /* the only holder of the ADC's optional pins */
     } else if (strcmp(mode, "run") != 0 && strcmp(mode, "degraded") != 0) {
         fprintf(stderr, "panel_backend: BENCH_SIM_TOOLS: bad mode '%s' for %s\n", mode, name);

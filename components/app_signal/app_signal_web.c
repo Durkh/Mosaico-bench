@@ -57,7 +57,7 @@ static esp_err_t get_number(const cJSON *root, const char *key, long *out)
 
 /* Appends one piece to the data buffer; fails when it would not fit. */
 static esp_err_t data_append(char *data, size_t cap, size_t *len, const char *fmt, ...)
-    __attribute__((format(printf, 4, 5)));
+__attribute__((format(printf, 4, 5)));
 
 static esp_err_t data_append(char *data, size_t cap, size_t *len, const char *fmt, ...)
 {
@@ -100,7 +100,7 @@ static esp_err_t web_set_mode(const cJSON *root, char *data, size_t cap)
 {
     long mode = -1;
     if (get_number(root, "mode", &mode) != ESP_OK || mode < APP_SIG_MODE_PWM ||
-        mode > APP_SIG_MODE_RMT) {
+            mode > APP_SIG_MODE_RMT) {
         return ESP_ERR_INVALID_ARG;
     }
     const esp_err_t err = app_signal_set_mode((app_sig_mode_t)mode);
@@ -118,7 +118,7 @@ static esp_err_t web_set_pwm(const cJSON *root, char *data, size_t cap)
 {
     long freq = -1, duty = -1;
     if (get_number(root, "freq_hz", &freq) != ESP_OK ||
-        get_number(root, "duty_millipct", &duty) != ESP_OK) {
+            get_number(root, "duty_millipct", &duty) != ESP_OK) {
         return ESP_ERR_INVALID_ARG;
     }
     const esp_err_t err = app_signal_pwm_set((uint32_t)freq, (uint32_t)duty);
@@ -157,8 +157,8 @@ static esp_err_t web_pattern_set(const cJSON *root, char *data, size_t cap)
         const cJSON *item = cJSON_GetArrayItem(runs, i);
         long level = -1, us = -1;
         if (!cJSON_IsObject(item) || get_number(item, "level", &level) != ESP_OK ||
-            get_number(item, "us", &us) != ESP_OK || level < 0 || level > 1 ||
-            us < 1 || us > 0x7FFFFFFFL) {
+                get_number(item, "us", &us) != ESP_OK || level < 0 || level > 1 ||
+                us < 1 || us > 0x7FFFFFFFL) {
             err = ESP_ERR_INVALID_ARG;
             break;
         }

@@ -129,18 +129,26 @@ static esp_err_t create_auth(void)
 /* The measurement tools the page may run. The server grants their pins before
  * start and releases them before stop; the tool table must outlive the server. */
 static const app_web_tool_t web_tools[] = {
-    { .name = "i2c", .start = app_i2c_web_start, .stop = app_i2c_web_stop,
-      .op = app_i2c_web_op, .ctx = NULL },
-    { .name = "spi", .start = app_spi_web_start, .stop = app_spi_web_stop,
-      .op = app_spi_web_op, .ctx = NULL },
+    {
+        .name = "i2c", .start = app_i2c_web_start, .stop = app_i2c_web_stop,
+        .op = app_i2c_web_op, .ctx = NULL
+    },
+    {
+        .name = "spi", .start = app_spi_web_start, .stop = app_spi_web_stop,
+        .op = app_spi_web_op, .ctx = NULL
+    },
     /* The ADC streams a finished capture to the viewer that asked for it; pump is
      * its streaming hook (see the app_web README, "Tool streaming"). */
-    { .name = "adc", .start = app_adc_web_start, .stop = app_adc_web_stop,
-      .op = app_adc_web_op, .pump = app_adc_web_pump, .ctx = NULL },
+    {
+        .name = "adc", .start = app_adc_web_start, .stop = app_adc_web_stop,
+        .op = app_adc_web_op, .pump = app_adc_web_pump, .ctx = NULL
+    },
     /* The signal tool streams nothing: a PWM output is silent and the frequency
      * readout is polled with the freq_read command, so it has no pump. */
-    { .name = "pwm", .start = app_signal_web_start, .stop = app_signal_web_stop,
-      .op = app_signal_web_op, .ctx = NULL },
+    {
+        .name = "pwm", .start = app_signal_web_start, .stop = app_signal_web_stop,
+        .op = app_signal_web_op, .ctx = NULL
+    },
 };
 
 static void start_web(void)

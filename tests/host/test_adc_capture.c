@@ -164,7 +164,8 @@ static void test_overflow_is_partial_not_silent(void)
     CHECK(app_adc_capture_take(&c, stream, sizeof(stream), &n) == ESP_OK);
     CHECK(n == 8 + 24);
     const uint16_t window[12] = { 1000, 1000, 1000, 1900, 1910, 1920, 1930,
-                                  1940, 1950, 1960, 1970, 1980 };
+                                  1940, 1950, 1960, 1970, 1980
+                                };
     for (size_t i = 0; i < 12; i++) {
         CHECK(stream[8 + i * 2] == (window[i] & 0xFF));
         CHECK(stream[8 + i * 2 + 1] == (window[i] >> 8));

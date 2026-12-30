@@ -81,7 +81,7 @@ static void control_task(void *arg)
         }
         /* The screen shows the state in force, so a failure is seen as no change. */
         const esp_err_t err = request.do_break ? app_uart_send_break()
-                                               : app_uart_apply(&request.settings);
+                              : app_uart_apply(&request.settings);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "serial %s not completed: %s",
                      request.do_break ? "break" : "settings", esp_err_to_name(err));
@@ -116,8 +116,8 @@ static esp_err_t scene_goto(void *ctx, int scene)
     }
     /* The owner picks the transition; the bundle swipes horizontally. */
     return esp_gsp_goto_scene(ports->ui, (uint16_t)scene, ESP_GSP_SLIDE_LEFT) == ESP_GSP_OK
-               ? ESP_OK
-               : ESP_FAIL;
+           ? ESP_OK
+           : ESP_FAIL;
 }
 
 static void scene_changed(void *ctx, int scene)

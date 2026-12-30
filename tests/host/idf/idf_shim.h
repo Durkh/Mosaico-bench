@@ -303,7 +303,7 @@ typedef struct {
     uint32_t max_store_buf_size;
     uint32_t conv_frame_size;
     struct {
-        uint32_t flush_pool:1;
+        uint32_t flush_pool: 1;
     } flags;
 } adc_continuous_handle_cfg_t;
 

@@ -44,3 +44,14 @@ explains the fault and formats only after the user confirms.
 Declare CMake dependencies explicitly and run focused behavior checks. Device
 operations use the consuming workspace's `mosaico.py`; preserve credentials,
 identity and user data.
+
+# Project records
+
+Keep every project document inside this project directory and tracked by git.
+The surrounding workspace repository mirrors an upstream repository and is not
+the place for project notes or commits.
+
+Commit project changes frequently, even partial or unverified work: a commit
+can always be squashed or amended later, but untracked work cannot be
+recovered. Create a branch before committing work that is not ready to land,
+and save a commit before risky operations.

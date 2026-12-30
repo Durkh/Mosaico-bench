@@ -24,6 +24,10 @@ The Wi-Fi blocker is fixed and the clean firmware is on the board:
   CLARO_206EB6` → `sta ip: 192.168.0.214` → `joined the saved network`. Web UI answers
   `HTTP 200`. The Wi-Fi ring fix is `RX 4 / BA_WIN 8 / TX 2 / MGMT 8` (see the comment
   block in `sdkconfig.defaults`).
+- The scene-indicator fix is on the board too (deployed via `iris system-update` and
+  verified in a device screenshot): the UART run marker is hidden, so UART shows only
+  `dot_0` lit, and the System scene dots match the other scenes. Note: scene JSON ships
+  in the `ui_apps` partition — `iris app-update` alone will not deliver UI changes.
 
 So the Wi-Fi-dependent checks below are **unblocked** — they were skipped earlier only at
 your request, not because they failed. You still need to perform them yourself.
@@ -66,7 +70,8 @@ check** that re-verifies the stage-1 behaviour on hardware.
 ## Stage-2 UI on the device (quick — do first)
 
 The stage-2 chrome fixes: soft keys now live in the top strip area (in place, not
-hide/show over the bottom), and the slide-indicator dots use the `#2A2825` family. Verify
+hide/show over the bottom), the slide-indicator dots use the `#2A2825` family, and
+the UART run marker is hidden so exactly one dot lights per scene. Verify
 on the board; short-press the **AI button** to flip the chrome between its two states.
 
 - [ ] **Soft keys at the top.** Short-press the AI button once, then again.
@@ -74,10 +79,13 @@ on the board; short-press the **AI button** to flip the chrome between its two s
       reverse; in the soft-keys state they sit in the **top** strip area (where the status
       strip was), not at the bottom; the scene never changes on a short press.
       Result:
-- [ ] **Slide-indicator dots.** Look at the scene-indicator dots (bottom-left of the
-      screen) and swipe through the scenes UART → I2C → SPI → ADC → PWM → System.
-      Pass: dots are the dark `#2A2825`-family colour (not the old light/placeholder), the
-      active dot tracks the current scene, and swiping moves one scene per swipe.
+- [ ] **Slide-indicator dots.** Look at the scene-indicator dots in the **top** status
+      strip (just left of centre, beside the run marker) and swipe through the scenes
+      UART → I2C → SPI → ADC → PWM → System.
+      Pass: dots are the dark `#2A2825`-family colour (not the old light/placeholder),
+      exactly one dot lights — the current scene's — the run marker beside the dots
+      stays hidden in every scene (including UART), and swiping moves one scene per
+      swipe.
       Result:
 - [ ] **Bench UI intact.** Open all views and confirm nothing is cut by the round corners
       and single-row updates leave no torn lines (re-confirms §2.1 after the stage-2 UI

@@ -184,6 +184,32 @@ static void test_write_reg_8bit_full_payload_is_recorded(void)
     check_recorded(APP_I2C_OP_WRITE_REG, 0x0050, 1 + sizeof(data), payload);
 }
 
+/* A 16-bit register above 0xFF puts both bytes on the wire, little-endian. */
+static void test_write_reg_16bit_carries_the_high_byte(void)
+{
+    const uint8_t data[2] = { 0xCE, 0xFA };
+    const uint8_t payload[4] = { 0x34, 0x12, 0xCE, 0xFA };
+
+    CHECK(app_i2c_write_reg(0x50, 0x1234, 16, data, sizeof(data)) == ESP_OK);
+    CHECK(fake.tx_len == sizeof(payload));
+    CHECK(memcmp(fake.tx, payload, sizeof(payload)) == 0);
+    check_recorded(APP_I2C_OP_WRITE_REG, 0x0050, sizeof(payload), payload);
+}
+
+/* An 8-bit width cannot name a register above 0xFF: refused with an error,
+ * not truncated, and nothing is recorded for the refusal. */
+static void test_reg_above_0xff_is_refused_at_8bit_width(void)
+{
+    uint8_t data[2] = { 0xA5, 0xA5 };
+    uint8_t out[2];
+    CHECK(app_i2c_write_reg(0x50, 0x100, 8, data, sizeof(data)) == ESP_ERR_INVALID_ARG);
+    CHECK(app_i2c_write_reg(0x50, 0xFFFF, 8, data, sizeof(data)) == ESP_ERR_INVALID_ARG);
+    CHECK(app_i2c_read_reg(0x50, 0x1234, 8, out, sizeof(out)) == ESP_ERR_INVALID_ARG);
+    app_record_entry_t entry;
+    uint8_t buf[APP_RECORD_MAX_PAYLOAD];
+    CHECK(app_record_read(s_record, s_cursor, &entry, buf, sizeof(buf)) == ESP_ERR_NOT_FOUND);
+}
+
 /* Over-limit lengths are refused with an error before the bus is touched, and
  * nothing is recorded for them — not silently dropped after the fact. */
 static void test_over_limit_payload_is_refused_not_recorded(void)
@@ -206,6 +232,8 @@ int main(void)
     CHECK(app_i2c_start() == ESP_OK); /* Takes the {0,1} grant and brings the fake bus up. */
     RUN_TEST(test_write_reg_16bit_full_payload_is_recorded);
     RUN_TEST(test_write_reg_8bit_full_payload_is_recorded);
+    RUN_TEST(test_write_reg_16bit_carries_the_high_byte);
+    RUN_TEST(test_reg_above_0xff_is_refused_at_8bit_width);
     RUN_TEST(test_over_limit_payload_is_refused_not_recorded);
     CHECK(app_i2c_stop() == ESP_OK);
     return 0;

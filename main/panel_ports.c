@@ -2,6 +2,7 @@
 /* The screen's ports run on its UI loop, so nothing here may wait for long. */
 #include "panel_ports.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 
 #include "app_adc.h"
@@ -20,6 +21,8 @@
 
 #define APPLY_STACK_SIZE  4096 /* Settings are saved to NVS on this stack. */
 #define APPLY_PRIORITY    4
+#define ERASE_STACK_SIZE  4096 /* Matches the apply task; the erase path itself moves only small frames. */
+#define ERASE_PRIORITY    4
 #define QR_MAX_VERSION    10 /* 57 x 57 modules, the most the panel accepts. */
 #define QR_BUFFER_SIZE    qrcodegen_BUFFER_LEN_FOR_VERSION(QR_MAX_VERSION)
 
@@ -44,6 +47,8 @@ typedef struct {
     esp_gsp_handle_t ui;
     app_auth_handle_t auth;
     QueueHandle_t control;          /* One slot; a newer request replaces a waiting one. */
+    QueueHandle_t erase;            /* One slot for the chip erase, kept apart from control so a UART change cannot replace it. */
+    atomic_bool erase_busy;         /* A chip erase is queued or running; the status shows it busy from the tap. */
     uint8_t qr[QR_BUFFER_SIZE];     /* UI loop only, as is the next; cleared after use. */
     uint8_t qr_work[QR_BUFFER_SIZE];
 } panel_ports_t;
@@ -57,6 +62,11 @@ static void status(void *ctx, app_panel_status_t *out)
     out->uart = app_uart_get_settings();
     app_i2c_snapshot(&out->i2c);
     app_spi_snapshot(&out->spi);
+    /* The queued erase shows busy from the tap, before the erase task reaches
+     * the driver; the driver's own flag takes over while the erase runs. */
+    if (atomic_load(&ports->erase_busy)) {
+        out->spi.erasing = true;
+    }
     app_adc_snapshot(&out->adc);
     app_signal_snapshot(&out->sig);
     out->rx_bytes = stats.rx_bytes;
@@ -85,6 +95,25 @@ static void control_task(void *arg)
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "serial %s not completed: %s",
                      request.do_break ? "break" : "settings", esp_err_to_name(err));
+        }
+    }
+}
+
+/* The chip erase runs here, not on the UI loop: it can hold the bus for
+ * minutes. erase_busy rides the status from the tap until the driver finishes,
+ * so the panel's "Erasing..." resolves on a status tick, never early. */
+static void erase_task(void *arg)
+{
+    panel_ports_t *ports = arg;
+    while (true) {
+        uint8_t confirmed;
+        if (xQueueReceive(ports->erase, &confirmed, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        const esp_err_t err = app_spi_erase_chip(confirmed != 0);
+        atomic_store(&ports->erase_busy, false);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "chip erase not completed: %s", esp_err_to_name(err));
         }
     }
 }
@@ -194,8 +223,10 @@ static esp_err_t i2c_transfer(void *ctx, app_i2c_transfer_t *request)
 }
 
 /* The SPI service runs synchronously on the caller's task and takes no context;
- * the ports only forward. An erase holds the UI loop until the flash reports
- * ready, which the scene confirms before it starts. */
+ * the ports only forward — except the chip erase, which erase_task() runs: a
+ * chip erase can hold the bus for minutes and the UI loop must not wait for
+ * it. The sector erase stays synchronous — milliseconds — and the scene
+ * confirms it before it starts. */
 static esp_err_t spi_start(void *ctx)
 {
     (void)ctx;
@@ -246,8 +277,13 @@ static esp_err_t spi_erase_sector(void *ctx, uint32_t addr)
 
 static esp_err_t spi_erase_chip(void *ctx, bool confirmed)
 {
-    (void)ctx;
-    return app_spi_erase_chip(confirmed);
+    panel_ports_t *ports = ctx;
+    const uint8_t request = confirmed ? 1u : 0u;
+    /* Busy first, so a status between the queue send and the task's start still
+     * shows the erase running; the driver's flag takes over from there. */
+    atomic_store(&ports->erase_busy, true);
+    (void)xQueueOverwrite(ports->erase, &request); /* Always succeeds; the panel queues one erase at a time. */
+    return ESP_OK;
 }
 
 /* The ADC driver takes no context; the ports only forward. A start against a
@@ -396,9 +432,19 @@ esp_err_t panel_ports_create(esp_gsp_handle_t ui, app_record_handle_t record,
     if (!ports->control) {
         goto free_ports;
     }
+    ports->erase = xQueueCreate(1, sizeof(uint8_t));
+    if (!ports->erase) {
+        goto delete_control;
+    }
+    TaskHandle_t erase_handle = NULL;
+    if (xTaskCreate(erase_task, "panel_erase", ERASE_STACK_SIZE, ports, ERASE_PRIORITY,
+                    &erase_handle) != pdPASS) {
+        goto delete_erase;
+    }
     if (xTaskCreate(control_task, "panel_apply", APPLY_STACK_SIZE, ports->control,
                     APPLY_PRIORITY, NULL) != pdPASS) {
-        goto delete_queue;
+        vTaskDelete(erase_handle);
+        goto delete_erase;
     }
     *out = (app_panel_ports_t) {
         .ctx = ports,
@@ -441,7 +487,9 @@ esp_err_t panel_ports_create(esp_gsp_handle_t ui, app_record_handle_t record,
     };
     return ESP_OK;
 
-delete_queue:
+delete_erase:
+    vQueueDelete(ports->erase);
+delete_control:
     vQueueDelete(ports->control);
 free_ports:
     free(ports);

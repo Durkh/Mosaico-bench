@@ -384,21 +384,25 @@ static void cx_u32(csv_out_t *c, uint32_t v)
     }
 }
 
-/* Comment lines, then one row per sample: the row index first, then the
- * channel-major planes interleaved back into rows. */
+/* Comment lines (unless with_header is false), then one row per sample: the
+ * row index counting up from first_row, then the channel-major planes
+ * interleaved back into rows. */
 static void csv_body(csv_out_t *c, uint32_t rate, uint8_t channels, uint8_t edge,
-                     uint16_t level, const uint8_t *data, size_t dlen)
+                     uint16_t level, uint32_t first_row, bool with_header,
+                     const uint8_t *data, size_t dlen)
 {
-    cx_str(c, "# rate ");
-    cx_u32(c, rate);
-    cx(c, "\n", 1);
-    cx_str(c, "# trigger level ");
-    cx_u32(c, level);
-    cx_str(c, edge == 0 ? " rising\n" : " falling\n");
+    if (with_header) {
+        cx_str(c, "# rate ");
+        cx_u32(c, rate);
+        cx(c, "\n", 1);
+        cx_str(c, "# trigger level ");
+        cx_u32(c, level);
+        cx_str(c, edge == 0 ? " rising\n" : " falling\n");
+    }
     const size_t rows = dlen / ((size_t)channels * 2); /* adc_header checked whole rows. */
     const size_t plane = rows * 2; /* Bytes of one channel's plane. */
     for (size_t row = 0; row < rows; row++) {
-        cx_u32(c, (uint32_t)row);
+        cx_u32(c, first_row + (uint32_t)row);
         for (uint8_t ch = 0; ch < channels; ch++) {
             cx(c, ",", 1);
             cx_u32(c, get_u16le(data + (size_t)ch * plane + row * 2));
@@ -407,7 +411,8 @@ static void csv_body(csv_out_t *c, uint32_t rate, uint8_t channels, uint8_t edge
     }
 }
 
-size_t app_record_render_csv(const uint8_t *payload, size_t len, char *out, size_t cap)
+size_t app_record_render_csv_at(const uint8_t *payload, size_t len, uint32_t first_row,
+                                bool with_header, char *out, size_t cap)
 {
     uint32_t rate;
     uint8_t channels, edge;
@@ -417,14 +422,19 @@ size_t app_record_render_csv(const uint8_t *payload, size_t len, char *out, size
         return (size_t)ESP_ERR_INVALID_ARG;
     }
     csv_out_t counted = { .out = NULL, .cap = 0, .used = 0 };
-    csv_body(&counted, rate, channels, edge, level, payload + 8, dlen);
+    csv_body(&counted, rate, channels, edge, level, first_row, with_header, payload + 8, dlen);
     if (cap < counted.used) {
         return (size_t)ESP_ERR_INVALID_SIZE;
     }
     csv_out_t written = { .out = out, .cap = cap, .used = 0 };
-    csv_body(&written, rate, channels, edge, level, payload + 8, dlen);
+    csv_body(&written, rate, channels, edge, level, first_row, with_header, payload + 8, dlen);
     if (cap > written.used) {
         out[written.used] = '\0';
     }
     return written.used;
+}
+
+size_t app_record_render_csv(const uint8_t *payload, size_t len, char *out, size_t cap)
+{
+    return app_record_render_csv_at(payload, len, 0, true, out, cap);
 }

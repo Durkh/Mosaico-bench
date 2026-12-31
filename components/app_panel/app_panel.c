@@ -327,6 +327,7 @@ struct app_panel {
     char spi_result[TEXT_SIZE];        /* The main view's last result line. */
     char spi_alert_text[TEXT_SIZE];    /* An op alert's text; alerts keep pointers. */
     bool spi_chip_armed;               /* Erase-chip's first tap; the second one runs it. */
+    bool spi_erase_pending;            /* A chip erase is queued; its result is not in the snapshot yet. */
 
     /* The ADC scene has no editing state; a failed key press waits to be seen,
      * as the other scenes' do. */
@@ -982,6 +983,32 @@ static void want_spi_op_sheet(struct app_panel *panel)
     want_text(panel, TEXT_SPI_LEN, text);
 }
 
+/* The chip erase a tap queued has run: the snapshot holds its result now. */
+static void spi_erase_done(struct app_panel *panel)
+{
+    const uint16_t result = panel->status.spi.erase_result;
+    if (result == ESP_OK) {
+        drop_key_alerts(&panel->spi_alert); /* A success clears the last failure. */
+        snprintf(panel->spi_result, sizeof(panel->spi_result), "chip erased");
+        snprintf(panel->spi_out, sizeof(panel->spi_out), "chip erased");
+        return;
+    }
+    /* NONE means the driver never started the erase — the bus went down between
+     * the tap and the erase task — so the panel says so instead of a code. Both
+     * texts fit the 48-byte sheet line; the result line and the alert share one. */
+    if (result == APP_SPI_ERASE_RESULT_NONE) {
+        snprintf(panel->spi_alert_text, sizeof(panel->spi_alert_text), "Erase not started");
+        snprintf(panel->spi_out, sizeof(panel->spi_out), "Erase not started");
+    } else {
+        snprintf(panel->spi_alert_text, sizeof(panel->spi_alert_text), "Erase failed 0x%03x",
+                 (unsigned)result);
+        snprintf(panel->spi_out, sizeof(panel->spi_out), "Erase failed 0x%03x",
+                 (unsigned)result);
+    }
+    raise_alert(&panel->spi_alert, panel->spi_alert_text);
+    snprintf(panel->spi_result, sizeof(panel->spi_result), "%s", panel->spi_alert_text);
+}
+
 /* The SPI scene: the ID readout, the bus state line and the last result. The run
  * marker and the clock marks follow the snapshot; the sheets open on their taps. */
 static void want_spi(struct app_panel *panel)
@@ -1307,6 +1334,13 @@ static void refresh_status(struct app_panel *panel)
          * still ends here, with its hits already in the snapshot. */
         panel->i2c_scan_pending = false;
         i2c_scan_done(panel);
+    }
+    if (panel->spi_erase_pending && !panel->status.spi.erasing) {
+        /* The erase a tap queued has run; the port's busy flag covers the
+         * handoff from the tap to the erase task, so this fires only once it
+         * is over, with the result already in the snapshot. */
+        panel->spi_erase_pending = false;
+        spi_erase_done(panel);
     }
     want_uart(panel);
     want_net(panel);
@@ -2044,13 +2078,18 @@ static void spi_run_action(struct app_panel *panel)
 }
 
 /* Erase-chip is the op sheet's destructive key and needs a confirmation: the
- * first tap arms it and says so, the second one runs it; a mode change, a sheet
- * close or any other opening disarms it. The screen is held while the flash
- * erases, which for a whole chip can take minutes. */
+ * first tap arms it and says so, the second one queues it; a mode change, a
+ * sheet close or any other opening disarms it. The queueing port returns at
+ * once — the erase runs on the owner's task — and the result line says so until
+ * the next status resolves it, which for a whole chip can take minutes. */
 static void spi_chip_action(struct app_panel *panel)
 {
     if (!panel->status.spi.running) {
         raise_alert(&panel->spi_alert, "Start the bus first");
+        return;
+    }
+    if (panel->spi_erase_pending) {
+        raise_alert(&panel->spi_alert, "Already erasing");
         return;
     }
     if (!panel->spi_chip_armed) {
@@ -2066,9 +2105,10 @@ static void spi_chip_action(struct app_panel *panel)
         raise_alert(&panel->spi_alert, panel->spi_alert_text);
         return;
     }
+    panel->spi_erase_pending = true;
     drop_key_alerts(&panel->spi_alert);
-    snprintf(panel->spi_result, sizeof(panel->spi_result), "chip erased");
-    snprintf(panel->spi_out, sizeof(panel->spi_out), "chip erased");
+    snprintf(panel->spi_result, sizeof(panel->spi_result), "Erasing...");
+    snprintf(panel->spi_out, sizeof(panel->spi_out), "Erasing...");
 }
 
 static void handle_spi_action(struct app_panel *panel, const gsp_spi_call_event_t *call)

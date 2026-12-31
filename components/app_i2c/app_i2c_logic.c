@@ -29,6 +29,11 @@ bool app_i2c_xfer_valid(uint8_t addr, size_t len, uint16_t reg_width)
            (reg_width == 8 || reg_width == 16);
 }
 
+bool app_i2c_reg_valid(uint16_t reg, uint16_t reg_width)
+{
+    return reg_width == 16 || reg <= 0xFF;
+}
+
 void app_i2c_op_header(uint8_t op, uint16_t addr, uint16_t len, uint16_t result, uint8_t out[8])
 {
     const app_tool_op_t header = {

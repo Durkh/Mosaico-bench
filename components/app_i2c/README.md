@@ -60,8 +60,9 @@ returns `ESP_ERR_INVALID_STATE` or the driver error.
   `ESP_ERR_INVALID_ARG` and record nothing. A down bus returns
   `ESP_ERR_INVALID_STATE`.
 - Register ops send the register address little-endian, then the data, in one
-  repeated start (`i2c_master_transmit_receive`). A `uint8_t` register keeps the
-  address within 0x00..0xFF even at 16-bit width.
+  repeated start (`i2c_master_transmit_receive`). The address spans
+  0x00..0xFFFF; an 8-bit width takes the low byte and refuses a register above
+  0xFF instead of truncating it.
 - Every transfer — scan included — appends one record chunk: the 8-byte op header
   (`app_tool_op_t`: op, addr, len, result, pad) plus the payload (the written bytes,
   the bytes read, the register byte(s) plus data, or the scan's count byte and

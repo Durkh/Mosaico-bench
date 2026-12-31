@@ -118,6 +118,16 @@ void app_record_render_text(uint8_t source, uint8_t kind, const uint8_t *payload
  * arise in practice. */
 size_t app_record_render_csv(const uint8_t *payload, size_t len, char *out, size_t cap);
 
+/* Renders one ADC capture chunk like app_record_render_csv, but numbers the
+ * rows from first_row and leaves out the two comment lines when with_header
+ * is false. The CSV download uses this to stitch a capture that the producer
+ * recorded as several chunks (app_adc slices a long capture into one entry
+ * per chunk) into one table: the first chunk carries the header and row 0,
+ * later chunks continue the indices. The return value and every failure
+ * behave exactly as in app_record_render_csv. */
+size_t app_record_render_csv_at(const uint8_t *payload, size_t len, uint32_t first_row,
+                                bool with_header, char *out, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif

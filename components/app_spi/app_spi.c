@@ -52,6 +52,8 @@ static struct {
     bool have_jedec;
     uint8_t jedec[3];
     uint16_t last_result;
+    bool erasing;          /* A chip erase is running; the snapshot reports it. */
+    uint16_t erase_result; /* APP_SPI_ERASE_RESULT_NONE until a chip erase finishes. */
 } s_spi;
 
 /* The verify scratch and the record chunk are static because one op may move
@@ -188,8 +190,9 @@ static esp_err_t read_locked(uint32_t addr, uint8_t *out, size_t len)
     return err;
 }
 
-/* Polls the status register until the flash reports ready. Erase ops call it
- * after their command; the caller holds the lock. */
+/* Polls the status register until the flash reports ready, the lock held
+ * throughout. The sector erase calls it after its command — milliseconds, so
+ * holding is fine; the chip erase uses wait_ready_released() below. */
 static esp_err_t wait_ready(void)
 {
     const int64_t deadline = esp_timer_get_time() + (int64_t)APP_SPI_ERASE_TIMEOUT_MS * 1000;
@@ -207,6 +210,30 @@ static esp_err_t wait_ready(void)
     return (status & APP_SPI_STATUS_WIP) != 0 ? ESP_ERR_TIMEOUT : ESP_OK;
 }
 
+/* The chip erase's poll loop: like wait_ready(), but the lock drops between
+ * polls. A chip erase can run for minutes; a snapshot or the next op must not
+ * wait for the whole erase, and op_begin() refuses every op while erasing is
+ * set, so nothing else touches the bus between the polls. The caller holds the
+ * lock on entry and on return. */
+static esp_err_t wait_ready_released(void)
+{
+    const int64_t deadline = esp_timer_get_time() + (int64_t)APP_SPI_ERASE_TIMEOUT_MS * 1000;
+    uint8_t status = APP_SPI_STATUS_WIP;
+    while ((status & APP_SPI_STATUS_WIP) != 0 && esp_timer_get_time() < deadline) {
+        xSemaphoreGive(s_spi.lock);
+        vTaskDelay(pdMS_TO_TICKS(APP_SPI_STATUS_POLL_MS));
+        xSemaphoreTake(s_spi.lock, portMAX_DELAY);
+        const uint8_t cmd[2] = { APP_SPI_CMD_READ_STATUS, 0x00 };
+        uint8_t rx[2] = { 0 };
+        const esp_err_t err = transmit(cmd, sizeof(cmd), rx, sizeof(rx));
+        if (err != ESP_OK) {
+            return err;
+        }
+        status = rx[1]; /* The flash drives the status on the second byte time. */
+    }
+    return (status & APP_SPI_STATUS_WIP) != 0 ? ESP_ERR_TIMEOUT : ESP_OK;
+}
+
 /* ---- Lifecycle ---- */
 
 esp_err_t app_spi_setup(app_record_handle_t record)
@@ -220,6 +247,7 @@ esp_err_t app_spi_setup(app_record_handle_t record)
     }
     s_spi.record = record;
     s_spi.clock_hz = APP_SPI_CLOCK_DEFAULT_HZ;
+    s_spi.erase_result = APP_SPI_ERASE_RESULT_NONE;
     return ESP_OK;
 }
 
@@ -266,6 +294,10 @@ esp_err_t app_spi_stop(void)
         xSemaphoreGive(s_spi.lock);
         return ESP_OK; /* Already down; a repeated stop is not an error. */
     }
+    if (s_spi.erasing) {
+        xSemaphoreGive(s_spi.lock);
+        return ESP_ERR_INVALID_STATE; /* The erase owns the bus; it finishes before a stop can run. */
+    }
     (void)gpio_set_level(APP_SPI_PIN_CS, 1); /* Deselected before the bus goes. */
     (void)spi_bus_remove_device(s_spi.dev);
     s_spi.dev = NULL;
@@ -287,6 +319,10 @@ esp_err_t app_spi_set_clock(uint32_t hz)
         return ESP_ERR_INVALID_STATE;
     }
     xSemaphoreTake(s_spi.lock, portMAX_DELAY);
+    if (s_spi.erasing) {
+        xSemaphoreGive(s_spi.lock);
+        return ESP_ERR_INVALID_STATE; /* Re-adding the device mid-erase would pull the bus from under it. */
+    }
     if (s_spi.dev != NULL) {
         /* The clock lives in the device config: re-add the device to apply it. A
          * failure here brings the bus down; the next start() rebuilds it. */
@@ -318,19 +354,28 @@ void app_spi_snapshot(app_spi_state_t *out)
     out->have_jedec = s_spi.have_jedec;
     memcpy(out->jedec, s_spi.jedec, sizeof(out->jedec));
     out->last_result = s_spi.last_result;
+    out->erasing = s_spi.erasing;
+    out->erase_result = s_spi.erase_result;
     xSemaphoreGive(s_spi.lock);
 }
 
 /* ---- Operations ---- */
 
-/* The shared prologue: the lock is held on success and the bus is up. */
+/* The shared prologue: the lock is held on success and the bus is up and idle.
+ * A down or erasing bus gives the lock back, so a refusal cannot wedge every
+ * later op. A chip erase sets erasing before it first drops the lock to poll,
+ * so no other op can slip a command between its status polls. */
 static bool op_begin(void)
 {
     if (s_spi.lock == NULL) {
         return false;
     }
     xSemaphoreTake(s_spi.lock, portMAX_DELAY);
-    return s_spi.dev != NULL;
+    if (s_spi.dev == NULL || s_spi.erasing) {
+        xSemaphoreGive(s_spi.lock);
+        return false;
+    }
+    return true;
 }
 
 static bool op_valid_addr(uint32_t addr)
@@ -445,13 +490,16 @@ esp_err_t app_spi_erase_chip(bool confirmed)
     if (!op_begin()) {
         return ESP_ERR_INVALID_STATE;
     }
+    s_spi.erasing = true; /* The snapshot reports the busy bus; every other op refuses while it is set. */
     uint8_t frame[4];
     app_spi_chip_erase_frame(frame);
     esp_err_t err = transmit(frame, sizeof(frame), NULL, 0);
     if (err == ESP_OK) {
-        err = wait_ready();
+        err = wait_ready_released(); /* The lock drops between polls; the erase must not wedge a snapshot. */
     }
     const uint16_t result = (uint16_t)err;
+    s_spi.erasing = false;
+    s_spi.erase_result = result;
     s_spi.last_result = result;
     record_op(APP_SPI_OP_ERASE_CHIP, 0, result, NULL, 0, true);
     xSemaphoreGive(s_spi.lock);

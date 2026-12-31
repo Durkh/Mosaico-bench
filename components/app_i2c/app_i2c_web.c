@@ -122,15 +122,16 @@ static esp_err_t get_addr(const cJSON *root, uint8_t *out)
     return ESP_OK;
 }
 
-/* A register address, which the interface pins to one byte. */
-static esp_err_t get_reg(const cJSON *root, uint8_t *out)
+/* A register address within the full 16-bit space; the driver refuses an 8-bit
+ * width with a register above 0xFF rather than truncating it. */
+static esp_err_t get_reg(const cJSON *root, uint16_t *out)
 {
     long reg = -1;
     const esp_err_t err = get_number(root, "reg", &reg);
-    if (err != ESP_OK || reg < 0 || reg > 0xFF) {
+    if (err != ESP_OK || reg < 0 || reg > 0xFFFF) {
         return ESP_ERR_INVALID_ARG;
     }
-    *out = (uint8_t)reg;
+    *out = (uint16_t)reg;
     return ESP_OK;
 }
 
@@ -263,7 +264,7 @@ static esp_err_t web_read(const cJSON *root, char *data, size_t cap)
 static esp_err_t web_write_reg(const cJSON *root)
 {
     uint8_t addr = 0;
-    uint8_t reg = 0;
+    uint16_t reg = 0;
     if (get_addr(root, &addr) != ESP_OK || get_reg(root, &reg) != ESP_OK) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -284,7 +285,7 @@ static esp_err_t web_write_reg(const cJSON *root)
 static esp_err_t web_read_reg(const cJSON *root, char *data, size_t cap)
 {
     uint8_t addr = 0;
-    uint8_t reg = 0;
+    uint16_t reg = 0;
     if (get_addr(root, &addr) != ESP_OK || get_reg(root, &reg) != ESP_OK) {
         return ESP_ERR_INVALID_ARG;
     }

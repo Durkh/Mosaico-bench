@@ -51,6 +51,10 @@ typedef struct {
     job_t job;
     bool failed;
     size_t chunk_len;
+    /* Rows written of the capture being stitched; 0 means the next ADC chunk
+     * is its first, comment header and all. Reset per download and by the
+     * "capture done" event. */
+    uint32_t csv_rows;
     uint8_t *chunk;                 /* CHUNK_SIZE bytes, in PSRAM. */
     char *render;                   /* TOOL_RENDER_SIZE bytes, one rendered entry. */
     uint8_t payload[APP_RECORD_MAX_PAYLOAD];
@@ -123,17 +127,31 @@ static const char *const SOURCE_NAMES[] = { "system", "uart", "i2c", "spi", "adc
 static const char GAP_NOTE[] = "# gap: earlier entries were dropped\n";
 
 /* ADC capture chunks become CSV; everything else is a comment, so a hole in
- * the data stays visible and never silent. */
+ * the data stays visible and never silent. A long capture is recorded as one
+ * entry per slice (app_adc's record_window), so the slices are stitched into
+ * one table: the first carries the comment header and row 0, later ones
+ * continue the indices, and the "capture done" event ends the capture so the
+ * next starts over at 0. Where a gap dropped entries, its note above marks
+ * that the indices no longer match the capture's true sample times. */
 static void write_csv_entry(download_t *download, const app_record_entry_t *entry)
 {
     if (entry->flags & APP_RECORD_FLAG_GAP) {
         write_out(download, GAP_NOTE, sizeof(GAP_NOTE) - 1);
     }
+    if (entry->source == APP_RECORD_SRC_ADC && entry->kind == APP_RECORD_KIND_EVENT) {
+        download->csv_rows = 0;
+    }
     if (entry->kind == APP_RECORD_KIND_IN && entry->source == APP_RECORD_SRC_ADC) {
-        const size_t written = app_record_render_csv(download->payload, entry->len,
-                                                     download->render, TOOL_RENDER_SIZE);
+        /* The row count follows the wire contract in app_record_tools.h,
+         * (len - 8) / (2 * channels); a successful render has checked the
+         * header, so channels is nonzero and the rows are whole. */
+        const size_t written = app_record_render_csv_at(download->payload, entry->len,
+                                                        download->csv_rows,
+                                                        download->csv_rows == 0,
+                                                        download->render, TOOL_RENDER_SIZE);
         if (written != (size_t)ESP_ERR_INVALID_SIZE && written != (size_t)ESP_ERR_INVALID_ARG) {
             write_out(download, download->render, written);
+            download->csv_rows += (uint32_t)((entry->len - 8) / ((size_t)download->payload[4] * 2));
             return;
         }
     }
@@ -213,6 +231,7 @@ static void send_file(download_t *download)
     snprintf(disposition, sizeof(disposition), "attachment; filename=\"%s\"", name);
     download->failed = false;
     download->chunk_len = 0;
+    download->csv_rows = 0;
     httpd_resp_set_type(req, type);
     httpd_resp_set_hdr(req, "Content-Disposition", disposition);
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");

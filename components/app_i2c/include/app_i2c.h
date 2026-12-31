@@ -37,7 +37,7 @@ typedef struct {
 typedef struct {
     uint8_t op;         /* APP_I2C_OP_WRITE/READ/WRITE_REG/READ_REG, never SCAN. */
     uint8_t addr;       /* 7-bit target address. */
-    uint8_t reg;        /* Register address, zero-extended to reg_width. */
+    uint16_t reg;       /* Register address; an 8-bit width takes its low byte. */
     uint16_t reg_width; /* 8 or 16. */
     const uint8_t *data;
     size_t len;
@@ -85,13 +85,14 @@ esp_err_t app_i2c_scan_request(void);
 /* Transfers. Each validates its arguments, records one chunk (op header + payload,
  * the result code included) and returns the driver error: a NAK or a timeout is an
  * error, never thrown. len is 1..APP_I2C_MAX_LEN; reg_width is 8 or 16 and the
- * register address goes on the wire little-endian (a uint8_t reg limits it to
- * 0x00..0xFF even at 16-bit width). Register ops use a repeated start. */
+ * register address (0..0xFFFF) goes on the wire little-endian; an 8-bit width
+ * takes the low byte and refuses a register above 0xFF instead of truncating.
+ * Register ops use a repeated start. */
 esp_err_t app_i2c_write(uint8_t addr, const uint8_t *data, size_t len);
 esp_err_t app_i2c_read(uint8_t addr, uint8_t *out, size_t len);
-esp_err_t app_i2c_write_reg(uint8_t addr, uint8_t reg, uint16_t reg_width,
+esp_err_t app_i2c_write_reg(uint8_t addr, uint16_t reg, uint16_t reg_width,
                             const uint8_t *data, size_t len);
-esp_err_t app_i2c_read_reg(uint8_t addr, uint8_t reg, uint16_t reg_width,
+esp_err_t app_i2c_read_reg(uint8_t addr, uint16_t reg, uint16_t reg_width,
                            uint8_t *out, size_t len);
 /* Runs one app_i2c_transfer_t (the device scene's port): the same validation and
  * recording as the four calls above. ESP_ERR_NOT_FOUND for an op outside the four. */

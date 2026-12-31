@@ -82,10 +82,11 @@ typedef struct {
     esp_err_t (*i2c_set_rate)(void *ctx, uint32_t hz);
     esp_err_t (*i2c_transfer)(void *ctx, app_i2c_transfer_t *request);
     /* The SPI flash tool scene. The service is synchronous, so these run on the
-     * UI loop and an erase holds the screen until the flash reports ready: a
-     * sector erases in milliseconds, a chip erase can take minutes, which the
-     * scene confirms before it starts. A read fills out with the bytes and
-     * *len with how many. */
+     * UI loop, except the chip erase: a chip erase can take minutes, so the
+     * owner queues it on its own task, this returns at once, and the scene
+     * follows the snapshot's erasing and erase_result for the outcome. A sector
+     * erases in milliseconds and runs inline; the scene confirms it before it
+     * starts. A read fills out with the bytes and *len with how many. */
     esp_err_t (*spi_start)(void *ctx);
     esp_err_t (*spi_stop)(void *ctx);
     esp_err_t (*spi_jedec)(void *ctx, uint8_t id[3]);

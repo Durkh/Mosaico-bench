@@ -195,7 +195,7 @@ export function i2cCommand(cmd, args) {
       const width = parseScalar(args?.width) ?? 8;
       const data = parseHexData(args?.data);
       if (addr === null || addr < 0 || addr > 0xff) return null;
-      if (reg === null || reg < 0 || reg > 0xff) return null;
+      if (reg === null || reg < 0 || reg > 0xffff) return null;
       if (width !== 8 && width !== 16) return null;
       if (data === null || data.length === 0) return null;
       return toolCommand("i2c", "write_reg", { addr, reg, width, data });
@@ -206,7 +206,7 @@ export function i2cCommand(cmd, args) {
       const width = parseScalar(args?.width) ?? 8;
       const len = parseScalar(args?.len);
       if (addr === null || addr < 0 || addr > 0xff) return null;
-      if (reg === null || reg < 0 || reg > 0xff) return null;
+      if (reg === null || reg < 0 || reg > 0xffff) return null;
       if (width !== 8 && width !== 16) return null;
       if (len === null || len < 1 || len > I2C_MAX_READ) return null;
       return toolCommand("i2c", "read_reg", { addr, reg, width, len });

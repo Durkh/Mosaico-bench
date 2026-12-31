@@ -304,7 +304,8 @@ hole 20.
       (that is the evidence for the ADC-constants open item); the plot shows the expected
       waveform at the armed rate; `mosaico-record.csv` holds the comment lines (rate,
       trigger), then one row per sample with the **0-based row index first** (row n is
-      n·1e6/rate_hz µs in); raw counts match the plotted waveform (the plot negates the
+      n·1e6/rate_hz µs in; a capture recorded as several slices is stitched — one comment
+      pair, continuous indices); raw counts match the plotted waveform (the plot negates the
       even-channel planes the SAR inverts; the CSV keeps them as recorded).
       Result:
 - [ ] **§7.3 SPI flash round-trip — do this LAST.** Flash board on H2: hole 1 CLK (GPIO55),
@@ -313,11 +314,15 @@ hole 20.
       contents — use a spare board.** Start the SPI tool; read the JEDEC ID; read 256 bytes at
       0x0000; erase the sector at 0x1000, program a page there (program never erases first),
       read it back and verify; set the clock to 40 MHz and watch for the warning; run the chip
-      erase and answer its confirmation (refuse it once first and check nothing happened); read
-      a sector after the chip erase.
+      erase and answer its confirmation (refuse it once first and check nothing happened); while
+      it erases the scene shows **Erasing...** and the screen stays live — switch to another
+      scene and back, or watch the web page, until the result lands; read a sector after the
+      chip erase.
       Pass: JEDEC ID matches the part (W25Qxx reads `EF 40 18`); program/verify round-trip
       passes; 40 MHz shows the wiring warning in both page and scene; chip erase only proceeds
-      on the confirmation, and after it a read returns all `FF`; every op appears in the
+      on the confirmation, and after it a read returns all `FF`; the chip erase does not hold
+      the screen — **Erasing...** shows while it runs and the result (or the failure alert)
+      lands on a status tick; every op appears in the
       record and text export; a refused chip erase (`false`) records nothing.
       Result:
 - [ ] **§7.6 Concurrency: degradations and the recording under load.** Start the ADC tool

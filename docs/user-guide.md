@@ -210,7 +210,9 @@ is only what was received from the target. **Download CSV** (`mosaico-record.csv
 once an ADC capture exists: a finished capture becomes comment lines with the rate and
 the trigger, then one row per sample with the **0-based row index first** — the row is
 n · 1e6/rate_hz microseconds into the capture — and every other entry a comment, so a
-hole in the data stays visible. When the recording is nearly full, raw leaves out the
+hole in the data stays visible. A long capture, recorded as several slices, downloads as
+one table: the comment lines once and the row indices continuous across the slices.
+When the recording is nearly full, raw leaves out the
 oldest part, up to 768 KiB of the memory, so that new output does not overtake the
 download. If that happens all the same, or somebody clears the recording meanwhile, the
 page says that the download was interrupted: try again.

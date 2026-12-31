@@ -278,9 +278,19 @@ static void test_chip_erase_frame(void)
 
 static void test_erase_chip_needs_confirmation(void)
 {
+    app_spi_state_t state;
+    app_spi_snapshot(&state);
+    CHECK(state.erase_result == APP_SPI_ERASE_RESULT_NONE); /* No chip erase has finished yet. */
     CHECK(app_spi_erase_chip(false) == ESP_ERR_INVALID_ARG);
     check_nothing_recorded(); /* A refusal records nothing. */
+    app_spi_snapshot(&state);
+    CHECK(state.erase_result == APP_SPI_ERASE_RESULT_NONE); /* A refusal is not an erase. */
+    const size_t polls_before = fake.status_polls;
     CHECK(app_spi_erase_chip(true) == ESP_OK); /* The bus is up; the chip is gone. */
+    CHECK(fake.status_polls > polls_before); /* The busy wait really polled. */
+    app_spi_snapshot(&state);
+    CHECK(!state.erasing);               /* The busy flag clears when the erase ends. */
+    CHECK(state.erase_result == ESP_OK); /* The result rides the snapshot for a queued caller. */
     uint8_t payload[3];
     put_addr3(payload, 0);
     check_recorded(APP_SPI_OP_ERASE_CHIP, 0, 0, payload, sizeof(payload));

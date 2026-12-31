@@ -67,10 +67,15 @@ creation rolls everything back.
   bits needs an `app_spi_erase_sector` before it.
 - The erases are asynchronous on a real NOR: after the 0x20/0x60 command the
   service polls the status register (0x05, 16-bit transactions) until the
-  write-in-progress bit clears, up to five minutes. A sector takes milliseconds; a
-  chip erase can take minutes and holds the bus — and the mutex — for its whole
-  duration, so a concurrent snapshot waits. `app_spi_erase_chip(false)` refuses
-  with `ESP_ERR_INVALID_ARG`; the UI layer passes the confirmation flag.
+  write-in-progress bit clears, up to five minutes. A sector takes milliseconds
+  and holds the mutex for its whole duration. A chip erase can take minutes: it
+  holds the bus but drops the mutex between status polls, so a concurrent
+  snapshot never waits for it; the snapshot reports `erasing` while it runs and
+  `erase_result` once it finishes (`APP_SPI_ERASE_RESULT_NONE` until one has
+  finished, and when a queued erase never started). Every other op refuses while
+  `erasing` is set, and `stop` and `set_clock` answer `ESP_ERR_INVALID_STATE`.
+  `app_spi_erase_chip(false)` refuses with `ESP_ERR_INVALID_ARG`; the UI layer
+  passes the confirmation flag.
 - `app_spi_verify` reads and compares; a mismatch returns
   `ESP_ERR_INVALID_RESPONSE` with the first differing offset, and the record
   carries the bytes read either way.
@@ -88,8 +93,9 @@ creation rolls everything back.
 ## Threading
 
 One mutex guards the bus, the clock and the state; every call is safe from any
-task. An op holds it for its duration — including an erase's busy wait — so a
-concurrent `app_spi_snapshot` (the panel's status port, on the UI loop) may wait
-for a chip erase. `set_clock` re-adds the device when the bus is up (the clock
-lives in the device config); a failure there brings the bus down and the next
-start rebuilds it.
+task. An op holds it for its duration, so a concurrent `app_spi_snapshot` (the
+panel's status port, on the UI loop) may wait for a sector erase — but a chip
+erase drops it between status polls, so the snapshot never waits for the minutes
+a chip erase can take. `set_clock` re-adds the device when the bus is up (the
+clock lives in the device config); a failure there brings the bus down and the
+next start rebuilds it.

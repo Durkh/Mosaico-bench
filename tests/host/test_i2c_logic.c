@@ -64,6 +64,17 @@ static void test_xfer_valid_rejects_bad_addresses(void)
     CHECK(app_i2c_xfer_valid(0x77, 2, 8));
 }
 
+static void test_reg_valid_covers_the_register_space(void)
+{
+    CHECK(app_i2c_reg_valid(0x00, 8));
+    CHECK(app_i2c_reg_valid(0xFF, 8));
+    CHECK(!app_i2c_reg_valid(0x100, 8));
+    CHECK(!app_i2c_reg_valid(0xFFFF, 8));
+    CHECK(app_i2c_reg_valid(0x00, 16));
+    CHECK(app_i2c_reg_valid(0x1234, 16));
+    CHECK(app_i2c_reg_valid(0xFFFF, 16));
+}
+
 static void test_op_header_for_write_encodes_the_pinned_layout(void)
 {
     uint8_t hdr[8];
@@ -93,6 +104,7 @@ int main(void)
     RUN_TEST(test_addr_valid_covers_the_scan_range);
     RUN_TEST(test_xfer_valid_checks_len_and_width);
     RUN_TEST(test_xfer_valid_rejects_bad_addresses);
+    RUN_TEST(test_reg_valid_covers_the_register_space);
     RUN_TEST(test_op_header_for_write_encodes_the_pinned_layout);
     RUN_TEST(test_op_header_carries_the_result);
     return 0;

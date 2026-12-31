@@ -41,6 +41,9 @@ typedef struct {
     const uint8_t *data;
 } app_spi_xfer_t;
 
+/* The erase_result value until a chip erase has finished; no esp_err is 0xFFFF. */
+#define APP_SPI_ERASE_RESULT_NONE 0xFFFFu
+
 typedef struct {
     bool running;         /* The bus is up and the pins are held. */
     uint32_t clock_hz;    /* The clock in force for the next transfer. */
@@ -48,6 +51,8 @@ typedef struct {
     bool have_jedec;      /* A JEDEC ID read has happened since boot. */
     uint8_t jedec[3];     /* The last JEDEC ID read. */
     uint16_t last_result; /* esp_err of the last recorded op; 0 = ok. */
+    bool erasing;         /* A chip erase is running; the bus is held for its duration. */
+    uint16_t erase_result; /* esp_err of the latest finished chip erase; NONE until one finishes. */
 } app_spi_state_t;
 
 /* Ownership, threading, recording and pin rules are in the component README. */
@@ -86,7 +91,10 @@ esp_err_t app_spi_program(uint32_t addr, const uint8_t *data, size_t len);
 /* Erases, then waits for the flash to leave the busy state before returning: a
  * sector erase is milliseconds, a chip erase can take minutes on a real part and
  * holds the bus for its whole duration. erase_chip(false) refuses with
- * ESP_ERR_INVALID_ARG; the UI layer passes the confirmation flag. */
+ * ESP_ERR_INVALID_ARG; the UI layer passes the confirmation flag. The snapshot
+ * reports `erasing` while a chip erase runs and `erase_result` once it
+ * finishes, so a caller that must not block queues it on its own task and
+ * polls the snapshot. */
 esp_err_t app_spi_erase_sector(uint32_t addr);
 esp_err_t app_spi_erase_chip(bool confirmed);
 

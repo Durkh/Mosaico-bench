@@ -356,6 +356,35 @@ static void append_capture(void)
                             payload, sizeof(payload)) == ESP_OK);
 }
 
+/* One slice of a long capture: the same 8-byte header, rows rows with ch0 at
+ * base, base+1, ... and ch1 at 1000 + 10 * row, so the slices stay tellable
+ * apart in the downloaded file. This is the shape record_window appends per
+ * slice when a capture does not fit one entry. */
+static void append_capture_slice(uint16_t base, size_t rows)
+{
+    const app_adc_capture_header_t header = {
+        .rate_hz = 100000, .channels = 2, .trigger_edge = 0, .trigger_level = 1800,
+    };
+    uint8_t payload[8 + 2 * 2 * 8];
+    CHECK(rows <= 8);
+    app_adc_capture_header_encode(&header, payload);
+    for (size_t i = 0; i < rows; i++) {
+        put_u16le(payload + 8 + 2 * i, (uint16_t)(base + i)); /* ch0 plane */
+        put_u16le(payload + 8 + rows * 2 + 2 * i, (uint16_t)(1000 + 10 * i)); /* ch1 plane */
+    }
+    CHECK(app_record_append(s_record, APP_RECORD_SRC_ADC, APP_RECORD_KIND_IN, idf_time_us,
+                            payload, 8 + 2 * 2 * rows) == ESP_OK);
+}
+
+/* The event record_window appends after a capture's last slice. */
+static void append_capture_done(uint32_t samples)
+{
+    char text[40];
+    const int len = snprintf(text, sizeof(text), "capture done %u samples", (unsigned)samples);
+    CHECK(app_record_append(s_record, APP_RECORD_SRC_ADC, APP_RECORD_KIND_EVENT, idf_time_us,
+                            (const uint8_t *)text, (size_t)len) == ESP_OK);
+}
+
 /* An I2C write operation: the 8-byte codec header plus two data bytes. */
 static void append_i2c_write(void)
 {
@@ -409,6 +438,55 @@ static void test_csv_download_of_a_finished_capture(void)
     stop();
 }
 
+/* A long capture is recorded as one entry per slice. The download stitches
+ * the slices into one table: one pair of comment lines, then continuous row
+ * indices across them; the trailing "capture done" event stays a comment. */
+static void test_csv_download_stitches_capture_slices(void)
+{
+    start();
+    append_capture_slice(100, 3); /* rows 0..2 */
+    append_capture_slice(200, 2); /* rows 3..4 */
+    append_capture_done(5);
+    download(APP_WEB_DOWNLOAD_CSV, NULL);
+    CHECK(http.complete);
+    static const char expected[] =
+        "# rate 100000\n"
+        "# trigger level 1800 rising\n"
+        "0,100,1000\n"
+        "1,101,1010\n"
+        "2,102,1020\n"
+        "3,200,1000\n"
+        "4,201,1010\n"
+        "# skipped source adc kind event 22 bytes\n";
+    CHECK(http.len == sizeof(expected) - 1);
+    CHECK(memcmp(http.file, expected, sizeof(expected) - 1) == 0);
+    stop();
+}
+
+/* The "capture done" event ends a capture: the next one's rows start at 0
+ * again, under their own pair of comment lines. */
+static void test_csv_download_restarts_between_captures(void)
+{
+    start();
+    append_capture_slice(10, 2);
+    append_capture_done(2);
+    append_capture_slice(90, 1);
+    download(APP_WEB_DOWNLOAD_CSV, NULL);
+    CHECK(http.complete);
+    static const char expected[] =
+        "# rate 100000\n"
+        "# trigger level 1800 rising\n"
+        "0,10,1000\n"
+        "1,11,1010\n"
+        "# skipped source adc kind event 22 bytes\n"
+        "# rate 100000\n"
+        "# trigger level 1800 rising\n"
+        "0,90,1000\n";
+    CHECK(http.len == sizeof(expected) - 1);
+    CHECK(memcmp(http.file, expected, sizeof(expected) - 1) == 0);
+    stop();
+}
+
 /* The text export renders each tool record through app_record_render_text and
  * keeps its one shape: one stamped line per entry. The PWM marker carries the
  * R8 duty unit through to the rendered line, and the I2C operation renders by
@@ -441,6 +519,8 @@ int main(void)
     RUN_TEST(test_text_marks_what_is_missing);
     RUN_TEST(test_text_without_its_end_fails);
     RUN_TEST(test_csv_download_of_a_finished_capture);
+    RUN_TEST(test_csv_download_stitches_capture_slices);
+    RUN_TEST(test_csv_download_restarts_between_captures);
     RUN_TEST(test_text_export_of_tool_records);
     return 0;
 }

@@ -50,7 +50,10 @@ lines of their own; a tool record renders as one stamped line of its own. `csv`
 sends `mosaico-record.csv`: a finished ADC capture becomes comment lines with
 the rate and trigger, then one row per sample with the 0-based row index first
 (the row is n * 1e6/rate_hz microseconds into the capture), and every other
-entry a comment, so a hole in the data stays visible. A download ends where the
+entry a comment, so a hole in the data stays visible. A capture recorded as
+several slices (a long capture is one entry per slice) is stitched back into
+one table: one pair of comment lines and continuous row indices across its
+slices. A download ends where the
 record ended when it began. It is cut off, which browsers report as an
 interrupted download, if that end is cleared or overwritten before it was sent.
 

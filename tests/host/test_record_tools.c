@@ -298,6 +298,31 @@ static void test_csv_capture(void)
     CHECK(out[written] == '\0'); /* NUL-terminated when cap has room. */
 }
 
+/* The CSV download stitches a capture the producer recorded as several
+ * slices: a later slice continues the row indices and leaves out the comment
+ * lines. with_header is independent of the offset. */
+static void test_csv_at_offset(void)
+{
+    uint8_t payload[8 + 8];
+    put_capture(payload, 100000, 2, 0, 1800);
+    static const char expected[] = "2,1800,1810\n3,1801,1809\n";
+    char out[128];
+    const size_t written = app_record_render_csv_at(payload, sizeof(payload), 2, false, out,
+                                                    sizeof(out));
+    CHECK(written == strlen(expected));
+    CHECK(memcmp(out, expected, written) == 0);
+    CHECK(out[written] == '\0');
+
+    static const char with_header[] =
+        "# rate 100000\n"
+        "# trigger level 1800 rising\n"
+        "2,1800,1810\n"
+        "3,1801,1809\n";
+    CHECK(app_record_render_csv_at(payload, sizeof(payload), 2, true, out, sizeof(out)) ==
+          strlen(with_header));
+    CHECK(memcmp(out, with_header, strlen(with_header)) == 0);
+}
+
 static void test_csv_undersized(void)
 {
     uint8_t payload[8 + 8];
@@ -364,6 +389,7 @@ int main(void)
     RUN_TEST(test_text_malformed);
     RUN_TEST(test_text_truncation);
     RUN_TEST(test_csv_capture);
+    RUN_TEST(test_csv_at_offset);
     RUN_TEST(test_csv_undersized);
     RUN_TEST(test_csv_malformed);
     return 0;

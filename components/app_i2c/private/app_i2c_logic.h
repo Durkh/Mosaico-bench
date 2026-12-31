@@ -29,6 +29,10 @@ esp_err_t app_i2c_scan_frame(uint8_t *out_addrs, size_t cap);
  * of 8 or 16; the raw ops pass 8, since they have no register phase. */
 bool app_i2c_xfer_valid(uint8_t addr, size_t len, uint16_t reg_width);
 
+/* An 8-bit register width carries one wire byte, so it can only name a register
+ * within 0x00..0xFF; 16-bit width carries both bytes of the 0..0xFFFF space. */
+bool app_i2c_reg_valid(uint16_t reg, uint16_t reg_width);
+
 /* Builds the 8-byte record header of one op: the app_tool_op_t layout, little-endian
  * (op, addr, len, result, zero pad). app_record_tools.h decodes and renders it. */
 void app_i2c_op_header(uint8_t op, uint16_t addr, uint16_t len, uint16_t result, uint8_t out[8]);

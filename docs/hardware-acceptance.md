@@ -665,11 +665,15 @@ the Mosaico (H1 or H2 hole 20).
   sector at 0x1000, program a page there (program never erases first), read it back
   and verify; set the clock to 40 MHz and watch for the warning; run the chip erase
   and answer its confirmation dialog (refuse it once first, and check nothing
-  happened); read a sector after the chip erase.
+  happened); while it erases, the scene shows **Erasing...** and the screen stays
+  live — switch to another scene and back, or watch the web page, until the result
+  lands; read a sector after the chip erase.
 - **Expected:** the JEDEC ID matches the part (a W25Qxx reads `EF 40 18`); the
   program/verify round-trip passes; the 40 MHz setting shows the wiring warning in
   both the page and the scene; the chip erase only proceeds on the confirmation, and
-  after it a read returns all `FF`; every op appears in the record and the text
+  after it a read returns all `FF`; the chip erase does not hold the screen —
+  **Erasing...** shows while it runs and the result (or the failure alert) lands on
+  a status tick; every op appears in the record and the text
   export. A refused chip erase (`false`) records nothing.
 - **Result:** PENDING
 
@@ -696,7 +700,9 @@ the Mosaico (H1 or H2 hole 20).
   from the meter — that number is the evidence for the constants item below. The plot
   shows the expected waveform at the armed rate. `mosaico-record.csv` holds the
   comment lines (rate, trigger), then one row per sample with the **0-based row index
-  first**; row n is n · 1e6/rate_hz microseconds into the capture. The raw counts in
+  first**; row n is n · 1e6/rate_hz microseconds into the capture. A capture recorded
+  as several slices is stitched into one table: the comment lines appear once and the
+  row indices stay continuous across the slices. The raw counts in
   the CSV match the plotted waveform (the plot negates the even-channel planes the
   SAR inverts; the CSV keeps them as recorded).
 - **Result:** PENDING

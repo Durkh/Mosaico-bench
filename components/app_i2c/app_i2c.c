@@ -186,13 +186,14 @@ static esp_err_t run_transfer(uint8_t op, uint8_t addr, const uint8_t *tx, size_
 /* The four public transfers share this shape: validate the arguments, then lock, check
  * the bus and run. A down bus is ESP_ERR_INVALID_STATE; nothing is recorded. */
 
-/* The register address goes on the wire little-endian; a uint8_t reg keeps it within
- * 0x00..0xFF even at 16-bit width (the interface pins the register to one byte). */
-static size_t reg_bytes(uint8_t reg, uint16_t reg_width, uint8_t out[2])
+/* The register address goes on the wire little-endian: 8-bit width takes the low
+ * byte, 16-bit width takes both. app_i2c_reg_valid() refuses reg > 0xFF at 8-bit
+ * width, so the low byte is never a silent truncation. */
+static size_t reg_bytes(uint16_t reg, uint16_t reg_width, uint8_t out[2])
 {
-    out[0] = reg;
+    out[0] = (uint8_t)reg;
     if (reg_width == 16) {
-        out[1] = (uint8_t)(reg >> 8); /* Always 0 for a uint8_t reg; kept for the wire. */
+        out[1] = (uint8_t)(reg >> 8);
         return 2;
     }
     return 1;
@@ -230,10 +231,11 @@ esp_err_t app_i2c_read(uint8_t addr, uint8_t *out, size_t len)
     return err;
 }
 
-esp_err_t app_i2c_write_reg(uint8_t addr, uint8_t reg, uint16_t reg_width,
+esp_err_t app_i2c_write_reg(uint8_t addr, uint16_t reg, uint16_t reg_width,
                             const uint8_t *data, size_t len)
 {
-    if (data == NULL || !app_i2c_xfer_valid(addr, len, reg_width)) {
+    if (data == NULL || !app_i2c_xfer_valid(addr, len, reg_width) ||
+            !app_i2c_reg_valid(reg, reg_width)) {
         return ESP_ERR_INVALID_ARG;
     }
     if (s_i2c.lock == NULL) {
@@ -253,10 +255,11 @@ esp_err_t app_i2c_write_reg(uint8_t addr, uint8_t reg, uint16_t reg_width,
     return err;
 }
 
-esp_err_t app_i2c_read_reg(uint8_t addr, uint8_t reg, uint16_t reg_width,
+esp_err_t app_i2c_read_reg(uint8_t addr, uint16_t reg, uint16_t reg_width,
                            uint8_t *out, size_t len)
 {
-    if (out == NULL || !app_i2c_xfer_valid(addr, len, reg_width)) {
+    if (out == NULL || !app_i2c_xfer_valid(addr, len, reg_width) ||
+            !app_i2c_reg_valid(reg, reg_width)) {
         return ESP_ERR_INVALID_ARG;
     }
     if (s_i2c.lock == NULL) {

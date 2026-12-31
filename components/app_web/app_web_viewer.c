@@ -406,6 +406,18 @@ static void tool_start(app_web_viewer_t *viewer, app_pin_tool_t pin_tool,
 static void tool_stop(app_web_viewer_t *viewer, app_pin_tool_t pin_tool,
                       const app_web_tool_t *tool)
 {
+    /* Stop the tool before releasing the grant: the driver's stop waits for an
+     * in-flight operation (a chip erase holds the bus for minutes) before the
+     * pins go idle. Releasing the grant first would let another client take it
+     * while this tool still drives the pins — the arbiter's one hard rule. A
+     * failed stop keeps the grant: failing closed beats a double start. */
+    const esp_err_t herr = tool->stop(tool->ctx);
+    if (herr != ESP_OK) {
+        ESP_LOGW(TAG, "stop of %s failed: %s", app_pins_tool_name(pin_tool),
+                 esp_err_to_name(herr));
+        send_tool_result(viewer, pin_tool, "stop", false, NULL, "tool", (uint16_t)herr);
+        return;
+    }
     const esp_err_t err = app_pins_stop(pin_tool);
     if (err == ESP_ERR_INVALID_STATE) {
         send_tool_result(viewer, pin_tool, "stop", false, NULL, "refused", 0);
@@ -413,14 +425,6 @@ static void tool_stop(app_web_viewer_t *viewer, app_pin_tool_t pin_tool,
     }
     if (err != ESP_OK) {
         send_tool_result(viewer, pin_tool, "stop", false, NULL, "tool", (uint16_t)err);
-        return;
-    }
-    const esp_err_t herr = tool->stop(tool->ctx);
-    if (herr != ESP_OK) {
-        /* The grant is already released; the tool may need a restart. */
-        ESP_LOGW(TAG, "stop of %s failed: %s", app_pins_tool_name(pin_tool),
-                 esp_err_to_name(herr));
-        send_tool_result(viewer, pin_tool, "stop", false, NULL, "tool", (uint16_t)herr);
         return;
     }
     send_tool_result(viewer, pin_tool, "stop", true, NULL, NULL, 0);

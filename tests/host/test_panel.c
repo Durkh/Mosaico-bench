@@ -1585,19 +1585,42 @@ static void test_spi_erase_sector_and_chip_confirmation(void)
     CHECK(device.spi_erase_sectors == 1);
     CHECK(device.spi_erase_addr == 0x123456); /* The service rounds the address down. */
     CHECK_TEXT(TEXT(GSP_SPI_BIND_RESULT), "sector 0x123000 erased");
-    /* Chip erase needs its confirmation: the first tap arms, the second runs. */
+    /* Chip erase needs its confirmation: the first tap arms, the second queues. */
     PRESS_SPI(CHIP);
     CHECK(device.spi_erase_chips == 0);
     CHECK_TEXT(TEXT(GSP_SPI_BIND_OUT), "Tap Chip again to erase all");
+    /* The fake driver has not run the erase: the snapshot still says none. */
+    device.status.spi.erase_result = APP_SPI_ERASE_RESULT_NONE;
     PRESS_SPI(CHIP);
     CHECK(device.spi_erase_chips == 1);
     CHECK(device.spi_erase_chip_confirmed);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_OUT), "Erasing...");
+    /* A tap while one is queued neither re-arms nor queues again. */
+    PRESS_SPI(CHIP);
+    CHECK(device.spi_erase_chips == 1);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ALERT), "Already erasing");
+    /* The erase task finished: the result follows the next status, as on the
+     * device, where the flash never answers in the same tick as the tap. */
+    device.status.spi.erasing = false;
+    device.status.spi.erase_result = 0;
+    ticks(STATUS_TICKS);
     CHECK_TEXT(TEXT(GSP_SPI_BIND_RESULT), "chip erased");
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_OUT), "chip erased");
+    /* A failed erase reports its code, as the queued one always did. */
+    device.status.spi.erase_result = APP_SPI_ERASE_RESULT_NONE;
+    PRESS_SPI(CHIP);
+    PRESS_SPI(CHIP);
+    CHECK(device.spi_erase_chips == 2);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_OUT), "Erasing...");
+    device.status.spi.erasing = false;
+    device.status.spi.erase_result = (uint16_t)ESP_ERR_TIMEOUT;
+    ticks(STATUS_TICKS);
+    CHECK_TEXT(TEXT(GSP_SPI_BIND_ALERT), "Erase failed 0x107"); /* ESP_ERR_TIMEOUT. */
     /* Reopening the sheet disarms the armed chip key. */
     PRESS_SPI(OP_CLOSE);
     PRESS_SPI(ERASE);
     PRESS_SPI(CHIP);
-    CHECK(device.spi_erase_chips == 1); /* One tap only arms again. */
+    CHECK(device.spi_erase_chips == 2); /* One tap only arms again. */
     CHECK_TEXT(TEXT(GSP_SPI_BIND_OUT), "Tap Chip again to erase all");
     stop();
 }

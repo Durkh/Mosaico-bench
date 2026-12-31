@@ -184,7 +184,10 @@ test("i2cCommand shapes each verb and refuses bad arguments", () => {
   assert.equal(i2cCommand("write", { addr: 0x50 }), null, "write needs data");
   assert.equal(i2cCommand("write", { addr: 0x50, data: "A1B" }), null, "odd hex is refused");
   assert.equal(i2cCommand("read", { addr: 0x50, len: I2C_MAX_READ + 1 }), null, "over the read cap");
-  assert.equal(i2cCommand("write_reg", { addr: 0x50, reg: 0x100, data: "AA" }), null, "reg is one byte");
+  assert.deepEqual(i2cCommand("write_reg", { addr: 0x50, reg: 0x100, width: 16, data: "AA" }),
+    { t: "tool", tool: "i2c", cmd: "write_reg", args: { addr: 0x50, reg: 0x100, width: 16, data: "aa" } },
+    "a 16-bit width carries the full register range");
+  assert.equal(i2cCommand("write_reg", { addr: 0x50, reg: 0x10000, data: "AA" }), null, "reg is two bytes");
   assert.equal(i2cCommand("read_reg", { addr: 0x50, reg: 0, width: 12, len: 2 }), null, "width is 8 or 16");
   assert.equal(i2cCommand("bogus"), null);
 });
